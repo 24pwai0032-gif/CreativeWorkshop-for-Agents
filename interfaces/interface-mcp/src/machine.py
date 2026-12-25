@@ -230,6 +230,8 @@ class MCP:
                     "steps": [_step(s, explain, self.registry) for s in result["steps"]]}
             if several:
                 item["outputs"] = made
+            if result["warnings"]:
+                item["warnings"] = result["warnings"]
             outputs.append(item)
         return {"target": target, "results": outputs,
                 "steps_run": sum(len(r["steps"]) for r in outputs),
