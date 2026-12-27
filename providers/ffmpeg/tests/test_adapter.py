@@ -2051,6 +2051,42 @@ class FFmpegAdapterTests(unittest.TestCase):
         bad = self.invoke("video.nope@1", "video", self.video)
         self.assertEqual(bad["error"]["data"]["code"], "provider.unsupported")
 
+    def test_subtitle_conversion_keeps_every_character(self):
+        def converted(text, ext, fmt):
+            path = os.path.join(self.tmp, f"plain.{ext}")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            out = self.invoke("video.subtitle.convert@1", "subtitle", path, {"format": fmt})["result"]["outputs"]["subtitle"]["path"]
+            with open(out, encoding="utf-8") as f:
+                return f.read()
+
+        shown = "C:\\new\\hat {x} A & B < C 5 > 3 <3 x --> y\n<b>bold</b>"
+        srt, vtt = "1\n00:00:01,000 --> 00:00:02,000\n{}\n", "WEBVTT\n\n00:01.000 --> 00:02.000\n{}\n"
+        escaped = shown.replace("&", "&amp;").replace("< C", "&lt; C").replace("<3", "&lt;3").replace("5 >", "5 &gt;").replace("-->", "--&gt;")
+        ass = converted(srt.format(shown), "srt", "ass")
+        self.assertIn("C:\\\u2060new\\\u2060hat \\{x\\} A & B < C 5 > 3 <3 x --> y\\N{\\b1}bold{\\b0}", ass)
+        for text, ext in (srt.format(shown), "srt"), (vtt.format(escaped), "vtt"), (ass, "ass"), (ass, "ssa"):
+            with self.subTest(ext=ext):
+                self.assertEqual(converted(text, ext, "srt").strip(), srt.format(shown).strip())
+                self.assertEqual(converted(text, ext, "vtt").strip(), vtt.format(escaped).strip())
+        # names of characters, voices and positions
+        self.assertIn("\n'q' a\u00a0b & Hi", converted(vtt.format("&#39;q&#x27; a&nbsp;b &amp; <v Ali>Hi</v>"), "vtt", "srt"))
+        self.assertIn("\n'q' &amp;lt; top", converted(vtt.format("&#39;q' &amp;lt; top"), "vtt", "vtt"))
+        self.assertIn("\nA &amp; B\n", converted(srt.format("{\\an8}A &amp; B"), "srt", "vtt"))
+        self.assertIn("\n{\\an8}Top", converted(srt.format("{\\an8}Top"), "srt", "srt"))
+        # tags that FFmpeg knows or drops still do their work
+        self.assertIn("\none\ntwo\nthree s\n", converted(srt.format("one<br>two<br/>three <strong>s</strong>{Y:i}"), "srt", "vtt"))
+        self.assertIn("\nq hi\n", converted(vtt.format("<x>q</x> <v\nAli>hi</v>"), "vtt", "srt"))
+        self.assertIn("\na  b \U0010ff00\n", converted(vtt.format("a&#10;&#10;b \U0010ff00"), "vtt", "srt"))
+
+    def test_subtitle_conversion_never_writes_to_the_input(self):
+        path = os.path.join(self.tmp, "captions.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+        self.invoke("video.subtitle.convert@1", "subtitle", path, {"format": "vtt"})
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Hi", f.read())
+
     def test_subtitle_encodings(self):
         cues = "1\n00:00:00,000 --> 00:00:01,000\nCaf\u00e9\n\n2\n00:00:01,000 --> 00:00:02,000\nplain\n"
         ass = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
