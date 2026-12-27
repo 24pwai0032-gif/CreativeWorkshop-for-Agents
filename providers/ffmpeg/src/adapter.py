@@ -1329,6 +1329,98 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     return {"video": _video_out(out, fmt)}
 
 
+def _small_pictures(path, fps):
+    """A tiny grey copy of every picture at this rate, to count them and compare moments."""
+    run = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-vf",
+                          f"fps={fps:g}:start_time=0,scale=64:36:flags=area,format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True)
+    if run.returncode or not run.stdout:
+        raise RuntimeError("could not read the picture: " + run.stderr.decode("utf-8", "replace")[-500:])
+    return [run.stdout[n:n + 64 * 36] for n in range(0, len(run.stdout), 64 * 36)]
+
+
+def _loop_point(pictures, shortest):
+    """How many pictures to keep so that what would come next looks like the start again."""
+    def apart(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+    # two pictures in a row: a swinging object passes the same place going the other way
+    scores = {end: (apart(pictures[end], pictures[0]) + apart(pictures[end + 1], pictures[1])) / 2
+              for end in range(shortest, len(pictures) - 1)}
+    best = min(scores.values())
+    if best > 6:
+        raise Stop("video.no-loop-point", "the picture never comes back to how it starts",
+                   "use the blend or boomerang style")
+    # several cycles match about equally well, so keep the longest of them
+    return max(end for end, score in scores.items() if score <= best * 1.1 + 0.1)
+
+
+def video_timeline_loop(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "the file has no picture", "choose a file with a video track")
+    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    pictures = _small_pictures(inp, fps)
+    frames = len(pictures)
+    picture = (f"[0:v:0]{_sdr(info)}{_square(info)}scale=trunc(iw/2)*2:trunc(ih/2)*2,"
+               f"fps={fps:g}:start_time=0,format=yuv420p")
+    # every part restarts its clock, and xfade and concat need a constant rate
+    clock = f"setpts=PTS-STARTPTS,fps={fps:g}"
+    style = str(s.get("style", "blend"))
+    boomerang = style == "boomerang"
+    if boomerang:
+        # reversing holds every picture in memory
+        if frames > 15 * fps:
+            raise Stop("video.too-long", f"a boomerang takes up to 15 s and this lasts {frames / fps:.2f} s",
+                       "trim the video first, or use the blend style")
+        if frames < 3:
+            raise Stop("video.too-short", "a boomerang needs at least 3 frames", "use a longer clip")
+        # the turning points are not repeated, so neither end pauses
+        graph = [f"{picture},split[forward][spare]",
+                 f"[spare]trim=start_frame=1:end_frame={frames - 1},reverse,{clock}[back]",
+                 "[forward][back]concat=n=2:v=1:a=0[vout]"]
+    elif style == "match":
+        shortest = round(fps)
+        if frames < shortest + 2:
+            raise Stop("video.too-short", "finding a loop point needs more than a second of video",
+                       "use the blend style or a longer clip")
+        keep = _loop_point(pictures, shortest)
+        graph = [f"{picture},trim=end_frame={keep},setpts=PTS-STARTPTS[vout]"]
+    else:
+        overlap = max(1, round(float(s.get("overlap", 0.5)) * fps))
+        if frames <= overlap * 2:
+            raise Stop("video.too-short",
+                       f"the video lasts {frames / fps:.2f} s and must be longer than twice the overlap",
+                       "use a shorter overlap or a longer clip")
+        # play from the end of the overlap, then fade the last pictures into the first ones,
+        # so the final picture leads straight back to where the video starts
+        graph = [f"{picture},split=3[a][b][c]",
+                 f"[a]trim=start_frame={overlap}:end_frame={frames - overlap},{clock}[body]",
+                 f"[b]trim=start_frame={frames - overlap},{clock}[tail]",
+                 f"[c]trim=end_frame={overlap},{clock}[head]",
+                 f"[tail][head]xfade=transition=fade:duration={overlap / fps:.6f}:offset=0[mix]",
+                 "[body][mix]concat=n=2:v=1:a=0[vout]"]
+    sound = info["has_audio"] and not boomerang
+    if sound and style == "match":
+        length = keep / fps
+        # a very short fade at both ends so the sound does not click where it repeats
+        graph.append(f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f},"
+                     f"afade=t=in:d=0.01,afade=t=out:st={length - 0.01:.6f}:d=0.01[aout]")
+    elif sound:
+        length, fade = frames / fps, overlap / fps
+        reset = "asetpts=PTS-STARTPTS"
+        graph += [f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f},asplit=3[d][e][f]",
+                  f"[d]atrim=start={fade:.6f}:end={length - fade:.6f},{reset}[middle]",
+                  f"[e]atrim=start={length - fade:.6f},{reset},afade=t=out:d={fade:.6f}[out]",
+                  f"[f]atrim=end={fade:.6f},{reset},afade=t=in:d={fade:.6f}[in]",
+                  "[out][in]amix=inputs=2:normalize=0[joined]",
+                  "[middle][joined]concat=n=2:v=0:a=1[aout]"]
+    out = os.path.join(out_dir, "loop.mp4")
+    args = ["-i", inp, "-filter_complex", ";".join(graph), "-map", "[vout]"]
+    args += ["-map", "[aout]"] if sound else ["-an"]
+    _run(args + _video_encode_args("mp4") + [out])
+    return {"video": _video_out(out, "mp4")}
+
+
 def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
@@ -2563,6 +2655,7 @@ HANDLERS = {
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.concat": ("video", video_timeline_concat),
+    "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.split": ("video", video_timeline_split),
