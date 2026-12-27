@@ -153,6 +153,15 @@ class PandocTests(unittest.TestCase):
             self.assertIn("kept", out)
             self.assertNotIn("SECRET", out)
 
+    def test_backslashes_are_text_unless_the_result_is_latex(self):
+        text = "Open C:\\Users\\bob\\new and \\d+ now.\n\n\\Server first\n\n\\newpage\n\nLast\n"
+        for fmt, back in (("html", None), ("docx", "html"), ("odt", "html"), ("epub", "html")):
+            out = self.markdown(text, fmt, back)
+            for part in (r"Open C:\Users\bob\new and \d+ now.", r"\Server first", "Last"):
+                self.assertIn(part, out, fmt)
+            self.assertNotIn("newpage", out)
+        self.assertIn(r"\textbf{x} \newpage", self.markdown("\\textbf{x}\n\n\\newpage\n", "tex", None))
+
     def test_formulas_written_for_github(self):
         text = "so $`a^2`$ and $b^2$\n\n```math\nc^2\n```\n\n```python\nd\n```\n"
         tex = self.markdown(text, "tex", None)

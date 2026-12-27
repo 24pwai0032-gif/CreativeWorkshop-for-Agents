@@ -180,7 +180,15 @@ local function formula_block(code)
   return pandoc.Para {code.identifier == "" and math or pandoc.Span({math}, {id = code.identifier})}
 end
 
-local filters = {{Math = formula, CodeBlock = formula_block}}
+local PAGE_BREAK = pandoc.List {"\\newpage", "\\pagebreak", "\\clearpage"}
+
+local function page_break(para)
+  -- a command for the printer on a line of its own is not text
+  local only = para.content[1]
+  if #para.content == 1 and only.t == "Str" and PAGE_BREAK:includes(only.text) then return {} end
+end
+
+local filters = {{Math = formula, CodeBlock = formula_block, Para = page_break}}
 if not KEEPS_HTML[FORMAT] then
   filters[2] = {Inlines = inlines, Blocks = blocks}
 end
