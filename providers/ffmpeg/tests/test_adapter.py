@@ -2333,5 +2333,159 @@ class HideAreasTests(unittest.TestCase):
         self.assertEqual(self.hide([], key="other")["error"]["data"]["code"], "video.no-areas-given")
 
 
+
+class SpriteSheetTests(unittest.TestCase):
+    """Sprite sheets and atlas coordinates sampled from a short clip."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.clip = os.path.join(cls.tmp, "clip.mp4")
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        cls.odd = os.path.join(cls.tmp, "odd.mkv")
+        cls.short = os.path.join(cls.tmp, "short.mp4")
+        cls.audio = os.path.join(cls.tmp, "tone.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.clip],
+                       check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=321x241:rate=15:duration=2",
+                        "-c:v", "mpeg4", cls.odd], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=0.4",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.short], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", cls.audio],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, path, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "video.frames.to-sprite-sheet@1", "settings": settings or {},
+            "inputs": {"video": {"path": path, "format": os.path.splitext(path)[1].lstrip(".")}},
+            "output_dir": out_dir,
+        }}
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        proc = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        return json.loads(proc.stdout.splitlines()[0])
+
+    def render(self, path=None, **settings):
+        reply = self.call(path or self.clip, settings)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["archive"]
+
+    def error_code(self, path, **settings):
+        reply = self.call(path, settings)
+        self.assertIn("error", reply, reply)
+        return reply["error"]["data"]["code"]
+
+    def unpack(self, archive):
+        dest = tempfile.mkdtemp(dir=self.tmp)
+        with zipfile.ZipFile(archive["path"]) as zf:
+            names = zf.namelist()
+            zf.extractall(dest)
+        with open(os.path.join(dest, "atlas.json"), encoding="utf-8") as stream:
+            atlas = json.load(stream)
+        return dest, names, atlas
+
+    def png_size(self, path):
+        with open(path, "rb") as stream:
+            head = stream.read(26)
+        width = int.from_bytes(head[16:20], "big")
+        height = int.from_bytes(head[20:24], "big")
+        return width, height, head[25]
+
+    def test_default_zip_has_sheet_and_atlas(self):
+        archive = self.render()
+        self.assertEqual(archive["format"], "zip")
+        dest, names, atlas = self.unpack(archive)
+        self.assertIn("sprite-001.png", names)
+        self.assertIn("atlas.json", names)
+        self.assertEqual(atlas["count"], 12)
+        self.assertEqual(len(atlas["frames"]), 12)
+        width, height, color = self.png_size(os.path.join(dest, "sprite-001.png"))
+        self.assertEqual((width, height), (atlas["sheets"][0]["width"], atlas["sheets"][0]["height"]))
+        self.assertEqual(color, 6)
+        times = [frame["time"] for frame in atlas["frames"]]
+        self.assertEqual(times, sorted(times))
+        self.assertGreaterEqual(times[0], 0)
+        self.assertLess(times[-1], atlas["duration"] + 0.05)
+
+    def test_columns_and_padding_place_each_tile(self):
+        dest, names, atlas = self.unpack(self.render(frames=6, columns=3, padding=4, tile_width=160))
+        self.assertEqual(atlas["sheets"][0]["columns"], 3)
+        self.assertEqual(atlas["sheets"][0]["rows"], 2)
+        self.assertEqual(atlas["tile_width"], 160)
+        self.assertEqual(atlas["tile_height"], 120)
+        first = atlas["frames"][0]
+        second = atlas["frames"][1]
+        fourth = atlas["frames"][3]
+        self.assertEqual((first["x"], first["y"], first["w"], first["h"]), (4, 4, 160, 120))
+        self.assertEqual((second["x"], second["y"]), (168, 4))
+        self.assertEqual((fourth["x"], fourth["y"]), (4, 128))
+        width, height, _ = self.png_size(os.path.join(dest, "sprite-001.png"))
+        self.assertEqual((width, height), (496, 252))
+        for frame in atlas["frames"]:
+            self.assertEqual(frame["sheet"], "sprite-001.png")
+            self.assertLessEqual(frame["x"] + frame["w"], width)
+            self.assertLessEqual(frame["y"] + frame["h"], height)
+
+    def test_extra_frames_continue_on_the_next_sheet(self):
+        dest, names, atlas = self.unpack(self.render(frames=6, columns=2, max_rows=1, tile_width=80))
+        self.assertIn("sprite-001.png", names)
+        self.assertIn("sprite-002.png", names)
+        self.assertIn("sprite-003.png", names)
+        self.assertEqual(len(atlas["sheets"]), 3)
+        self.assertEqual([sheet["count"] for sheet in atlas["sheets"]], [2, 2, 2])
+        self.assertEqual(atlas["frames"][2]["sheet"], "sprite-002.png")
+        self.assertEqual(atlas["frames"][2]["index"], 2)
+        self.assertEqual(atlas["frames"][0]["sheet"], "sprite-001.png")
+
+    def test_silent_video_still_makes_a_sheet(self):
+        dest, names, atlas = self.unpack(self.render(self.silent, frames=4, columns=2))
+        self.assertIn("sprite-001.png", names)
+        self.assertEqual(atlas["count"], 4)
+        self.assertTrue(os.path.isfile(os.path.join(dest, "sprite-001.png")))
+
+    def test_odd_dimensions_keep_the_tile_shape(self):
+        dest, names, atlas = self.unpack(self.render(self.odd, frames=4, columns=2, tile_width=160))
+        self.assertEqual(atlas["count"], 4)
+        self.assertEqual(atlas["tile_width"], 160)
+        self.assertGreater(atlas["tile_height"], 0)
+        width, height, color = self.png_size(os.path.join(dest, "sprite-001.png"))
+        self.assertEqual(color, 6)
+        self.assertEqual(width, atlas["sheets"][0]["width"])
+        self.assertEqual(height, atlas["sheets"][0]["height"])
+        self.assertEqual(atlas["frames"][1]["x"], atlas["frames"][0]["x"] + atlas["tile_width"] + atlas["padding"])
+
+    def test_short_video_does_not_invent_extra_frames(self):
+        _, _, atlas = self.unpack(self.render(self.short, frames=40, columns=4))
+        self.assertGreaterEqual(atlas["count"], 1)
+        self.assertLess(atlas["count"], 40)
+        self.assertEqual(len(atlas["frames"]), atlas["count"])
+
+    def test_invalid_settings_return_clear_errors(self):
+        self.assertEqual(self.error_code(self.clip, frames=0), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.clip, frames=200), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.clip, columns=20), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.clip, tile_width=8), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.clip, padding=-1), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.clip, max_rows=0), "video.sprite-setting")
+        self.assertEqual(self.error_code(self.audio), "video.missing-picture")
+
+    def test_contract_describes_archive_output(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ADAPTER))))
+        spec = os.path.join(root, "spec", "capabilities", "video", "frames", "to-sprite-sheet.yaml")
+        with open(spec, encoding="utf-8") as stream:
+            text = stream.read()
+        self.assertIn("type: Archive", text)
+        for setting in ("frames", "columns", "tile_width", "padding", "max_rows"):
+            self.assertIn(setting + ":", text)
+
 if __name__ == "__main__":
     unittest.main()

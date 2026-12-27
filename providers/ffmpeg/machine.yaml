@@ -84,6 +84,7 @@ bindings:
   - video.frames.contact-sheet@1
   - video.frames.extract@1
   - video.frames.thumbnail@1
+  - video.frames.to-sprite-sheet@1
   - video.generate.audiogram@1
   - video.stabilize.deshake@1
   - video.subtitle.add-track@1
