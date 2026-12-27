@@ -26,6 +26,7 @@ import camera  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import package_stream as streams  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2498,6 +2499,108 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
+def _stream_number(settings, key, default, low, high, integer=False):
+    if key not in settings or settings[key] is None:
+        return default
+    value = settings[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise Stop("video.package-setting", f"{key} must be a number", f"Give {key} a number from {low:g} to {high:g}")
+    if integer and int(value) != value:
+        raise Stop("video.package-setting", f"{key} must be a whole number", f"Give {key} a whole number from {low:g} to {high:g}")
+    if not low <= value <= high:
+        raise Stop("video.package-setting", f"{key} must be from {low:g} to {high:g}, got {value!r}",
+                   f"Give {key} a number from {low:g} to {high:g}")
+    return int(value) if integer else float(value)
+
+
+def video_encode_package_stream(inp, s, out_dir):
+    fmt = s.get("format", "hls")
+    if fmt not in streams.FORMATS:
+        raise Stop("video.package-format", f"Unknown streaming format {fmt!r}", "Use hls or dash")
+    segment = _stream_number(s, "segment_duration", 4, 1, 30)
+    audio_bitrate = _stream_number(s, "audio_bitrate", 96, 32, 320, integer=True)
+    try:
+        ladder = streams.read_ladder(s.get("ladder"))
+    except ValueError as exc:
+        raise Stop("video.package-ladder", str(exc),
+                   "Give a list of heights, such as [720, 480], or objects with height") from None
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
+    if min(info["width"], info["height"]) < 2:
+        raise Stop("video.picture-too-small", "The picture is too small to package", "Use a larger video")
+
+    width = streams.even(_shown_width(info))
+    height = streams.even(info["height"])
+    renditions = streams.plan_renditions(ladder, height, width, audio_bitrate)
+    keep_audio = bool(info["has_audio"])
+    if keep_audio and info["sample_rate"] and info["sample_rate"] < 32000:
+        for item in renditions:
+            item["audio_bitrate"] = min(item["audio_bitrate"], 64)
+
+    stage = tempfile.mkdtemp(dir=out_dir)
+    try:
+        n = len(renditions)
+        splits = "".join(f"[s{i}]" for i in range(n))
+        graph = [f"[0:V:0]split={n}{splits}"]
+        for i, item in enumerate(renditions):
+            graph.append(f"[s{i}]scale={item['width']}:{item['height']}:flags=bicubic,setsar=1,format=yuv420p[v{i}]")
+        args = ["-i", inp, "-filter_complex", ";".join(graph)]
+        for i in range(n):
+            args += ["-map", f"[v{i}]"]
+        if keep_audio:
+            for _ in range(n):
+                args += ["-map", "0:a:0"]
+        args += ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                 "-force_key_frames", f"expr:gte(t,n_forced*{segment:.3f})",
+                 "-sc_threshold", "0"]
+        for i, item in enumerate(renditions):
+            kbps = item["video_bitrate"]
+            args += [f"-b:v:{i}", f"{kbps}k", f"-maxrate:v:{i}", f"{kbps}k", f"-bufsize:v:{i}", f"{kbps * 2}k"]
+        if keep_audio:
+            args += ["-c:a", "aac"]
+            for i, item in enumerate(renditions):
+                args += [f"-b:a:{i}", f"{item['audio_bitrate']}k"]
+        else:
+            args += ["-an"]
+
+        if fmt == "hls":
+            for i in range(n):
+                os.makedirs(os.path.join(stage, f"v{i}"), exist_ok=True)
+            stream_map = " ".join((f"v:{i},a:{i}" if keep_audio else f"v:{i}") for i in range(n))
+            args += ["-f", "hls", "-hls_time", f"{segment:.3f}", "-hls_playlist_type", "vod",
+                     "-hls_flags", "independent_segments",
+                     "-hls_segment_filename", os.path.join(stage, "v%v", "seg_%03d.ts"),
+                     "-master_pl_name", "master.m3u8", "-var_stream_map", stream_map,
+                     os.path.join(stage, "v%v", "index.m3u8")]
+        else:
+            sets = "id=0,streams=v id=1,streams=a" if keep_audio else "id=0,streams=v"
+            args += ["-f", "dash", "-seg_duration", f"{segment:.3f}",
+                     "-adaptation_sets", sets, os.path.join(stage, "manifest.mpd")]
+        _run(args, even_frame=False)
+
+        playlist = "master.m3u8" if fmt == "hls" else "manifest.mpd"
+        if not os.path.isfile(os.path.join(stage, playlist)):
+            raise Stop("video.package-failed", f"{playlist} was not written", "Try another format or a longer video")
+        summary = {
+            "format": fmt,
+            "segment_duration": segment,
+            "renditions": [{"width": r["width"], "height": r["height"],
+                            "video_bitrate": r["video_bitrate"],
+                            "audio_bitrate": r["audio_bitrate"] if keep_audio else 0} for r in renditions],
+            "has_audio": keep_audio,
+        }
+        out = os.path.join(out_dir, "package-stream.zip")
+        files = streams.pack_tree(stage, out, summary)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -2548,6 +2651,7 @@ HANDLERS = {
     "video.effects.fade": ("video", video_effects_fade),
     "video.effects.hide-areas": ("video", video_effects_hide_areas),
     "video.encode.change-frame-rate": ("video", video_encode_change_fps),
+    "video.encode.package-stream": ("video", video_encode_package_stream),
     "video.encode.compress": ("video", video_encode_compress),
     "video.format.convert": ("video", video_format_convert),
     "video.format.to-animation": ("video", video_format_to_animation),

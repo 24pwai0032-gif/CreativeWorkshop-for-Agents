@@ -22,6 +22,7 @@ import imageio_ffmpeg
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 import areas  # noqa: E402
 import camera  # noqa: E402
+import package_stream  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -2331,6 +2332,163 @@ class HideAreasTests(unittest.TestCase):
         for tracks in ([[[0, 0.1]]], [[["x", 0, 0, 1, 1]]]):
             self.assertEqual(self.hide(tracks)["error"]["data"]["code"], "video.no-areas-given")
         self.assertEqual(self.hide([], key="other")["error"]["data"]["code"], "video.no-areas-given")
+
+
+class PackageStreamTests(unittest.TestCase):
+    """Adaptive streaming bundles from a short clip."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.clip = os.path.join(cls.tmp, "clip.mp4")
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        cls.odd = os.path.join(cls.tmp, "odd.mkv")
+        cls.audio = os.path.join(cls.tmp, "tone.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.clip],
+                       check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=321x241:rate=15:duration=2",
+                        "-c:v", "mpeg4", cls.odd], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", cls.audio],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, path, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "video.encode.package-stream@1", "settings": settings or {},
+            "inputs": {"video": {"path": path, "format": os.path.splitext(path)[1].lstrip(".")}},
+            "output_dir": out_dir,
+        }}
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        proc = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        return json.loads(proc.stdout.splitlines()[0])
+
+    def render(self, path=None, **settings):
+        reply = self.call(path or self.clip, settings)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["archive"]
+
+    def error_code(self, path, **settings):
+        reply = self.call(path, settings)
+        self.assertIn("error", reply, reply)
+        return reply["error"]["data"]["code"]
+
+    def unpack(self, archive):
+        dest = tempfile.mkdtemp(dir=self.tmp)
+        with zipfile.ZipFile(archive["path"]) as zf:
+            names = zf.namelist()
+            zf.extractall(dest)
+        return dest, names
+
+    def manifest(self, dest):
+        with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as stream:
+            return json.load(stream)
+
+    def probe_format(self, path):
+        return subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "csv=p=0", path],
+            text=True).strip()
+
+    def test_hls_zip_has_master_playlist_and_segments(self):
+        archive = self.render(format="hls")
+        self.assertEqual(archive["format"], "zip")
+        dest, names = self.unpack(archive)
+        self.assertIn("master.m3u8", names)
+        self.assertIn("v0/index.m3u8", names)
+        self.assertTrue(any(name.endswith(".ts") for name in names))
+        self.assertIn("manifest.json", names)
+        with open(os.path.join(dest, "master.m3u8"), encoding="utf-8") as stream:
+            master = stream.read()
+        self.assertIn("#EXT-X-STREAM-INF", master)
+        self.assertIn("RESOLUTION=320x240", master)
+        probed = self.probe_format(os.path.join(dest, "master.m3u8"))
+        self.assertIn("hls", probed)
+        self.assertGreater(float(probed.split(",")[-1]), 2.5)
+
+    def test_hls_segments_follow_segment_duration(self):
+        dest, names = self.unpack(self.render(format="hls", segment_duration=1))
+        with open(os.path.join(dest, "v0", "index.m3u8"), encoding="utf-8") as stream:
+            playlist = stream.read()
+        lengths = [float(line.split(":")[1].split(",")[0]) for line in playlist.splitlines() if line.startswith("#EXTINF")]
+        self.assertGreaterEqual(len(lengths), 2)
+        self.assertTrue(all(length <= 1.2 for length in lengths[:-1]))
+        self.assertEqual(sum(1 for name in names if name.endswith(".ts")), len(lengths))
+
+    def test_dash_zip_has_manifest_and_segments(self):
+        dest, names = self.unpack(self.render(format="dash", segment_duration=1))
+        self.assertIn("manifest.mpd", names)
+        self.assertTrue(any(name.startswith("init-") and name.endswith(".m4s") for name in names))
+        self.assertTrue(any(name.startswith("chunk-") and name.endswith(".m4s") for name in names))
+        probed = self.probe_format(os.path.join(dest, "manifest.mpd"))
+        self.assertIn("dash", probed)
+        self.assertGreater(float(probed.split(",")[-1]), 2.5)
+
+    def test_ladder_writes_each_requested_height(self):
+        dest, names = self.unpack(self.render(ladder=["240p", "120p"]))
+        summary = self.manifest(dest)
+        heights = [item["height"] for item in summary["renditions"]]
+        self.assertEqual(heights, [240, 120])
+        with open(os.path.join(dest, "master.m3u8"), encoding="utf-8") as stream:
+            master = stream.read()
+        self.assertIn("RESOLUTION=320x240", master)
+        self.assertIn("RESOLUTION=160x120", master)
+        self.assertIn("v1/index.m3u8", names)
+
+    def test_ladder_accepts_objects_and_json_text(self):
+        listed = self.manifest(self.unpack(self.render(ladder=[{"height": 120, "video_bitrate": 400}]))[0])
+        text = self.manifest(self.unpack(self.render(ladder=json.dumps([{"height": 120, "video_bitrate": 400}])))[0])
+        self.assertEqual(listed["renditions"][0]["height"], 120)
+        self.assertEqual(listed["renditions"][0]["video_bitrate"], 400)
+        self.assertEqual(text["renditions"], listed["renditions"])
+
+    def test_heights_above_the_source_are_lowered_and_deduplicated(self):
+        summary = self.manifest(self.unpack(self.render(ladder=["1080p", "720p", "480p"]))[0])
+        self.assertEqual([item["height"] for item in summary["renditions"]], [240])
+
+    def test_silent_video_packages_without_audio(self):
+        dest, names = self.unpack(self.render(self.silent, format="hls"))
+        summary = self.manifest(dest)
+        self.assertFalse(summary["has_audio"])
+        with open(os.path.join(dest, "master.m3u8"), encoding="utf-8") as stream:
+            master = stream.read()
+        self.assertNotIn("mp4a", master)
+        self.assertIn("hls", self.probe_format(os.path.join(dest, "master.m3u8")))
+        dash_dest, dash_names = self.unpack(self.render(self.silent, format="dash"))
+        self.assertIn("manifest.mpd", dash_names)
+        self.assertFalse(self.manifest(dash_dest)["has_audio"])
+        self.assertIn("dash", self.probe_format(os.path.join(dash_dest, "manifest.mpd")))
+
+    def test_odd_dimensions_become_even(self):
+        summary = self.manifest(self.unpack(self.render(self.odd, ladder=[240]))[0])
+        rendition = summary["renditions"][0]
+        self.assertEqual(rendition["width"] % 2, 0)
+        self.assertEqual(rendition["height"] % 2, 0)
+        self.assertEqual((rendition["width"], rendition["height"]), (320, 240))
+
+    def test_invalid_settings_return_clear_errors(self):
+        self.assertEqual(self.error_code(self.clip, format="smooth"), "video.package-format")
+        self.assertEqual(self.error_code(self.clip, segment_duration=0.2), "video.package-setting")
+        self.assertEqual(self.error_code(self.clip, ladder=[]), "video.package-ladder")
+        self.assertEqual(self.error_code(self.clip, ladder=["huge"]), "video.package-ladder")
+        self.assertEqual(self.error_code(self.audio), "video.missing-picture")
+
+    def test_contract_describes_archive_output(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ADAPTER))))
+        spec = os.path.join(root, "spec", "capabilities", "video", "encode", "package-stream.yaml")
+        with open(spec, encoding="utf-8") as stream:
+            text = stream.read()
+        self.assertIn("type: Archive", text)
+        for setting in ("format", "ladder", "segment_duration", "audio_bitrate"):
+            self.assertIn(setting + ":", text)
+        self.assertEqual(package_stream.FORMATS, ("hls", "dash"))
 
 
 if __name__ == "__main__":
