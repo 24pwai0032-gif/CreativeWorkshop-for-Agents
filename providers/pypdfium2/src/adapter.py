@@ -5,6 +5,7 @@ import sys
 
 from PIL import Image
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 
 PROVIDER = "pypdfium2"
 
@@ -37,6 +38,32 @@ def _clean(text):
     return text.replace("\r\n", "\n").replace("\x02", "-\n").strip()
 
 
+def _page_text(textpage):
+    """The text on a page, with a space between table cells. PDFium leaves it out when text is read by area.
+
+    Read as a whole the text has a break there, but also inside words with a raised or lowered letter, so the gap decides.
+    """
+    text = textpage.get_text_bounded()
+    places = [i for i, char in enumerate(text) if not char.isspace()]
+    drawn = []
+    for i in range(textpage.count_chars()):
+        code = pdfium_c.FPDFText_GetUnicode(textpage, i)
+        char = "\x02" if code == 0xFFFE else chr(code)      # both stand for a hyphen at the end of a line
+        if not char.isspace():
+            drawn.append((char, i))
+    if [text[i] for i in places] != [char for char, _ in drawn]:    # some of it lies outside of the page
+        return _clean(text)
+    parts, start = [], 0
+    for n in range(1, len(places)):
+        before, after = drawn[n - 1][1], drawn[n][1]
+        if places[n] == places[n - 1] + 1 and after > before + 1:
+            _, low, right, high = textpage.get_charbox(before, loose=True)
+            if textpage.get_charbox(after, loose=True)[0] - right > (high - low) / 2:
+                parts.append(text[start:places[n]])
+                start = places[n]
+    return _clean(" ".join([*parts, text[start:]]))
+
+
 def extract_text(inp, s, out_dir):
     pdf = _open(inp)
     try:
@@ -47,7 +74,7 @@ def extract_text(inp, s, out_dir):
             page = pdf[idx]
             tp = page.get_textpage()
             try:
-                chunks.append(_clean(tp.get_text_bounded()))
+                chunks.append(_page_text(tp))
             finally:
                 tp.close()
                 page.close()
