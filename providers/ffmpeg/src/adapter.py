@@ -2294,6 +2294,31 @@ def _natural_name_key(name):
     return ([int(part) if i % 2 else part for i, part in enumerate(parts)], name)
 
 
+UNREADABLE = "{!r} in the ZIP is damaged, or not a PNG, JPEG, WebP or BMP picture. Replace it or take it out"
+
+
+def _picture_format(name, data):
+    """Pictures from the web often carry the wrong extension, and FFmpeg skips such a frame without an error."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        # a sequence cannot hold animations, so those have to become PNG
+        return ".animated.webp" if data[12:16] == b"VP8X" and data[20:21] and data[20] & 2 else ".webp"
+    for ext, start in ((".png", b"\x89PNG\r\n\x1a\n"), (".jpg", b"\xff\xd8\xff"), (".bmp", b"BM")):
+        if data.startswith(start):
+            return ext
+    return os.path.splitext(name)[1].lower().replace(".jpeg", ".jpg")
+
+
+def _frames_written(log):
+    counts = re.findall(r"frame=\s*(\d+)", log)
+    return int(counts[-1]) if counts else 0
+
+
+def _readable(picture):
+    log = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-i", picture, "-frames:v", "1", "-f", "null", "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+    return _frames_written(log) == 1
+
+
 def video_frames_assemble(zip_path, s, out_dir):
     fps = max(1.0, float(s.get("fps", 24.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
@@ -2305,16 +2330,19 @@ def video_frames_assemble(zip_path, s, out_dir):
                            key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
-            exts = [os.path.splitext(n)[1].lower().replace(".jpeg", ".jpg") for n in names]
+            exts = [_picture_format(n, zf.open(n).read(21)) for n in names]
             # FFmpeg reads a numbered sequence in one format only and skips the rest
-            ext = exts[0] if len(set(exts)) == 1 else ".png"
+            ext = exts[0] if len(set(exts)) == 1 and exts[0] != ".animated.webp" else ".png"
             for idx, (name, own) in enumerate(zip(names, exts), start=1):
                 dst = os.path.join(stage, f"frame_{idx:06d}{ext}")
                 src = dst if own == ext else os.path.join(stage, f"source{own}")
                 with open(src, "wb") as f:
                     f.write(zf.read(name))
                 if src != dst:
-                    _run(["-i", src, "-frames:v", "1", dst])
+                    try:
+                        _run(["-i", src, "-frames:v", "1", dst])
+                    except RuntimeError:
+                        raise ValueError(UNREADABLE.format(name)) from None
         pattern = os.path.join(stage, f"frame_%06d{ext}")
         out = os.path.join(out_dir, "assembled.mp4")
         # The first frame sets the size. Frames of another shape are fitted inside it, not stretched.
@@ -2323,8 +2351,16 @@ def video_frames_assemble(zip_path, s, out_dir):
         same = f"eq(iw,{first['width']})*eq(ih,{first['height']})"
         fit = (f"scale=w='if({same},{w},max(1,min({w},round(iw*{h}/ih))))':"
                f"h='if({same},{h},max(1,min({h},round(ih*{w}/iw))))',pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
-        _run(["-framerate", f"{fps:.3f}", "-i", pattern,
-              "-vf", fit] + _video_encode_args("mp4") + [out])
+        try:
+            written = _frames_written(_run(["-framerate", f"{fps:.3f}", "-i", pattern,
+                                            "-vf", fit] + _video_encode_args("mp4") + [out]))
+        except RuntimeError:
+            written = 0
+        if written < len(names):        # FFmpeg goes on without a picture that it cannot read
+            for idx, name in enumerate(names, start=1):
+                if not _readable(pattern % idx):
+                    raise ValueError(UNREADABLE.format(name))
+            raise RuntimeError(f"only {written} of the {len(names)} pictures are in the video")
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return {"video": _video_out(out, "mp4")}

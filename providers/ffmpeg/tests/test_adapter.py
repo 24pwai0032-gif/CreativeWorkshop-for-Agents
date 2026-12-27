@@ -238,6 +238,38 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 2})
         self.assertEqual(res["result"]["outputs"]["video"]["props"]["duration"], 1.0)
 
+    def test_no_picture_is_left_out_of_a_video(self):
+        def picture(fmt, grey):
+            path = os.path.join(self.tmp, f"picture.{fmt}")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=0x{grey:02x}{grey:02x}{grey:02x}:s=64x64",
+                            "-frames:v", "1", path], check=True)
+            with open(path, "rb") as f:
+                return f.read()
+
+        def assemble(**pictures):
+            archive = os.path.join(self.tmp, "pictures.zip")
+            with zipfile.ZipFile(archive, "w") as zf:
+                for name, data in pictures.items():
+                    zf.writestr(name.replace("_", "."), data)
+            return self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 2})
+
+        png, jpg, webp, bmp = picture("png", 50), picture("jpg", 100), picture("webp", 150), picture("bmp", 200)
+        # the extension says png or jpg, whatever the picture is
+        for pictures, shades in (({"1_png": png, "2_png": webp, "3_png": jpg, "4_png": bmp}, [50, 150, 100, 200]),
+                                 ({"1_jpg": webp, "2_jpg": png}, [150, 50]), ({"1_png": jpg, "2_png": jpg}, [100, 100]),
+                                 ({"1_jpg": jpg, "2_jpg": b"\r\n" + jpg}, [100, 100])):
+            video = assemble(**pictures)["result"]["outputs"]["video"]["path"]
+            self.assertEqual(self.levels(video), shades)
+        for bad in (png[:60], png[:20], b"", b"<html>not found</html>"):
+            for pictures in ({"1_png": png, "bad_png": bad}, {"0bad_png": bad, "1_png": png}, {"1_jpg": jpg, "bad_png": bad}):
+                with self.subTest(bad=bad[:8], first=next(iter(pictures))):
+                    self.assertIn("bad.png' in the ZIP is damaged", assemble(**pictures)["error"]["message"])
+
+    def levels(self, video):
+        """The brightness in the middle of each frame, to the nearest 10."""
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", video, "-vf", "crop=2:2", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        return [round(value, -1) for value in pixels[::4]]
+
     def test_every_split_clip_has_the_length_asked_for(self):
         for rate in ("24", "30", "30000/1001"):
             with self.subTest(rate=rate):
