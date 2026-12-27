@@ -1602,7 +1602,8 @@ class ImagesToPdfTests(AdapterTestCase):
 
     def pdf(self, *paths, **settings):
         result = self.convert(*paths, **settings)["result"]["outputs"]["document"]
-        doc = fitz.open(result["path"])
+        with open(result["path"], "rb") as f:       # Windows can't replace a PDF that is still open
+            doc = fitz.open(stream=f.read(), filetype="pdf")
         self.addCleanup(doc.close)
         self.assertEqual(result["props"]["pages"], len(doc))
         return doc
@@ -1650,6 +1651,25 @@ class ImagesToPdfTests(AdapterTestCase):
                 with Image.open(photo) as before, Image.open(io.BytesIO(stored)) as after:
                     self.assertEqual(before.tobytes(), after.tobytes())
                 self.assertUpright(doc[0], (300, 200))
+
+    def test_a_preview_inside_the_photo_is_left_out(self):
+        photo = self.picture("photo.jpg")
+        with open(photo, "rb") as f:
+            data = f.read()
+        self.assertEqual(data[2:11], b"\xff\xe0\x00\x10JFIF\0")
+        preview = b"Secret" * 2                     # 2 x 2 pixels of 3 bytes
+        inside = data[:4] + (16 + len(preview)).to_bytes(2, "big") + data[6:18] + b"\x02\x02" + preview + data[20:]
+        extension = b"JFXX\0\x13\x02\x02" + preview
+        after = data[:20] + b"\xff\xe0" + (2 + len(extension)).to_bytes(2, "big") + extension + data[20:]
+        for name, changed in (("inside", inside), ("after", after)):
+            with self.subTest(name=name):
+                with open(photo, "wb") as f:
+                    f.write(changed)
+                doc = self.pdf(photo)
+                stored = doc.xref_stream_raw(doc[0].get_images()[0][0])
+                self.assertNotIn(b"Secret", stored)
+                with Image.open(photo) as before, Image.open(io.BytesIO(stored)) as kept:
+                    self.assertEqual(before.tobytes(), kept.tobytes())
 
     def test_every_page_of_a_scanned_tiff_is_kept(self):
         path = os.path.join(self.tmp, "scan.tiff")

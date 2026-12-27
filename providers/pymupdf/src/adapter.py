@@ -665,7 +665,7 @@ def _split_paths(value):
 
 
 def _bare_jpeg(data):
-    """The same compressed picture without camera notes such as the place, comments and hidden extra pictures.
+    """The same compressed picture without camera notes such as the place, comments, previews and hidden pictures.
     Only the colour profile and what a decoder needs stay, so no pixel is compressed again."""
     kept, at = [data[:2]], 2
     while at + 4 <= len(data):
@@ -685,7 +685,9 @@ def _bare_jpeg(data):
                 break
         part = data[at:end]
         notes = 0xE0 <= marker <= 0xEF or marker == 0xFE
-        if not notes or marker in (0xE0, 0xEE) or part[4:16] == b"ICC_PROFILE\0":
+        if marker == 0xE0 and part[4:9] == b"JFIF\0" and len(part) >= 18:
+            kept.append(b"\xff\xe0\x00\x10" + part[4:16] + b"\0\0")       # its header, without the small preview
+        elif not notes or marker == 0xEE or part[4:16] == b"ICC_PROFILE\0":
             kept.append(part)
         at = end
     return b"".join(kept) + b"\xff\xd9"
