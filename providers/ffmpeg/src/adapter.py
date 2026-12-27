@@ -1226,7 +1226,7 @@ def video_format_to_animation(inp, s, out_dir):
     width = int(s.get("width", 320))
     out = os.path.join(out_dir, f"animation.{fmt}")
     info = _probe(inp)
-    source, look = _picture(inp, info), f"fps={fps},{_sdr(info)}scale={width}:-1:flags=lanczos"
+    source, look = _picture(inp, info), f"fps={fps},{_sdr(info)}{_square(info)}scale={width}:-1:flags=lanczos"
     if fmt == "gif":
         vf = f"{look},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
         _run(source + ["-vf", vf, "-loop", "0", out])
@@ -1261,7 +1261,7 @@ def video_frames_contact_sheet(inp, s, out_dir):
     if dur <= 0:
         dur = 1 / (info["fps"] or 25)
     out = os.path.join(out_dir, "contact-sheet.png")
-    vf = f"setpts=PTS-STARTPTS,fps={total_tiles}/{dur},{_sdr(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
+    vf = f"setpts=PTS-STARTPTS,fps={total_tiles}/{dur},{_sdr(info)}{_square(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
     _run(["-i", inp, "-map", "0:V:0", "-vf", vf, "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
@@ -1278,8 +1278,8 @@ def video_frames_thumbnail(inp, s, out_dir):
     else:
         vf_parts.append("thumbnail=n=30")
     args += _picture(inp, info)
-    if info["hdr"]:
-        vf_parts.append(_sdr(info).rstrip(","))
+    if look := _sdr(info) + _square(info):
+        vf_parts.append(look.rstrip(","))
     if width > 0:
         vf_parts.append(f"scale={width}:-1:flags=lanczos")
     if vf_parts:
@@ -1640,7 +1640,7 @@ def video_frames_extract(inp, s, out_dir):
     fmt = str(s.get("format", "png")).lower()
     max_frames = int(s.get("max_frames", 24))
     info = _probe(inp)
-    look = f"fps={fps}:eof_action=pass," + _sdr(info)
+    look = f"fps={fps}:eof_action=pass," + _sdr(info) + _square(info)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         pattern = os.path.join(stage, f"frame_%04d.{fmt}")
@@ -1695,7 +1695,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     if box_color:
         parts += ["box=1", f"boxcolor={box_color}", "boxborderw=8"]
     out = os.path.join(out_dir, "video.mp4")
-    _run(["-i", inp, "-vf", "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
+    _run(["-i", inp, "-vf", _square(_probe(inp)) + "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
     return {"video": _video_out(out, "mp4")}
 
 
@@ -1924,7 +1924,7 @@ def video_composite_overlay(inp, s, out_dir):
     scale_frac = float(s.get("scale", 0.25))
     m = int(s.get("margin", 16))
     info = _probe(inp)
-    ov_w = max(16, int(round((info["width"] or 320) * scale_frac)) // 2 * 2)
+    ov_w = max(16, int(round((_shown_width(info) or 320) * scale_frac)) // 2 * 2)
     coords = {
         "center": ("(W-w)/2", "(H-h)/2"),
         "top-left": (str(m), str(m)),
@@ -1935,8 +1935,9 @@ def video_composite_overlay(inp, s, out_dir):
     ox, oy = coords[pos]
     out = os.path.join(out_dir, "overlay.mp4")
     ov_info = _probe(ov_path)
-    base = f"[0:v]{_sdr(info)}null[base];" if info["hdr"] else ""
-    fc = f"{base}[1:v]{_sdr(ov_info)}scale={ov_w}:-2[ov];{'[base]' if base else '[0:v]'}[ov]overlay={ox}:{oy}[v]"
+    look = _sdr(info) + _square(info)
+    base = f"[0:v]{look}null[base];" if look else ""
+    fc = f"{base}[1:v]{_sdr(ov_info)}{_square(ov_info)}scale={ov_w}:-2[ov];{'[base]' if base else '[0:v]'}[ov]overlay={ox}:{oy}[v]"
     args = ["-i", inp] + _picture(ov_path, ov_info) + ["-filter_complex", fc, "-map", "[v]"]
     if info["duration"]:  # a longer overlay would hold the video on its last frame until it ends
         args += ["-t", f"{info['duration']:.3f}"]
@@ -2057,10 +2058,10 @@ def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
         raise ValueError("subtitle file contains no captions")
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
         with open(os.path.join(stage, "captions.ass"), "w", encoding="utf-8") as f:
-            f.write(_ass_script(cues, s, info["width"], info["height"]))
+            f.write(_ass_script(cues, s, _shown_width(info), info["height"]))
         shutil.copyfile(os.path.join(FILES, "Poppins-ExtraBold.ttf"), os.path.join(stage, "caption.ttf"))
         # run inside the folder: relative names need no escaping on any system
-        _run(["-i", inp, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "ass=captions.ass:fontsdir=."]
+        _run(["-i", inp, "-map", "0:v:0", "-map", "0:a:0?", "-vf", _square(info) + "ass=captions.ass:fontsdir=."]
              + _video_encode_args("mp4", crf=19) + sound + [out], cwd=stage)
     return {"video": _video_out(out, "mp4")}
 

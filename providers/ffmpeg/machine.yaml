@@ -102,7 +102,7 @@ bindings:
   - video.transform.scale@1
   - video.transition.crossfade@1
 
-version: 0.8.1
+version: 0.8.2
 status: experimental
 license: Apache-2.0
 maintainers: []

@@ -1367,6 +1367,65 @@ class FFmpegAdapterTests(unittest.TestCase):
                             {"mode": "follow", "aspect": "1:1", "width": 144})["result"]["outputs"]["video"]["path"]
         self.assertSquare(self.white_box(out))
 
+    def white_shape(self, picture):
+        """The width and height of the white area in the pixels of a picture, as an image viewer shows it."""
+        found = subprocess.run([FFMPEG, "-hide_banner", "-i", picture, "-frames:v", "1", "-vf",
+                                "format=gray,bbox=min_val=128", "-f", "null", "-"],
+                               capture_output=True, text=True).stderr
+        return tuple(int(v) for v in re.search(r" w:(\d+) h:(\d+)", found).groups())
+
+    def test_pictures_taken_from_a_video_keep_the_shape_of_non_square_pixels(self):
+        wide = self.wide_clip()
+        turned = os.path.join(self.tmp, "upright.mp4")
+        subprocess.run([FFMPEG, "-y", "-display_rotation", "90", "-i", wide, "-c", "copy", turned],
+                       check=True, capture_output=True)
+        for clip, size, small in ((wide, (256, 144), (128, 72)), (turned, (101, 180), (128, 228))):
+            for cap, settings, expected in (
+                    ("video.frames.thumbnail@1", {}, size),
+                    ("video.frames.thumbnail@1", {"time": 0.5, "width": 128}, small),
+                    ("video.frames.contact-sheet@1", {"columns": 1, "rows": 1, "tile_width": 128}, small),
+                    ("video.format.to-animation@1", {"format": "gif", "width": 128}, small),
+                    ("video.format.to-animation@1", {"format": "apng", "width": 128}, small)):
+                with self.subTest(clip=os.path.basename(clip), cap=cap, settings=settings):
+                    out = self.invoke(cap, "video", clip, settings)["result"]["outputs"]["image"]["path"]
+                    self.assertSquare(self.white_shape(out))
+                    facts = subprocess.run([FFMPEG, "-hide_banner", "-i", out], capture_output=True, text=True).stderr
+                    shown = re.search(r"Video:.*?,\s*(\d+)x(\d+)", facts)
+                    self.assertEqual(int(shown[1]), expected[0])
+                    self.assertAlmostEqual(int(shown[2]), expected[1], delta=1)
+
+    def test_extracted_frames_keep_the_shape_of_non_square_pixels(self):
+        out = self.invoke("video.frames.extract@1", "video", self.wide_clip(), {"max_frames": 1})["result"]["outputs"]
+        with zipfile.ZipFile(out["archive"]["path"]) as z:
+            name = next(n for n in z.namelist() if n.endswith(".png"))
+            frame = z.extract(name, self.tmp)
+        self.assertSquare(self.white_shape(frame))
+
+    def test_a_logo_keeps_its_shape_on_a_video_with_non_square_pixels(self):
+        logo = self.make("logo.png", "color=white:s=64x64", "-frames:v", "1")
+        dark = self.wide_clip(box="2:2")
+        plain = self.make("dark.mp4", "color=black:s=256x144:r=10:d=1.5", "-pix_fmt", "yuv420p")
+        wide_logo = self.wide_clip("logo.mp4")       # a clip in the corner, itself stored squeezed
+        corner = {"left": 160, "width": 96, "top": 40, "height": 104}
+        for video, overlay in ((dark, logo), (plain, wide_logo), (dark, wide_logo)):
+            with self.subTest(video=os.path.basename(video), overlay=os.path.basename(overlay)):
+                out = self.invoke("video.composite.overlay@1", "video", video,
+                                  {"overlay_path": overlay, "scale": 0.35, "margin": 0})["result"]["outputs"]["video"]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), (256, 144))
+                self.assertSquare(self.white_box(out["path"], **corner))
+
+    def test_words_keep_their_shape_on_a_video_with_non_square_pixels(self):
+        dark = self.make("dark-wide.mp4", "color=black:s=720x576:r=10:d=1", "-vf", "setsar=64/45", "-pix_fmt", "yuv420p")
+        plain = self.make("dark-plain.mp4", "color=black:s=1024x576:r=10:d=1", "-pix_fmt", "yuv420p")
+        for cap, settings in (("video.composite.text-overlay@1", {"text": "HELLO", "font_size": 80, "box_color": ""}),
+                              ("video.subtitle.burn-in@1", {"text": "HELLO", "font_size": 80})):
+            with self.subTest(cap=cap):
+                boxes = [self.white_box(self.invoke(cap, "video", clip, settings)["result"]["outputs"]["video"]["path"])
+                         for clip in (dark, plain)]
+                self.assertGreater(boxes[1][1], 10)
+                for squeezed, right in zip(*boxes):
+                    self.assertAlmostEqual(squeezed, right, delta=2)
+
     def test_a_turned_clip_with_non_square_pixels_keeps_its_shape(self):
         stored = self.wide_clip()
         turned = os.path.join(self.tmp, "turned.mp4")
