@@ -205,7 +205,7 @@ def utility(item, contract, command=None):
              f'({"optional" if port.get("optional") else "required"})</li>'
              for name, port in contract["inputs"].items() if not port.get("primary")]
     for key, rule in (contract.get("settings") or {}).items():
-        choices = rule.get("enum") or [rule["type"]]
+        choices = rule.get("enum") or [rule.get("type", "value")]
         hint = " | ".join(map(str, choices))
         if "minimum" in rule and "maximum" in rule:
             hint += f' from {rule["minimum"]} to {rule["maximum"]}'
@@ -261,8 +261,12 @@ def example_problem(example, contract, types):
         elif rule is None:
             return f"has no {flag} setting"
         else:
-            value = text if rule["type"] == "string" else yaml.safe_load(text)
-            if type(value) not in kinds[rule["type"]] or value not in rule.get("enum", [value]) \
+            kind = rule.get("type")
+            try:
+                value = text if kind == "string" else yaml.safe_load(text)
+            except yaml.YAMLError:
+                return f"does not accept {flag} {text}"
+            if (kind is not None and type(value) not in kinds[kind]) or value not in rule.get("enum", [value]) \
                     or "minimum" in rule and value < rule["minimum"] or "maximum" in rule and value > rule["maximum"]:
                 return f"does not accept {flag} {text}"
     for name, port in inputs.items():
