@@ -26,6 +26,7 @@ import camera  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import speed_ramp as ramps  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2498,6 +2499,116 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
+def _ramp_number(settings, key, default, low, high):
+    if key not in settings or settings[key] is None:
+        return default
+    value = settings[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise Stop("video.speed-ramp-setting", f"{key} must be a number", f"Give {key} a number from {low:g} to {high:g}")
+    if not low <= value <= high:
+        raise Stop("video.speed-ramp-setting", f"{key} must be from {low:g} to {high:g}, got {value!r}",
+                   f"Give {key} a number from {low:g} to {high:g}")
+    return float(value)
+
+
+def video_timeline_speed_ramp(inp, s, out_dir):
+    preset = s.get("preset", "impact")
+    if preset not in ramps.PRESETS:
+        raise Stop("video.speed-ramp-preset", f"Unknown speed ramp {preset!r}",
+                   "Use one of: " + ", ".join(ramps.PRESETS))
+    easing = s.get("easing")
+    if easing is not None and easing not in ramps.EASINGS:
+        raise Stop("video.speed-ramp-easing", f"Unknown easing {easing!r}",
+                   "Use one of: " + ", ".join(ramps.EASINGS))
+    strength = _ramp_number(s, "strength", 0.5, 0, 1)
+    focus = _ramp_number(s, "focus", 0.5, 0, 1)
+    fps = _ramp_number(s, "fps", None, 1, 120)
+    preserve_audio = s.get("preserve_audio", True)
+    if not isinstance(preserve_audio, bool):
+        raise Stop("video.speed-ramp-setting", "preserve_audio must be true or false",
+                   "Use true or false")
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
+
+    duration = info["duration"]
+    if not duration or duration <= 0:
+        duration = _measure(inp)
+    still = info["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff", "gif") and (not duration or duration < 0.1)
+    if still:
+        raise Stop("video.not-a-video", "A still picture has no timeline to ramp", "Choose a video")
+    if not duration or duration < 0.1:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long",
+                   "Use a longer video")
+
+    given = s.get("keyframes", [])
+    keyframes = None
+    if preset == "custom":
+        try:
+            keyframes = ramps.read_keyframes(given, duration)
+        except ValueError as exc:
+            raise Stop("video.speed-ramp-keyframes", str(exc),
+                       "Give 2 to 32 points with increasing t inside the clip, such as "
+                       "[{\"t\":0,\"speed\":1},{\"t\":1,\"speed\":0.25}]") from None
+    elif given not in ([], "", None):
+        raise Stop("video.speed-ramp-keyframes", "keyframes are only used with preset custom",
+                   "Set preset to custom, or remove keyframes")
+
+    points, chosen = ramps.curve(preset, strength, focus, duration, easing, keyframes)
+    count = min(48, max(16, int(round(duration * 12))))
+    pieces = ramps.segments(points, chosen, duration, count)
+    if not pieces:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long", "Use a longer video")
+
+    if fps is None:
+        rate = info["fps"] if info["fps"] and info["fps"] > 0 else 30.0
+        rate = min(120.0, max(1.0, rate))
+    else:
+        rate = fps
+
+    # Piecewise map from source time T to output time. Commas are escaped for the filter graph.
+    out_len = 0.0
+    mapped = []
+    for a, b, speed, olen in pieces:
+        mapped.append((a, b, out_len, speed))
+        out_len += olen
+    expr = f"{out_len:.6f}"
+    for a, b, ostart, speed in reversed(mapped):
+        expr = f"if(lt(T\\,{b:.6f})\\,{ostart:.6f}+(T-{a:.6f})/{speed:.6f}\\,{expr})"
+
+    keep_audio = bool(preserve_audio and info["has_audio"])
+    parts = [f"[0:V:0]setpts=({expr})/TB,fps={rate:.6f},format=yuv420p[vout]"]
+    if keep_audio:
+        n = len(pieces)
+        parts.append("[0:a:0]asplit=%d%s" % (n, "".join(f"[as{i}]" for i in range(n))))
+        labels = []
+        for i, (a, b, speed, _) in enumerate(pieces):
+            parts.append(
+                f"[as{i}]atrim=start={a:.6f}:end={b:.6f},asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},asetpts=PTS-STARTPTS[a{i}]"
+            )
+            labels.append(f"[a{i}]")
+        parts.append(
+            f"{''.join(labels)}concat=n={n}:v=0:a=1,apad,atrim=duration={out_len:.6f},"
+            f"asetpts=PTS-STARTPTS[aout]"
+        )
+
+    out = os.path.join(out_dir, "speed-ramp.mp4")
+    args = ["-i", inp, "-filter_complex", ";".join(parts), "-map", "[vout]"]
+    if keep_audio:
+        args += ["-map", "[aout]"]
+    else:
+        args += ["-an"]
+    args += _video_encode_args() + ["-ar", str(info["sample_rate"] or 44100), out] if keep_audio else _video_encode_args() + [out]
+    if keep_audio and info["sample_rate"] and info["sample_rate"] < 32000:
+        args = [a if a != "128k" else "48k" for a in args]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -2562,6 +2673,7 @@ HANDLERS = {
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
+    "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),

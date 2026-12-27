@@ -91,6 +91,7 @@ bindings:
   - video.subtitle.convert@1
   - video.timeline.apply-edit-blueprint@1
   - video.timeline.change-speed@1
+  - video.timeline.speed-ramp@1
   - video.timeline.concat@1
   - video.timeline.replace-range@1
   - video.timeline.cut-out@1
