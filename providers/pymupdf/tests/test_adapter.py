@@ -785,6 +785,25 @@ class BookmarkTests(AdapterTestCase):
                 self.assertEqual(before.get_pixmap().samples, after.get_pixmap().samples)
                 self.assertEqual(before.get_text(), after.get_text())
 
+    def test_targets_follow_the_displayed_crop_at_every_rotation(self):
+        source = os.path.join(self.tmp, "rotated.pdf")
+        with fitz.open() as doc:
+            for angle in (0, 90, 180, 270):
+                page = doc.new_page(width=400, height=600)
+                page.insert_text((100, 180), f"Part {angle}", fontsize=20)
+                page.set_cropbox(fitz.Rect(30, 70, 370, 490))
+                page.set_rotation(angle)
+            doc.save(source)
+        reply = self.bookmarks(source, min_size=18)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as doc:
+            entries = doc.get_toc(False)
+            self.assertEqual(len(entries), 4)
+            for page, entry in zip(doc, entries):
+                heading = page.search_for(entry[1])[0] * page.rotation_matrix
+                self.assertEqual(entry[3]["page"], page.number)
+                self.assertAlmostEqual(entry[3]["to"].x, 0, places=2)
+                self.assertAlmostEqual(entry[3]["to"].y, heading.y0 - 12, places=2)
+
     def test_minimum_size_and_existing_bookmarks(self):
         source = os.path.join(self.tmp, "slides.pdf")
         with fitz.open() as doc:
