@@ -12,6 +12,7 @@ settings:
     default: hls
     description: hls writes master.m3u8, one playlist per rendition, and .ts segments; dash writes manifest.mpd and .m4s segments
   ladder:
+    type: array
     description: >-
       renditions to write. A list, or that list as JSON text. Each item is a height such as 720 or "720p",
       or an object with height and optionally video_bitrate and audio_bitrate in kbps.
