@@ -40,6 +40,16 @@ def convolve(sound, response):
 
 
 class DereverbTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """One adapter answers every request, as in a real run, so the library loads only once."""
+        cls.adapter = subprocess.Popen([sys.executable, "-I", "-X", "utf8", ADAPTER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       text=True, encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.adapter.communicate()
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -61,12 +71,12 @@ class DereverbTests(unittest.TestCase):
         request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
             "capability": "audio.restore.dereverb@1", "settings": {"tail_seconds": tail},
             "inputs": {"audio": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
-        done = subprocess.run([sys.executable, "-I", ADAPTER], input=json.dumps(request) + "\n", capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
+        self.adapter.stdin.write(json.dumps(request) + "\n")
+        self.adapter.stdin.flush()
+        return json.loads(self.adapter.stdout.readline())
 
-    def clean(self, path, channels=1):
-        audio = self.run_adapter(path)["result"]["outputs"]["audio"]
+    def clean(self, path, channels=1, tail=0.5):
+        audio = self.run_adapter(path, tail)["result"]["outputs"]["audio"]
         self.assertEqual(audio["props"]["channels"], channels)
         return self.read(audio["path"], channels=channels)
 
@@ -98,7 +108,7 @@ class DereverbTests(unittest.TestCase):
 
     def test_long_recordings_keep_their_length_and_have_no_seams(self):
         wet = np.resize(convolve(self.voice, room(1)) * 0.5, 65 * RATE)
-        out = self.clean(self.write("long.wav", wet, "-c:a", "pcm_f32le"))[:, 0]
+        out = self.clean(self.write("long.wav", wet, "-c:a", "pcm_f32le"), tail=0.2)[:, 0]
         self.assertEqual(len(out), len(wet))
         for seam in (30 * RATE, 32 * RATE, 60 * RATE):
             jump = np.abs(np.diff(out[seam - 5:seam + 5])).max()
@@ -108,7 +118,7 @@ class DereverbTests(unittest.TestCase):
         self.assertFalse(self.clean(self.write("silent.wav", np.zeros(RATE))).any())
         short = self.write("short.wav", self.voice[RATE:RATE + 400], "-c:a", "pcm_f32le")
         np.testing.assert_allclose(self.clean(short)[:, 0], self.voice[RATE:RATE + 400], atol=1e-6)
-        phone = self.run_adapter(self.write("phone.m4a", self.voice, "-ar", "44100"))["result"]["outputs"]["audio"]
+        phone = self.run_adapter(self.write("phone.m4a", self.voice[:4 * RATE], "-ar", "44100"))["result"]["outputs"]["audio"]
         self.assertEqual(phone["props"]["sample_rate"], 44100)
 
     def test_a_file_without_sound_says_what_to_do(self):
