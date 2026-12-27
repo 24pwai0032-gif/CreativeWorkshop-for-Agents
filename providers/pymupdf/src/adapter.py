@@ -11,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 import zlib
+from collections import Counter
 from urllib.parse import unquote, unquote_plus
 
 import fitz
@@ -1005,7 +1006,7 @@ def _check_form(doc):
     if doc.xref_get_key(catalog, "AcroForm/XFA")[0] != "null":
         raise ValueError("this form has XFA data. Use a PDF with only AcroForm fields to preserve the other answers")
     if doc.xref_get_key(catalog, "Perms/DocMDP")[0] != "null":
-        raise ValueError("this PDF is signed, and filling it in would break the signature")
+        raise ValueError("this PDF is signed, and editing it would break the signature")
     pdf = mupdf.pdf_document_from_fz_document(doc.this)
     fields = mupdf.pdf_dict_getp(mupdf.pdf_load_object(pdf, catalog), "AcroForm/Fields")
     # A signature can be on a parent or have no page annotation at all.
@@ -1021,10 +1022,78 @@ def _check_form(doc):
                 seen.add(xref)
             kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(field, "FT")) or inherited
             if kind == "Sig" and mupdf.pdf_dict_gets(field, "V").m_internal:
-                raise ValueError("this PDF is signed, and filling it in would break the signature")
+                raise ValueError("this PDF is signed, and editing it would break the signature")
             kids = mupdf.pdf_dict_gets(field, "Kids")
             if kids.m_internal:
                 pending.append((kids, kind))
+
+
+def _heading_outline(doc, minimum):
+    sizes = Counter()
+    lines = []
+    margins = Counter()
+    for page in doc:
+        for field in page.widgets(types=[fitz.PDF_WIDGET_TYPE_SIGNATURE]):
+            if doc.xref_get_key(field.xref, "V")[0] != "null":
+                raise ValueError("this PDF is signed, and editing it would break the signature")
+        flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+        for block in page.get_text("dict", flags=flags, sort=True)["blocks"]:
+            for line in block.get("lines", []):
+                # Invisible OCR and other unpainted text must not become visible bookmark titles.
+                spans = [s for s in line["spans"] if s["char_flags"] & 24 and s["alpha"]]
+                title = " ".join("".join(s["text"] for s in spans).split())
+                if not title:
+                    continue
+                size = round(max(spans, key=lambda s: len(s["text"].strip()))["size"], 1)
+                sizes[size] += len(title)
+                if len(title) > 150 or title.isdecimal():
+                    continue
+                box = fitz.Rect(line["bbox"]) * page.rotation_matrix
+                margin = box.y1 < page.rect.height * 0.1 or box.y0 > page.rect.height * 0.9
+                if margin:
+                    margins[title] += 1
+                lines.append((page.number, box.y0, box.x0, title, size, margin))
+
+    if not minimum and sizes:
+        minimum = sizes.most_common(1)[0][0] * 1.15
+    outline, parents = [], []
+    for number, top, _, title, size, margin in sorted(lines):
+        if size < minimum or (margin and margins[title] > 1):
+            continue
+        # A smaller heading nests under the previous larger one, even when a level is skipped.
+        while parents and size >= parents[-1]:
+            parents.pop()
+        parents.append(size)
+        page = doc[number]
+        target = fitz.Point(0, max(0, top - 12))
+        # set_toc flips the y axis then rotates. Account for the crop origin and rotated sheets.
+        point = target * page.derotation_matrix
+        pdf_point = fitz.Point(point.x + page.cropbox.x0, page.mediabox.y1 - page.cropbox.y0 - point.y)
+        point = pdf_point * page.derotation_matrix
+        point.y = page.cropbox.height - point.y
+        outline.append([len(parents), title, number + 1, {"kind": fitz.LINK_GOTO, "to": point}])
+    return outline
+
+
+def pdf_bookmarks(inp, s, out_dir):
+    minimum = s.get("min_size", 0)
+    if type(minimum) not in (int, float) or not 0 <= minimum <= 200:
+        raise ValueError("min_size must be between 0 and 200 points")
+    out = os.path.join(out_dir, "bookmarked.pdf")
+    with fitz.open(inp) as doc:
+        _require_unlocked(doc)
+        if not doc.is_pdf:
+            raise ValueError("provide a PDF with selectable headings")
+        _check_form(doc)
+        if doc.get_toc():
+            raise ValueError("this PDF already has bookmarks. Use a copy without an outline")
+        outline = _heading_outline(doc, minimum)
+        if not outline:
+            raise ValueError("no headings found. Use a PDF with visible text or set min_size to the heading size in points")
+        doc.set_toc(outline)
+        doc.save(out, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
+        props = {"format": "pdf", "pages": len(doc), "bookmarks": len(outline), "bytes": os.path.getsize(out)}
+    return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
 def pdf_fill_form(inp, s, out_dir, data):
@@ -1044,7 +1113,7 @@ def _fill_form(inp, s, out, answers, *, csv_values=False):
             for field in page.widgets():
                 if field.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE:
                     if doc.xref_get_key(field.xref, "V")[0] != "null":
-                        raise ValueError("this PDF is signed, and filling it in would break the signature")
+                        raise ValueError("this PDF is signed, and editing it would break the signature")
                 elif field.field_type != fitz.PDF_WIDGET_TYPE_BUTTON:
                     if field.field_name in answers and field.field_type in choices:
                         _load_options(doc, page, field)
@@ -1259,6 +1328,7 @@ HANDLERS = {
     "document.pdf.compress": pdf_compress,
     "document.pdf.compare": pdf_compare,
     "document.pdf.booklet": pdf_booklet,
+    "document.pdf.bookmarks": pdf_bookmarks,
     "document.scan.cleanup": scan_cleanup,
     "vector.convert.to-svg": vector_to_svg,
 }
