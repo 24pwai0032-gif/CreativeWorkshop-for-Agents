@@ -6,9 +6,13 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ElementTree
+import zipfile
 
 import openpyxl
 from markitdown import MarkItDown, StreamInfo
+from openpyxl.formula.tokenizer import TokenizerError
+from openpyxl.formula.translate import Translator, TranslatorError
 from openpyxl.styles.numbers import STRIP_RE
 
 _MD = None
@@ -59,10 +63,42 @@ def _cell_value(cell):
     return value
 
 
-def _sheet_rows(ws):
+def _formulas(path, part):
+    """The formulas in a sheet that have no result yet, by cell, so that they are not taken for empty cells.
+
+    Excel stores results; a file written by a program has none. An empty text that a formula gave is marked as text.
+    """
+    found, shared = {}, {}
+    with zipfile.ZipFile(path) as package, package.open(part.lstrip("/")) as sheet:
+        for _, element in ElementTree.iterparse(sheet):
+            tag = element.tag.rpartition("}")[2]
+            if tag == "c" and element.get("r"):
+                parts = {child.tag.rpartition("}")[2]: child for child in element}
+                formula, place = parts.get("f"), element.get("r")
+                if formula is None:
+                    continue
+                text = f"={formula.text}" if formula.text else ""
+                first, at = shared.setdefault(formula.get("si"), (text, place)) if formula.get("t") == "shared" else ("", "")
+                if element.get("t") == "str" or "v" in parts and parts["v"].text:
+                    continue
+                if not text and first:      # only the first cell of a group has the text
+                    try:
+                        text = Translator(first, at).translate_formula(place)
+                    except (ValueError, TokenizerError, TranslatorError):       # openpyxl cannot move it
+                        text = first
+                if text:
+                    found[place] = text
+            elif tag == "row":
+                element.clear()
+    return found
+
+
+def _sheet_rows(ws, path):
     # The stored sheet size can be stale, and read-only mode would cut the data to it.
     ws.reset_dimensions()
-    rows = [[_cell_value(cell) for cell in row] for row in ws.iter_rows()]
+    formulas = _formulas(path, ws._worksheet_path)
+    rows = [[formulas.get(cell.coordinate) if formulas and cell.value is None and hasattr(cell, "coordinate") else _cell_value(cell)
+             for cell in row] for row in ws.iter_rows()]
     width = max((len(r) for r in rows), default=0)
     return [list(r) + [None] * (width - len(r)) for r in rows]
 
@@ -73,7 +109,7 @@ def _xlsx_to_markdown(path):
         sections = []
         for name in [ws.title for ws in wb.worksheets]:  # chart sheets have no cells
             ws = wb[name]
-            sections.append(_sheet_markdown(name, _sheet_rows(ws)))
+            sections.append(_sheet_markdown(name, _sheet_rows(ws, path)))
         return "\n\n".join(sections).strip() + "\n"
     finally:
         wb.close()
@@ -119,7 +155,7 @@ def _load_tabular(path, sheet=""):
             if target in [chart.title for chart in wb.chartsheets]:
                 raise ValueError(f"{target!r} is a chart sheet and has no cells to convert")
             ws = wb[target]
-            return target, _sheet_rows(ws)
+            return target, _sheet_rows(ws, path)
         finally:
             wb.close()
     if ext == "csv":
