@@ -58,7 +58,7 @@ def _decode(path, raw):
     if not found:
         raise Stop("audio.no-sound", "no sound could be read from this file", "choose a sound file, or export it again")
     try:
-        _ffmpeg("-i", path, "-map", "0:a:0", "-f", "f32le", raw)
+        _ffmpeg("-xerror", "-i", path, "-map", "0:a:0", "-f", "f32le", raw)
         one = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-af", "atrim=end_sample=1",
                               "-f", "f32le", "-"], capture_output=True, check=True).stdout
     except (RuntimeError, subprocess.CalledProcessError) as exc:

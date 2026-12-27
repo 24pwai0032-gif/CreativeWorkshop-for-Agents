@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 
 import imageio_ffmpeg
 import numpy as np
@@ -127,6 +128,19 @@ class DereverbTests(unittest.TestCase):
             f.write("not a recording")
         error = self.run_adapter(path)["error"]["data"]
         self.assertEqual(error["code"], "audio.no-sound")
+        self.assertTrue(error["fix"])
+
+    def test_a_truncated_wav_is_unreadable(self):
+        path = os.path.join(self.tmp, "cut.wav")
+        with wave.open(path, "wb") as recording:
+            recording.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            recording.writeframes(b"\0\0" * (2 * RATE))
+        with open(path, "r+b") as f:
+            f.seek(-2 * RATE, os.SEEK_END)
+            f.truncate()
+
+        error = self.run_adapter(path)["error"]["data"]
+        self.assertEqual(error["code"], "audio.unreadable")
         self.assertTrue(error["fix"])
 
 
