@@ -205,7 +205,7 @@ def utility(item, contract, command=None):
              f'({"optional" if port.get("optional") else "required"})</li>'
              for name, port in contract["inputs"].items() if not port.get("primary")]
     for key, rule in (contract.get("settings") or {}).items():
-        choices = rule.get("enum") or [rule["type"]]
+        choices = rule.get("enum") or [rule.get("type", "value")]
         hint = " | ".join(map(str, choices))
         if "minimum" in rule and "maximum" in rule:
             hint += f' from {rule["minimum"]} to {rule["maximum"]}'
