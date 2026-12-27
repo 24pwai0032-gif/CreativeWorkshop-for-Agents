@@ -60,6 +60,7 @@ selected_for:
 - video.composite.overlay
 - video.composite.stack
 - video.composite.text-overlay
+- video.effects.camera-move
 - video.effects.fade
 - video.encode.change-frame-rate
 - video.encode.compress
