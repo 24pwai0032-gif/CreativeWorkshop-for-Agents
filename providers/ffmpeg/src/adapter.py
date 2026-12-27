@@ -1611,6 +1611,48 @@ def _require_font_chars(text, path):
                          f"{missing!r}. Use other text")
 
 
+def _title_size(text, size, path):
+    """How wide and high FFmpeg draws this text."""
+    font = path.replace("\\", "/").replace(":", "\\:")
+    log = subprocess.run([FFMPEG, "-hide_banner", "-f", "lavfi", "-i", "color=s=16x16:d=0.04:r=25", "-frames:v", "1", "-vf",
+                          f"drawtext=fontfile='{font}':text='{_ff_escape(text)}':expansion=none:fontsize={size}"
+                          ":x='print(text_w)':y='print(text_h)'", "-f", "null", "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+    found = re.findall(r"^(?:\[[^\]]*\] *)*(\d+\.\d+)\s*$", log, re.MULTILINE)
+    return tuple(map(float, found[:2])) if len(found) >= 2 else (math.inf, math.inf)
+
+
+def _fit_title(text, size, path, frame, margin, centred):
+    """Lay out text so that all of it shows: as asked if it fits, else on more lines, else smaller too."""
+    wide, high = _title_size(text, size, path)
+    if wide <= frame[0] - (0 if centred else margin) and high <= frame[1]:
+        return text, size
+    with TTFont(path, fontNumber=0) as font:
+        cmap, metrics, head = font.getBestCmap() or {}, font["hmtx"], font["hhea"]
+        em, tall = font["head"].unitsPerEm, head.ascent - head.descent + head.lineGap
+
+        def width(line):
+            # FFmpeg rounds every letter to whole pixels
+            return sum(round(metrics[cmap[ord(char)]][0] * size / em) for char in line.rstrip().expandtabs(4) if ord(char) in cmap)
+
+        room, asked = max(frame[0] - 2 * margin, frame[0] // 2), size
+        while size >= min(10, asked):
+            lines = []
+            for line in text.split("\n"):
+                current, *words = line.split(" ")
+                for word in words:
+                    if width(f"{current} {word}") <= room:
+                        current += " " + word
+                    else:
+                        lines.append(current)
+                        current = word
+                lines.append(current)
+            if max(map(width, lines)) <= room and len(lines) * tall * size / em <= frame[1]:
+                return "\n".join(lines), size
+            size = min(size - 1, int(size * 0.95))
+    raise ValueError("the text is too long to be readable on this video. Use a shorter text")
+
+
 def _ff_escape(text):
     return str(text).replace("\\", "\\\\").replace(":", "\\:").replace("'", r"\'\''")
 
@@ -1672,7 +1714,8 @@ def video_timeline_split(inp, s, out_dir):
 
 
 def video_composite_text_overlay(inp, s, out_dir):
-    text = _ff_escape(s.get("text", "Sample Title"))
+    # FFmpeg would draw a Windows line break as two
+    text = re.sub("\r\n|[\r\v\f\x85\u2028\u2029]", "\n", str(s.get("text", "Sample Title")))
     size = int(s.get("font_size", 28))
     color = str(s.get("color", "white")).strip() or "white"
     box_color = str(s.get("box_color", "black@0.5")).strip()
@@ -1685,11 +1728,17 @@ def video_composite_text_overlay(inp, s, out_dir):
         "top-left": (str(m), str(m)),
         "bottom-right": (f"w-text_w-{m}", f"h-text_h-{m}"),
     }
-    x_expr, y_expr = coords[pos]
-    parts = [f"text='{text}'", "expansion=none", f"fontsize={size}", f"fontcolor={color}", f"x={x_expr}", f"y={y_expr}"]
-    font = _system_font()
+    font, align = _system_font(), []
     if font:
-        _require_font_chars(str(s.get("text", "Sample Title")), font)
+        _require_font_chars(text, font)
+        info, asked, centred = _probe(inp), text, pos in ("top", "center", "bottom")
+        text, size = _fit_title(text, size, font, (info["width"], info["height"]), m, centred)
+        if text != asked:
+            align = ["text_align=" + ("C" if centred else "L" if pos == "top-left" else "R")]
+    # the margin gives way before the text does
+    x_expr, y_expr = (f"'max(0,min({side}-text_{side},{expr}))'" for side, expr in zip("wh", coords[pos]))
+    parts = [f"text='{_ff_escape(text)}'", "expansion=none", f"fontsize={size}", f"fontcolor={color}", f"x={x_expr}", f"y={y_expr}", *align]
+    if font:
         ff_font = font.replace("\\", "/").replace(":", "\\:")
         parts.insert(0, f"fontfile='{ff_font}'")
     if box_color:

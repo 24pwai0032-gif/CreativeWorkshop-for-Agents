@@ -1039,6 +1039,53 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("video.composite.text-overlay@1", "video", self.video, {"text": "Caf\u00e9\n\u00a35\u200d"})
         self.assertIn("result", res)
 
+    def test_a_long_title_stays_inside_the_video(self):
+        long = "The quick brown fox jumps over the lazy dog and runs far away"
+        grey = {}
+        for name, size, turn in ("wide", "320x180", []), ("tall", "180x320", []), ("turned", "320x180", ["-display_rotation", "90"]):
+            flat = os.path.join(self.tmp, f"flat-{name}.mp4")
+            grey[name] = os.path.join(self.tmp, f"grey-{name}.mp4")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color=gray:s={size}:d=0.2", flat], check=True)
+            subprocess.run([FFMPEG, "-v", "error", *turn, "-i", flat, "-c", "copy", grey[name]], check=True)
+
+        def drawn(video, **settings):
+            """The box around the letters, as (left, top, right, bottom), and the size of the picture."""
+            res = self.invoke("video.composite.text-overlay@1", "video", grey[video], {"box_color": "", **settings})
+            out = res["result"]["outputs"]["video"]
+            w, h = out["props"]["width"], out["props"]["height"]
+            pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-frames:v", "1",
+                                              "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            spots = [divmod(i, w) for i, value in enumerate(pixels) if value > 190]
+            ys, xs = zip(*spots)
+            return (min(xs), min(ys), max(xs), max(ys)), (w, h), len(spots)
+
+        for video in grey:
+            for position in ("top", "center", "bottom", "top-left", "bottom-right"):
+                with self.subTest(video=video, position=position):
+                    (left, top, right, bottom), (w, h), _ = drawn(video, text=long, position=position, font_size=24)
+                    self.assertTrue(left >= 8 and right < w - 8, (left, right, w))
+                    self.assertTrue(top >= 8 and bottom < h - 8, (top, bottom, h))
+        # a word that is wider than the video gets smaller, and a wide margin gives way
+        for settings in ({"text": "Extraordinary", "font_size": 120}, {"text": "Hello there", "margin": 200, "position": "top-left"}):
+            (left, top, right, bottom), (w, h), _ = drawn("tall", **settings)
+            self.assertTrue(left > 0 and right < w - 1 and top > 0 and bottom < h - 1, settings)
+        # each kind of line break is one line
+        (_, unix, _, floor), _, _ = drawn("wide", text="One line\nTwo\nThree", font_size=40)
+        for text in "One line\r\nTwo\r\nThree", "One line\rTwo\rThree":
+            (_, top, _, bottom), _, _ = drawn("wide", text=text, font_size=40)
+            self.assertEqual((top, bottom), (unix, floor))
+        # what fits is not touched, also where joined letters are narrower than single ones
+        text = "\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u062c\u0645\u064a\u0644"
+        try:
+            (_, top, _, bottom), _, _ = drawn("wide", text=text, font_size=28, position="top", margin=0)
+            self.assertLess(bottom - top, 34)
+        except KeyError:        # the font of this computer has no Arabic
+            pass
+        (left, top, right, bottom), _, _ = drawn("wide", text="Hi", font_size=40, position="top-left")
+        self.assertTrue(16 <= left <= 24 and 28 <= bottom - top <= 32, (left, top, right, bottom))
+        res = self.invoke("video.composite.text-overlay@1", "video", grey["wide"], {"text": long * 40})
+        self.assertIn("too long to be readable", res["error"]["message"])
+
     def test_add_subtitle_track(self):
         srt = os.path.join(self.tmp, "track.srt")
         with open(srt, "w", encoding="utf-8") as f:
