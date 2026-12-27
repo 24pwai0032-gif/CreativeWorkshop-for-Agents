@@ -90,6 +90,33 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertEqual(self.lines("<p>a</p><p hidden>b</p><template><p>c</p></template><section hidden>d</section><p>e</p>"), ["a", "e"])
         self.assertEqual(self.lines("<style>.on{display:block}</style><p hidden class=on>a</p>"), ["a"])
 
+    def fields(self, html):
+        """The fields in the PDF: the value of a text or a box, and whether a round button is chosen."""
+        found = []
+        forms = adapter.xhtml2pdf_reportlab.pdfform
+        with patch.object(forms, "textFieldRelative", lambda *a, value, **k: found.append(value)), \
+                patch.object(forms, "selectFieldRelative", lambda c, title, value, *a: found.append(value)), \
+                patch.object(forms, "buttonFieldRelative", lambda c, title, value, *a: found.append(value)), \
+                patch.object(adapter._Radio, "draw", lambda radio: found.append(radio.chosen)):
+            text = self.lines(html)
+        return found, " ".join(text)
+
+    def test_boxes_are_ticked_when_the_page_ticks_them(self):
+        for attributes, value in (("name=a", "Off"), ("name=a value=news", "Off"), ("name=a checked", "Yes"),
+                                  ("name=a value=news checked", "Yes"), ("checked", "Yes"), ("", "Off")):
+            with self.subTest(attributes=attributes):
+                self.assertEqual(self.fields(f"<p><input type=checkbox {attributes}> x</p>")[0], [value])
+        self.assertEqual(self.fields("<p><input type=radio name=r><input type=radio name=r checked></p>")[0], [False, True])
+
+    def test_fields_without_a_name_are_drawn(self):
+        self.assertEqual(self.fields("<p><input value=one><textarea>two</textarea><select><option>x<option selected>three</select></p>")[0],
+                         ["one", "two", "three"])
+        found, text = self.fields('<p><input type=password name=p value=secret><input type=hidden value=no>'
+                                  '<input type=submit value=Send><button>Go</button><input type=file></p>')
+        self.assertEqual(found, ["******"])
+        self.assertEqual(" ".join(text.split()), "Send Go")
+        self.assertEqual(self.fields("<p>A</p><textarea rows=90>long</textarea><p>B</p>"), (["long"], "A B"))
+
     def test_renderer_exception_restores_the_original_canvas(self):
         original = adapter.xhtml2pdf_reportlab.MarkedCanvas
         with patch.object(adapter.pisa, "CreatePDF", side_effect=RuntimeError("render failed")):
