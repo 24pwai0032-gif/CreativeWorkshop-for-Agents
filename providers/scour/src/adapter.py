@@ -1,5 +1,6 @@
 """scour provider: SVG minification, recoloring, and tight viewBox cropping."""
 import codecs
+import colorsys
 import functools
 import itertools
 import json
@@ -9,12 +10,14 @@ import re
 import sys
 import unicodedata
 import xml.etree.ElementTree as ET
+from xml.dom import minidom
 
 from scour import scour as scour_mod
 
 _SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", _SVG_NS)
-ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+_XLINK_NS = "http://www.w3.org/1999/xlink"
+ET.register_namespace("xlink", _XLINK_NS)
 
 _NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
@@ -28,8 +31,17 @@ def _channel(text, full):
     return max(0.0, min(1.0, share))
 
 
+def _hue(text):
+    """The angle of an hsl() colour, as a share of the full circle."""
+    number, turn = next((text.removesuffix(unit), size) for unit, size in (("grad", 400), ("rad", math.tau), ("turn", 1), ("deg", 360), ("", 360))
+                        if text.endswith(unit))
+    if not _NUM_RE.fullmatch(number) or not math.isfinite(float(number)):
+        raise ValueError("invalid hue")
+    return float(number) / turn % 1
+
+
 def _norm_hex(val):
-    """One spelling for each solid colour: red, #f00, #ff0000ff and rgb(255, 0, 0) are all #ff0000.
+    """One spelling for each solid colour: red, #f00, #ff0000ff, rgb(255, 0, 0) and hsl(0, 100%, 50%) are all #ff0000.
 
     Anything else, see-through colours included, keeps its own spelling.
     """
@@ -42,12 +54,12 @@ def _norm_hex(val):
         if len(h) < 6:
             h = "".join(c * 2 for c in h)
         return "#" + h[:6] if h[6:] in ("", "ff") else s
-    rgb = re.fullmatch(r"rgba?\(([^()]*)\)", solid)
-    if rgb:
-        if "," in rgb[1]:
-            parts = [part.strip() for part in rgb[1].split(",")]
+    color = re.fullmatch(r"(rgb|hsl)a?\(([^()]*)\)", solid)
+    if color:
+        if "," in color[2]:
+            parts = [part.strip() for part in color[2].split(",")]
         else:
-            channels, slash, alpha = rgb[1].partition("/")
+            channels, slash, alpha = color[2].partition("/")
             parts = channels.split()
             if len(parts) != 3:
                 return s
@@ -55,7 +67,12 @@ def _norm_hex(val):
                 parts.append(alpha.strip())
         try:
             if len(parts) == 3 or (len(parts) == 4 and _channel(parts[3], 1) == 1):
-                return "#" + "".join(f"{math.floor(_channel(part, 255) * 255 + 0.5):02x}" for part in parts[:3])
+                if color[1] == "hsl":
+                    hue, saturation, lightness = _hue(parts[0]), _channel(parts[1], 100), _channel(parts[2], 100)
+                    rgb = colorsys.hls_to_rgb(hue, lightness, saturation)
+                else:
+                    rgb = [_channel(part, 255) for part in parts[:3]]
+                return "#" + "".join(f"{math.floor(round(share * 255, 6) + 0.5):02x}" for share in rgb)
         except ValueError:  # not numbers, such as rgb(var(--brand))
             pass
     return s
@@ -63,7 +80,7 @@ def _norm_hex(val):
 
 def _recolor_value(val, src_norm, dst_hex):
     cur = _norm_hex(val)
-    if not cur or cur in ("none", "transparent", "currentcolor") or cur.startswith("url("):
+    if not cur or cur in ("none", "transparent") or cur == "currentcolor" and src_norm or cur.startswith("url("):
         return val, False
     if not src_norm or cur == src_norm:
         return dst_hex, True
@@ -71,11 +88,68 @@ def _recolor_value(val, src_norm, dst_hex):
 
 
 # A colour set by a rule in a <style> block, as Illustrator and Figma write them: .cls-1{fill:#f00}
-_CSS_COLOR = re.compile(r"(?<![\w-])((?:fill|stroke|stop-color)\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
+_CSS_COLOR = re.compile(r"(?<![\w-])((fill|stroke|stop-color|color)\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
+_FILL = re.compile(r"(?<![\w-])fill\s*:([^;]*)", re.IGNORECASE)
+_SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
+_TEXTS = {"text", "tspan", "textPath"}
 
 
 def _is_style(elem):
     return isinstance(elem.tag, str) and elem.tag.split("}")[-1] == "style"
+
+
+def _name(elem):
+    return elem.tag.split("}")[-1] if isinstance(elem.tag, str) else ""
+
+
+def _fill_rules(root):
+    """What the <style> blocks fill: the last part of each selector, such as {path, .a} for g path.a, and the colour."""
+    rules = []
+    sheet = "".join(elem.text or "" for elem in root.iter() if _is_style(elem))
+    for block in re.sub(r"/\*.*?(?:\*/|\Z)", "", sheet, flags=re.DOTALL).split("}"):
+        selectors, _, rule = block.rpartition("{")
+        fill = _FILL.search(rule)
+        for selector in selectors.rpartition("{")[2].rpartition(";")[2].split(",") if fill else ():
+            last = re.split(r"[\s>+~]+", selector.strip())[-1].partition(":")[0]
+            wanted = set(re.findall(r"[.#]?[\w-]+|\*", last))
+            if wanted:
+                plain = re.fullmatch(r"[.#]?[\w-]+", selector.strip()) and "@" not in sheet
+                rules.append((wanted, fill.group(1).strip(), bool(plain)))
+    return rules
+
+
+def _rules_for(elem, rules):
+    names = {"*", _name(elem), f"#{elem.get('id')}", *("." + name for name in elem.get("class", "").split())}
+    return [(fill, plain) for wanted, fill, plain in rules if wanted <= names]
+
+
+def _has_fill(elem, rules):
+    """Whether an element gets a fill itself, not from a parent."""
+    return "fill" in elem.attrib or bool(_FILL.search(elem.get("style", ""))) or bool(_rules_for(elem, rules))
+
+
+def _paints_default_black(root, rules):
+    """Whether something is drawn black because neither it nor a parent says otherwise."""
+    ids = {elem.get("id"): elem for elem in root.iter()}
+    todo, seen = [root], set()
+    while todo:
+        elem = todo.pop()
+        name = _name(elem)
+        if elem in seen or name in ("mask", "clipPath") or _has_fill(elem, rules):
+            continue
+        seen.add(elem)
+        if name in _SHAPES or name in _TEXTS and "".join([elem.text or "", *(child.tail or "" for child in elem)]).strip():
+            return True
+        if name == "use":       # what it draws takes the fill from here
+            link = (elem.get("href") or elem.get(f"{{{_XLINK_NS}}}href") or "").strip()
+            target = ids.get(link[1:])
+            if target is not None:
+                todo.extend(target if _name(target) == "symbol" else [target])
+        elif name == "defs":
+            todo.extend(child for child in elem if _name(child) not in _SHAPES | _TEXTS | {"g", "use"})
+        elif name != "symbol":
+            todo.extend(elem)
+    return False
 
 
 def _recolor_svg(svg_text, from_color, to_color):
@@ -83,17 +157,46 @@ def _recolor_svg(svg_text, from_color, to_color):
     src_norm = _norm_hex(from_color) if from_color else ""
     dst_hex = _norm_hex(to_color) or "#111111"
     changed = 0
+    # `color` is what currentColor stands for. It paints nothing itself, so it only counts when it is the colour to replace.
+    follows_color = src_norm and "currentcolor" in svg_text.lower()
+    names = ("fill", "stroke", "stop-color", *(("color",) if follows_color else ()))
+    # The shades of a mask say how much shows through. They are not colours of the picture.
+    masks = [elem for elem in root.iter() if _name(elem) == "mask"]
+    shades = {elem for mask in masks for elem in mask.iter()}
+    rules = _fill_rules(root)
+    for elem in shades:
+        found = _rules_for(elem, rules)
+        # Write the shade on the element when its rule is about to change, and it is clear that this rule decides.
+        if len(found) == 1 and found[0][1] and not _FILL.search(elem.get("style", "")) and _recolor_value(found[0][0], src_norm, dst_hex)[1]:
+            elem.set("style", f"{elem.get('style', '')};fill:{found[0][0]}".lstrip(";"))
 
     def recolor_rule(match):
         nonlocal changed
-        value, did = _recolor_value(match.group(2), src_norm, dst_hex)
+        if match.group(2).lower() not in names:
+            return match.group(0)
+        value, did = _recolor_value(match.group(3), src_norm, dst_hex)
         changed += did
         return match.group(1) + value
+
+    # Write the black that is there by default on the root, where it can be replaced like any other colour.
+    if src_norm in ("", "#000000") and _paints_default_black(root, rules):
+        parents = {child: elem for elem in root.iter() for child in elem}
+        for mask in masks:
+            above = mask
+            while above is not None and not _has_fill(above, rules):
+                above = parents.get(above)
+            if above is None:
+                mask.set("fill", "#000000")
+        root.attrib["fill"] = "#000000"
+    if src_norm == "#000000" and follows_color and not re.search(r"(?<![\w-])color\s*:", root.get("style", "")):
+        root.attrib.setdefault("color", "#000000")
 
     for elem in root.iter():
         if _is_style(elem):
             elem.text = _CSS_COLOR.sub(recolor_rule, elem.text or "")
-        for attr in ("fill", "stroke", "stop-color"):
+        if elem in shades:
+            continue
+        for attr in names:
             if attr in elem.attrib:
                 new_val, did = _recolor_value(elem.attrib[attr], src_norm, dst_hex)
                 if did:
@@ -109,7 +212,7 @@ def _recolor_svg(svg_text, from_color, to_color):
                         parts.append(item)
                     continue
                 k, v = item.split(":", 1)
-                if k.strip().lower() in ("fill", "stroke", "stop-color"):
+                if k.strip().lower() in names:
                     new_v, did = _recolor_value(v, src_norm, dst_hex)
                     if did:
                         v = new_v
@@ -118,9 +221,6 @@ def _recolor_svg(svg_text, from_color, to_color):
                 parts.append(f"{k.strip()}:{v.strip()}")
             if style_changed:
                 elem.attrib["style"] = ";".join(parts)
-    if changed == 0 and not src_norm:
-        root.attrib["fill"] = dst_hex
-        changed = 1
     return ET.tostring(root, encoding="unicode", xml_declaration=False), changed
 
 
@@ -1050,6 +1150,42 @@ def _properties(svg_text):
             "elements": elements, "colors": len(colors), "source_format": "svg"}
 
 
+def _optimize_svg(svg_text, options):
+    """Scour only follows xlink:href. It drops what a plain href points to as unused, so spell the links its way meanwhile."""
+    doc = minidom.parseString(svg_text)
+    elems = doc.getElementsByTagName("*")
+    named = {elem.getAttribute("id") for elem in elems}
+    links = [elem for elem in elems if elem.hasAttribute("href") and elem.namespaceURI in (_SVG_NS, None)]
+    mixed = any(elem.attributes.item(i).namespaceURI == _XLINK_NS for elem in elems for i in range(elem.attributes.length))
+    restore = bool(links) and not mixed and " xlink:" not in svg_text      # nothing else in the file looks like one
+    for elem in links:
+        # A plain href wins when an element has both.
+        if elem.hasAttributeNS(_XLINK_NS, "href"):
+            elem.removeAttributeNS(_XLINK_NS, "href")
+        elem.setAttributeNS(_XLINK_NS, "xlink:href", elem.getAttribute("href").strip())
+        elem.removeAttribute("href")
+    for elem in elems:
+        link = elem.getAttributeNodeNS(_XLINK_NS, "href")
+        if link is not None and link.prefix != "xlink":       # Scour writes xlink:href, whatever the file calls it
+            links.append(elem)
+            elem.removeAttributeNode(link)
+            elem.setAttributeNS(_XLINK_NS, "xlink:href", link.value)
+    if links:
+        doc.documentElement.setAttribute("xmlns:xlink", _XLINK_NS)
+        svg_text = doc.toxml()
+    # Scour does not rename #id{...} or url("#id") in a style sheet, nor timings and labels. Keep the names when one is used there.
+    used = {name for elem in elems if elem.localName == "style" for child in elem.childNodes
+            for name in re.findall(r"(?<!url\()#([\w.-]+)", child.nodeValue or "")}
+    used.update(name for elem in elems for attr in ("begin", "end", "aria-labelledby", "aria-describedby")
+                for name in re.findall(r"[\w-]+", elem.getAttribute(attr)))
+    if used & named:
+        options.shorten_ids = False
+    optimized = scour_mod.scourString(svg_text, options=options)
+    if restore:
+        optimized = optimized.replace(" xlink:href=", " href=").replace(f' xmlns:xlink="{_XLINK_NS}"', "", 1)
+    return optimized
+
+
 def _svg_encoding(data):
     """Use the byte order mark or XML signature before consulting the declaration."""
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
@@ -1096,9 +1232,10 @@ def invoke(params):
         opts.strip_ids = False
         opts.shorten_ids = bool(s.get("shorten_ids", False))
         opts.enable_viewboxing = True
+        opts.embed_rasters = False      # on by default, and it would open any file or web address the SVG links to
         opts.indent_type = "none"
         opts.newlines = False
-        optimized = scour_mod.scourString(svg_text, options=opts)
+        optimized = _optimize_svg(svg_text, opts)
         out = os.path.join(out_dir, "optimized.svg")
         with open(out, "w", encoding="utf-8", newline="\n") as f:
             f.write(optimized)
