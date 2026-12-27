@@ -2079,6 +2079,25 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertIn("\nq hi\n", converted(vtt.format("<x>q</x> <v\nAli>hi</v>"), "vtt", "srt"))
         self.assertIn("\na  b \U0010ff00\n", converted(vtt.format("a&#10;&#10;b \U0010ff00"), "vtt", "srt"))
 
+    def test_an_added_track_keeps_every_character(self):
+        srt = "1\n00:00:00,000 --> 00:00:01,000\n{\\an8}C:\\new {x} a < b and c > d <i>it</i>\nR&D <3\n"
+        vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nC:\\new {x} a &lt; b and c &gt; d <i>it</i>\nR&amp;D &lt;3\n"
+        ass = os.path.join(self.tmp, "track.ass")
+        for ext, text in ("srt", srt), ("vtt", vtt):
+            with open(os.path.join(self.tmp, f"track.{ext}"), "w", encoding="utf-8") as f:
+                f.write(text)
+        made = self.invoke("video.subtitle.convert@1", "subtitle", os.path.join(self.tmp, "track.srt"), {"format": "ass"})
+        shutil.copyfile(made["result"]["outputs"]["subtitle"]["path"], ass)
+        for ext in ("srt", "vtt", "ass"):
+            for fmt in ("mp4", "mkv"):
+                with self.subTest(ext=ext, fmt=fmt):
+                    track = os.path.join(self.tmp, f"track.{ext}")
+                    res = self.run_with("video.subtitle.add-track@1", {"video": self.video, "subtitle": track}, {"format": fmt})
+                    stored = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["video"]["path"],
+                                                      "-map", "0:s:0", "-c", "copy", "-f", "data", "-"]).decode("utf-8", "replace")
+                    shown = re.sub("\u2060|\r|</?i>|{.an8}|{.i[01]}", "", stored).replace("\\{", "{").replace("\\}", "}").replace("\\N", "\n")
+                    self.assertIn("C:\\new {x} a < b and c > d it\nR&D <3", shown)
+
     def test_subtitle_conversion_never_writes_to_the_input(self):
         path = os.path.join(self.tmp, "captions.txt")
         with open(path, "w", encoding="utf-8") as f:

@@ -1309,6 +1309,12 @@ _CAPTION_COMMANDS = {
     ".vtt": r"</?[a-z][^<>]*>|<[\d:.]+>", ".ass": _ASS_COMMANDS, ".ssa": _ASS_COMMANDS}
 
 
+def _free_characters(text):
+    """Private characters that this text does not use itself, to stand for the ones FFmpeg would act on."""
+    start = next(start for start in range(0x10FF00, 0x100000, -6) if not re.search(f"[{chr(start)}-{chr(start + 5)}]", text))
+    return {char: chr(start + n) for n, char in enumerate("\\{}&<>")}
+
+
 def _shield_captions(text, ext, shields):
     """Hide the characters that a caption shows but FFmpeg would take for commands."""
     commands, hidden = re.compile(f"({_CAPTION_COMMANDS[ext]})", re.IGNORECASE), str.maketrans(shields)
@@ -1346,9 +1352,7 @@ def video_subtitle_convert(inp, s, out_dir):
         source, ext, shields = inp, os.path.splitext(inp)[1].lower(), {}
         if ext in _CAPTION_COMMANDS:
             text, source = _read_subtitles(inp), os.path.join(stage, f"subtitles{ext}")
-            # private characters that this file does not use itself
-            start = next(start for start in range(0x10FF00, 0x100000, -6) if not re.search(f"[{chr(start)}-{chr(start + 5)}]", text))
-            shields = {char: chr(start + n) for n, char in enumerate("\\{}&<>")}
+            shields = _free_characters(text)
             with open(source, "w", encoding="utf-8", newline="\n") as f:
                 f.write(_shield_captions(text, ext, shields))
         _run(["-i", source, "-c:s", codec, out])
@@ -1357,6 +1361,25 @@ def video_subtitle_convert(inp, s, out_dir):
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write(text.translate({ord(shield): _CAPTION_TEXT[fmt].get(char, char) for char, shield in shields.items()}))
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
+def _track_subtitles(path, folder):
+    """A copy of the subtitles in which FFmpeg only finds the commands that are meant as such.
+
+    A track inside a video cannot be corrected afterwards, so an invisible joiner keeps the others from being one.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".vtt":       # FFmpeg adds its own marks when it reads this format
+        path, ext = video_subtitle_convert(path, {"format": "srt"}, folder)["subtitle"]["path"], ".srt"
+    if ext not in _CAPTION_COMMANDS:
+        return _utf8_subtitles(path, folder)
+    text = _read_subtitles(path)
+    shields = _free_characters(text)
+    text = _shield_captions(text, ext, shields)
+    copy = os.path.join(folder, f"track{ext}")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.translate({ord(shield): char + "\u2060" * (char in "\\{<") for char, shield in shields.items()}))
+    return copy
 
 
 def video_subtitle_add_track(inp, s, out_dir, subtitle):
@@ -1376,7 +1399,9 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     else:
         args += ["-c", "copy", "-c:s", codec]
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        _run(["-i", inp, "-i", _utf8_subtitles(subtitle, stage)] + args
+        # a track that stays ASS is copied as it is
+        source = (_utf8_subtitles if codec == "ass" else _track_subtitles)(subtitle, stage)
+        _run(["-i", inp, "-i", source] + args
              + ["-metadata:s:s:0", f"language={language}", out])
     return {"video": _video_out(out, fmt)}
 
