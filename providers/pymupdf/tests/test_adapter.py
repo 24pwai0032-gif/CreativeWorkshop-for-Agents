@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import unittest
 import zipfile
 
 import fitz
-from PIL import Image
+from PIL import Image, ImageCms, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -1575,6 +1576,130 @@ class FillFormTests(AdapterTestCase):
             doc.xref_set_key(doc[0].xref, "Annots", annots[:-1] + f" {xref} 0 R]")
             doc.saveIncr()
         self.assertIn("signed", self.fill({"name": "x"}, form=path)["error"]["message"])
+
+
+class ImagesToPdfTests(AdapterTestCase):
+    def picture(self, name, size=(300, 200), turn=None, **options):
+        """A blue picture whose upper left corner is red when it is held upright."""
+        image = Image.new("RGB", size, (30, 60, 200))
+        ImageDraw.Draw(image).rectangle((0, 0, size[0] // 3, size[1] // 3), fill=(230, 20, 20))
+        exif = Image.Exif()
+        exif[0x010F] = "SecretCamera"
+        if turn:
+            exif[0x0112] = turn
+            image = image.transpose({2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+                                     4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+                                     6: Image.Transpose.ROTATE_90, 7: Image.Transpose.TRANSVERSE,
+                                     8: Image.Transpose.ROTATE_270}[turn])
+        path = os.path.join(self.tmp, name)
+        image.save(path, exif=exif, **options)
+        return path
+
+    def convert(self, *paths, **settings):
+        return self.call({"method": "invoke", "params": {
+            "capability": "image.convert.pdf@1", "settings": {**settings, "extra_images": ",".join(paths[1:])},
+            "inputs": {"image": {"path": paths[0]}}, "output_dir": self.tmp}})[0]
+
+    def pdf(self, *paths, **settings):
+        result = self.convert(*paths, **settings)["result"]["outputs"]["document"]
+        doc = fitz.open(result["path"])
+        self.addCleanup(doc.close)
+        self.assertEqual(result["props"]["pages"], len(doc))
+        return doc
+
+    def assertUpright(self, page, size):
+        """The picture is whole and in the middle, with its red corner at the upper left."""
+        box = fitz.Rect(page.get_image_info()[0]["bbox"])
+        self.assertAlmostEqual(box.width / box.height, size[0] / size[1], delta=0.01)
+        self.assertAlmostEqual(box.x0 + box.x1, page.rect.width, delta=0.5)
+        self.assertAlmostEqual(box.y0 + box.y1, page.rect.height, delta=0.5)
+        pix = page.get_pixmap()
+        for x, y, red in ((0.1, 0.1, True), (0.9, 0.1, False), (0.1, 0.9, False), (0.9, 0.9, False)):
+            r, _, b = pix.pixel(int(box.x0 + box.width * x), int(box.y0 + box.height * y))
+            self.assertEqual(r > b, red, (x, y))
+
+    def test_pictures_become_pages_in_the_order_given(self):
+        wide, tall, comma = self.picture("wide.jpg"), self.picture("tall.png", (200, 300)), self.picture("a, b.jpg")
+        doc = self.pdf(wide, tall, comma)
+        self.assertEqual([(round(p.rect.width), round(p.rect.height)) for p in doc], [(842, 595), (595, 842), (842, 595)])
+        for page, size in zip(doc, ((300, 200), (200, 300), (300, 200))):
+            self.assertUpright(page, size)
+
+    def test_photos_taken_sideways_or_mirrored_stand_upright(self):
+        for size in ((300, 200), (200, 300)):
+            doc = self.pdf(*(self.picture(f"{turn}.jpg", size, turn) for turn in range(2, 9)))
+            for turn, page in enumerate(doc, 2):
+                with self.subTest(size=size, turn=turn):
+                    self.assertEqual(page.rect.width > page.rect.height, size[0] > size[1])
+                    self.assertUpright(page, size)
+
+    def test_a_photo_keeps_its_pixels_and_loses_its_camera_notes(self):
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        for options in ({}, {"progressive": True}, {"icc_profile": icc}, {"restart_marker_blocks": 2}):
+            with self.subTest(options=list(options)):
+                photo = self.picture("photo.jpg", turn=6, comment="SecretPlace", **options)
+                with open(photo, "r+b") as f:           # phones add a second picture, with its own notes
+                    f.write(f.read() * 2)
+                doc = self.pdf(photo)
+                xref = doc[0].get_images()[0][0]
+                stored = doc.xref_stream_raw(xref)
+                self.assertNotIn(b"Secret", stored)
+                space = doc.xref_object(int(doc.xref_get_key(xref, "ColorSpace")[1].split()[0]))
+                profile = doc.xref_stream(int(re.search(r"ICCBased (\d+)", space)[1]))
+                self.assertEqual(profile == icc, "icc_profile" in options)
+                with Image.open(photo) as before, Image.open(io.BytesIO(stored)) as after:
+                    self.assertEqual(before.tobytes(), after.tobytes())
+                self.assertUpright(doc[0], (300, 200))
+
+    def test_every_page_of_a_scanned_tiff_is_kept(self):
+        path = os.path.join(self.tmp, "scan.tiff")
+        Image.new("1", (200, 300), 1).save(path, save_all=True, append_images=[Image.new("L", (300, 200), 90)])
+        doc = self.pdf(path)
+        self.assertEqual([p.get_pixmap().pixel(300, 300)[0] for p in doc], [255, 90])
+
+    def test_transparency_is_white_and_deep_or_print_colours_are_right(self):
+        cases = {"clear.png": (Image.new("RGBA", (50, 50), (200, 0, 0, 0)), (255, 255, 255)),
+                 "deep.png": (Image.new("I;16", (50, 50), 128 * 257), (128, 128, 128)),
+                 "print.tiff": (Image.new("CMYK", (50, 50), (0, 255, 255, 0)), (255, 0, 0)),
+                 "print.jpg": (Image.new("CMYK", (50, 50), (0, 255, 255, 0)), (255, 0, 0)),
+                 "indexed.gif": (Image.new("RGB", (50, 50), (0, 0, 255)).convert("P"), (0, 0, 255))}
+        for name, (image, expected) in cases.items():
+            with self.subTest(name=name):
+                path = os.path.join(self.tmp, name)
+                image.save(path)
+                seen = self.pdf(path)[0].get_pixmap().pixel(297, 421)
+                for a, b in zip(seen, expected):
+                    self.assertAlmostEqual(a, b, delta=3)
+
+    def test_paper_orientation_and_margin(self):
+        photo = self.picture("photo.jpg")
+        for settings, page, box in (
+                ({"paper": "us-letter", "margin_mm": 0, "orientation": "portrait"}, (612, 792), (612, 408)),
+                ({"paper": "a5", "margin_mm": 25.4, "orientation": "landscape"}, (595, 420), (414, 276)),
+                ({"paper": "picture", "margin_mm": 0}, (842, 561.3), (842, 561.3)),
+                ({"paper": "picture", "margin_mm": 25.4}, (986, 705.3), (842, 561.3))):
+            with self.subTest(settings=settings):
+                shown = self.pdf(photo, **settings)[0]
+                found = fitz.Rect(shown.get_image_info()[0]["bbox"])
+                for a, b in zip((*shown.rect.br, found.width, found.height), (*page, *box)):
+                    self.assertAlmostEqual(a, b, delta=1)
+        for bad in ({"paper": "a9"}, {"orientation": "up"}, {"margin_mm": 51}, {"margin_mm": float("nan")}):
+            self.assertIn("error", self.convert(photo, **bad))
+
+    def test_a_picture_that_cannot_be_used_is_named_and_no_pdf_is_made(self):
+        good = self.picture("good.jpg")
+        broken = self.picture("broken.jpg", (900, 900))
+        with open(broken, "r+b") as f:
+            f.truncate(os.path.getsize(broken) // 2)
+        moving = os.path.join(self.tmp, "moving.gif")
+        Image.new("L", (9, 9)).save(moving, save_all=True, append_images=[Image.new("L", (9, 9), 255)])
+        notes = os.path.join(self.tmp, "notes.png")
+        with open(notes, "w") as f:
+            f.write("words")
+        for bad in (broken, moving, notes, os.path.join(self.tmp, "missing.jpg")):
+            with self.subTest(bad=os.path.basename(bad)):
+                self.assertIn(os.path.basename(bad), self.convert(good, bad)["error"]["message"])
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "pictures.pdf")))
 
 
 if __name__ == "__main__":

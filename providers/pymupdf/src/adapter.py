@@ -15,7 +15,7 @@ from urllib.parse import unquote, unquote_plus
 
 import fitz
 from fitz import mupdf
-from PIL import Image, ImageChops, ImageFilter, ImageMath, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageFilter, ImageMath, ImageOps, ImageSequence
 
 PROVIDER = "pymupdf"
 fitz.set_messages(stream=sys.stderr)    # MuPDF prints warnings about damaged files, which must not mix with the replies
@@ -623,6 +623,153 @@ def pdf_booklet(inp, s, out_dir):
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
+def _split_paths(value):
+    """Prefer the shortest existing name that leaves a valid list, including empty slots."""
+    pieces = value.split(",")
+    count = len(pieces)
+
+    def name(start, end):
+        return ",".join(pieces[start:end]).strip()
+
+    def file_end(start, ends):
+        for end in ends:
+            path = name(start, end)
+            if not path or os.path.isfile(path):
+                return end
+
+    # Build valid suffixes backwards. Try the nearest boundary first, as in the original list.
+    whole = {count: count}
+    for start in reversed(range(count)):
+        end = file_end(start, reversed(whole))
+        if end:
+            whole[start] = end
+
+    paths, start = [], 0
+    while start < count:
+        end = whole.get(start) or file_end(start, range(start + 1, count + 1))
+        if not end:
+            # Report the first missing name, without splitting an existing folder at a dot.
+            limit = next(e for e in reversed(whole) if e > start)
+            folder = os.path.dirname(name(start, limit))
+            first = start + (folder.count(",") if folder and os.path.isdir(folder) else 0)
+            end = next((e for e in range(first + 1, limit)
+                        if os.path.splitext(pieces[e - 1].strip())[1][1:].isalnum()), limit)
+            paths.append(name(start, end))
+            break
+        if path := name(start, end):
+            paths.append(path)
+        start = end
+    return paths
+
+
+def _bare_jpeg(data):
+    """The same compressed picture without camera notes such as the place, comments and hidden extra pictures.
+    Only the colour profile and what a decoder needs stay, so no pixel is compressed again."""
+    kept, at = [data[:2]], 2
+    while at + 4 <= len(data):
+        if data[at] != 0xFF:
+            break
+        marker = data[at + 1]
+        if marker == 0xFF:                      # padding before a marker
+            at += 1
+            continue
+        if marker == 0xD9:                      # phones store more pictures, with their own notes, after the end
+            return b"".join(kept) + b"\xff\xd9"
+        end = at + 2 + int.from_bytes(data[at + 2:at + 4], "big")
+        if marker == 0xDA:                      # then the pixels, up to the next real marker
+            while (end := data.find(b"\xff", end)) >= 0 and data[end + 1:end + 2] in PIXEL_MARKERS:
+                end += 2
+            if end < 0:
+                break
+        part = data[at:end]
+        notes = 0xE0 <= marker <= 0xEF or marker == 0xFE
+        if not notes or marker in (0xE0, 0xEE) or part[4:16] == b"ICC_PROFILE\0":
+            kept.append(part)
+        at = end
+    return b"".join(kept) + b"\xff\xd9"
+
+
+PIXEL_MARKERS = {bytes([n]) for n in (0, *range(0xD0, 0xD8))}
+
+
+def _plain_picture(image):
+    """Upright 8-bit gray or RGB on white, as PNG data, and its size."""
+    image = ImageOps.exif_transpose(image)
+    profile = image.info.get("icc_profile")
+    if image.mode.startswith("I;16"):           # convert() would clip 16-bit grays to white
+        image = image.convert("I").point(lambda value: (value + 128) / 257).convert("L")
+    elif image.mode in ("I", "F"):
+        raise ValueError("its pixels are measurements, not a picture; save it as an ordinary PNG first")
+    elif image.mode == "CMYK" and profile:
+        image = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                          ImageCms.createProfile("sRGB"), outputMode="RGB")
+        profile = None
+    if image.has_transparency_data:
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+    if image.mode not in ("L", "RGB"):
+        image = image.convert("L" if image.mode == "1" else "RGB")
+    space = profile and ImageCms.ImageCmsProfile(io.BytesIO(profile)).profile.xcolor_space.strip()
+    buf = io.BytesIO()
+    image.save(buf, "PNG", icc_profile=profile if space == {"L": "GRAY", "RGB": "RGB"}[image.mode] else None)
+    return buf.getvalue(), image.size
+
+
+def _pictures(path):
+    """The pictures of a file as (data, shown size, turn). A photo keeps its own compressed pixels."""
+    with Image.open(path) as image:
+        if image.format in ("JPEG", "MPO"):
+            turn = {None: 0, 1: 0, 3: 180, 6: 90, 8: 270}.get(image.getexif().get(0x0112))
+            image.load()                        # finds a photo that was cut short
+            if turn is not None and image.mode in ("L", "RGB"):
+                with open(path, "rb") as f:
+                    size = image.size[::-1] if turn in (90, 270) else image.size
+                    yield _bare_jpeg(f.read()), size, turn
+                return
+            yield *_plain_picture(image), 0
+            return
+        if image.format != "TIFF" and getattr(image, "n_frames", 1) > 1:
+            raise ValueError("it is an animation; extract the frames first and choose the ones you need")
+        for frame in ImageSequence.Iterator(image):         # a scanner can save many pages in one TIFF
+            yield *_plain_picture(frame), 0
+
+
+def images_to_pdf(inp, s, out_dir):
+    paper, orientation = s.get("paper", "a4"), s.get("orientation", "auto")
+    margin_mm = s.get("margin_mm", 10)
+    if paper not in ("a3", "a4", "a5", "us-letter", "us-legal", "picture"):
+        raise ValueError("paper must be a3, a4, a5, us-letter, us-legal or picture")
+    if orientation not in ("auto", "portrait", "landscape"):
+        raise ValueError("orientation must be auto, portrait or landscape")
+    if type(margin_mm) not in (int, float) or not 0 <= margin_mm <= 50:
+        raise ValueError("margin_mm must be a number between 0 and 50")
+    margin = margin_mm * 72 / 25.4
+    paths = [inp] + _split_paths(str(s.get("extra_images") or ""))
+    for path in paths:
+        if not os.path.isfile(path):
+            raise ValueError(f"picture not found: {path}")
+    out = os.path.join(out_dir, "pictures.pdf")
+    with fitz.open() as doc:
+        for number, path in enumerate(paths, 1):
+            try:
+                for data, (wide, high), turn in _pictures(path):
+                    if paper == "picture":      # as long as an A4 sheet, in the shape of the picture
+                        scale = fitz.paper_size("a4")[1] / max(wide, high)
+                        width, height = wide * scale + 2 * margin, high * scale + 2 * margin
+                    else:
+                        width, height = fitz.paper_size(paper.removeprefix("us-"))
+                        if orientation == "landscape" or orientation == "auto" and wide > high:
+                            width, height = height, width
+                    page = doc.new_page(width=width, height=height)
+                    space = page.rect + (margin, margin, -margin, -margin)
+                    page.insert_image(space, stream=data, rotate=-turn)
+            except Exception as exc:
+                raise ValueError(f"picture {number} ({os.path.basename(path)}) could not be added: {exc}") from exc
+        doc.save(out, garbage=3, deflate=True, no_new_id=True)
+        props = {"format": "pdf", "pages": len(doc), "pictures": len(paths), "bytes": os.path.getsize(out)}
+    return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
 def vector_to_svg(inp, s, out_dir):
@@ -1252,6 +1399,7 @@ def pdf_compare(inp, s, out_dir, revised):
 
 
 HANDLERS = {
+    "image.convert.pdf": images_to_pdf,
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
     "document.pdf.fill-form": pdf_fill_form,
@@ -1312,6 +1460,8 @@ def main():
             fix = "check that the input is a valid PDF"
             if (req.get("params") or {}).get("capability", "").split("@")[0] == "document.pdf.mail-merge":
                 fix = "check the fillable PDF and match the UTF-8 CSV headers and values to its fields"
+            elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
+                fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
