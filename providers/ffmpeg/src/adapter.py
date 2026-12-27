@@ -1370,7 +1370,10 @@ def _track_subtitles(path, folder):
     """
     ext = os.path.splitext(path)[1].lower()
     if ext == ".vtt":       # FFmpeg adds its own marks when it reads this format
-        path, ext = video_subtitle_convert(path, {"format": "srt"}, folder)["subtitle"]["path"], ".srt"
+        plain = video_subtitle_convert(path, {"format": "srt"}, folder)["subtitle"]["path"]
+        if not os.path.getsize(plain):      # nobody speaks, and FFmpeg refuses an empty SRT file
+            return _utf8_subtitles(path, folder)
+        path, ext = plain, ".srt"
     if ext not in _CAPTION_COMMANDS:
         return _utf8_subtitles(path, folder)
     text = _read_subtitles(path)

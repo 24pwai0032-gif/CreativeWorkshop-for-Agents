@@ -2098,6 +2098,16 @@ class FFmpegAdapterTests(unittest.TestCase):
                     shown = re.sub("\u2060|\r|</?i>|{.an8}|{.i[01]}", "", stored).replace("\\{", "{").replace("\\}", "}").replace("\\N", "\n")
                     self.assertIn("C:\\new {x} a < b and c > d it\nR&D <3", shown)
 
+    def test_a_track_without_captions_can_be_added(self):
+        empty = os.path.join(self.tmp, "empty.vtt")
+        for text in "WEBVTT\n", "WEBVTT\n\nNOTE nobody speaks\n":
+            with open(empty, "w", encoding="utf-8") as f:
+                f.write(text)
+            for fmt in ("mp4", "mkv"):
+                with self.subTest(text=text, fmt=fmt):
+                    res = self.run_with("video.subtitle.add-track@1", {"video": self.video, "subtitle": empty}, {"format": fmt})
+                    self.assertIn("result", res)
+
     def test_subtitle_conversion_never_writes_to_the_input(self):
         path = os.path.join(self.tmp, "captions.txt")
         with open(path, "w", encoding="utf-8") as f:
