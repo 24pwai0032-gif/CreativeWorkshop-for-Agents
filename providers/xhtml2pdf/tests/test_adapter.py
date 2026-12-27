@@ -57,6 +57,39 @@ class Xhtml2PdfTests(unittest.TestCase):
             "inputs": {"document": {"path": path, "format": "html"}}, "output_dir": self.tmp,
         }})[0]
 
+    def lines(self, html):
+        """The lines of text in the PDF, as the renderer draws them."""
+        drawn = []
+        original = adapter.textobject.PDFTextObject._formatText
+
+        def note(text_object, text):
+            drawn.append((text_object, round(text_object.getY(), 1), text if isinstance(text, str) else text.decode("utf-8")))
+            return original(text_object, text)
+
+        path = os.path.join(self.tmp, "page.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html)
+        with patch.object(adapter.textobject.PDFTextObject, "_formatText", note):
+            adapter.html_to_pdf(path, {}, self.tmp)
+        rows = {}
+        for block, y, text in drawn:        # positions start again in every block
+            rows[id(block), y] = rows.get((id(block), y), "") + text
+        return [text.strip() for text in rows.values() if text.strip()]
+
+    def test_sections_of_a_page_start_on_their_own_line(self):
+        for tag in ("article", "aside", "details", "figcaption", "figure", "footer", "header", "hgroup", "legend",
+                    "main", "nav", "section", "summary"):
+            with self.subTest(tag=tag):
+                self.assertEqual(self.lines(f"<{tag}>one</{tag}><{tag}>two</{tag}>"), ["one", "two"])
+        # the styles of the page still decide
+        self.assertEqual(self.lines("<style>section{display:inline}</style><section>one</section><section>two</section>"), ["onetwo"])
+        many = "".join(f"<p>line {n}</p>" for n in range(150))
+        self.assertGreater(len(self.lines(f'<section style="border:1px solid #000">{many}</section>')), 40)
+
+    def test_what_a_page_hides_is_not_printed(self):
+        self.assertEqual(self.lines("<p>a</p><p hidden>b</p><template><p>c</p></template><section hidden>d</section><p>e</p>"), ["a", "e"])
+        self.assertEqual(self.lines("<style>.on{display:block}</style><p hidden class=on>a</p>"), ["a"])
+
     def test_renderer_exception_restores_the_original_canvas(self):
         original = adapter.xhtml2pdf_reportlab.MarkedCanvas
         with patch.object(adapter.pisa, "CreatePDF", side_effect=RuntimeError("render failed")):

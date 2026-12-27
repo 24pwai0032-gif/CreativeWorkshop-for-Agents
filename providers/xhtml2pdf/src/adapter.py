@@ -17,11 +17,21 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import textobject
 from xhtml2pdf import context, files, parser, pisa, tags, xhtml2pdf_reportlab
 from xhtml2pdf.config.resources import ResourceAccessPolicy
+from xhtml2pdf.default import DEFAULT_CSS
 from xhtml2pdf.util import getSize
 
 logging.getLogger("xhtml2pdf").setLevel(logging.ERROR)
 
 PROVIDER = "xhtml2pdf"
+
+# The renderer knows the elements of HTML 4. It ran later ones together in one line, and printed what a page hides.
+CSS = DEFAULT_CSS + """
+article, aside, details, dialog, figcaption, figure, footer, header, hgroup, legend, main, nav, search, section, summary {
+    display: block;
+}
+figure { margin: 1em 0; }
+[hidden], template, datalist { display: none; }
+"""
 
 
 # xhtml2pdf selects its printed-page canvas internally. Limit the override to one build.
@@ -238,7 +248,7 @@ def html_to_pdf(inp, s, out_dir):
                 parser.pisaTagSVG = _svg_tag(undrawn)
                 parser.pisaTagOBJECT = parser.pisaTagEMBED = _undrawn_tag(undrawn)
                 policy = ResourceAccessPolicy(allow_remote=False, base_dir=None)
-                status = pisa.CreatePDF(html_text, dest=dst, encoding=enc, resource_policy=policy)
+                status = pisa.CreatePDF(html_text, dest=dst, encoding=enc, resource_policy=policy, default_css=CSS)
             finally:
                 xhtml2pdf_reportlab.MarkedCanvas = original
                 context.getFile = files.getFile
