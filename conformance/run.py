@@ -37,24 +37,33 @@ FIXTURES = {
     "Any": os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"),
 }
 CAPABILITY_FIXTURES = {
+    "document.scan.cleanup": os.path.join(ROOT, "conformance", "fixtures", "document", "scan.pdf"),
     "image.layers.to-psd": os.path.join(ROOT, "conformance", "fixtures", "layered", "character.ai"),
+    "audio.restore.enhance-speech": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),
     "document.convert.markup": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
     "document.convert.html-to-pdf": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.html"),
     "document.convert.office-format": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.xlsx"),
     "document.pdf.fill-form": os.path.join(ROOT, "conformance", "fixtures", "document", "form.pdf"),
+    "document.pdf.mail-merge": os.path.join(ROOT, "conformance", "fixtures", "document", "form.pdf"),
     "document.extract.tables": os.path.join(ROOT, "conformance", "fixtures", "document", "table.pdf"),
     "document.convert.markdown-to-pdf": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
     "video.analyze.track-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
+    "video.composite.replace-surface": os.path.join(ROOT, "conformance", "fixtures", "video", "sign.mp4"),
     "video.effects.blur-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.effects.hide-areas": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.transform.reframe-smart": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "image.analyze.text": os.path.join(ROOT, "conformance", "fixtures", "image", "text-sample.png"),
     "image.animated.optimize": os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif"),
     "image.animated.extract-frames": os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif"),
+    "image.animated.color-adjust": os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif"),
 }
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
+    "document.pdf.mail-merge": {"data": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv")},
     "video.effects.hide-areas": {"areas": os.path.join(ROOT, "conformance", "fixtures", "data", "areas.json")},
+    "video.timeline.apply-edit-blueprint": {
+        "blueprint": os.path.join(ROOT, "conformance", "fixtures", "data", "edit-blueprint.json"),
+    },
 }
 
 

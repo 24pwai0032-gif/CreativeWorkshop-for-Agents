@@ -1,4 +1,5 @@
 """PyMuPDF provider: speaks provider-protocol@1 for permanent PDF redaction."""
+import csv
 import html
 import io
 import json
@@ -7,11 +8,14 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+import zipfile
 import zlib
 from urllib.parse import unquote, unquote_plus
 
 import fitz
 from fitz import mupdf
+from PIL import Image, ImageChops, ImageFilter, ImageMath, ImageOps
 
 PROVIDER = "pymupdf"
 fitz.set_messages(stream=sys.stderr)    # MuPDF prints warnings about damaged files, which must not mix with the replies
@@ -483,6 +487,144 @@ def pdf_compress(inp, s, out_dir):
                                    "bytes_in": bytes_in, "bytes": os.path.getsize(out)}}}
 
 
+def _bake_for_print(doc):
+    # show_pdf_page imports page content only. Bake appearances on the in-memory
+    # source, excluding screen-only notes and fields that bake would also draw.
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
+    printable = False
+    for index in range(len(doc)):
+        page = mupdf.pdf_load_object(pdf, doc.page_xref(index))
+        annots = mupdf.pdf_dict_gets(page, "Annots")
+        for i in reversed(range(mupdf.pdf_array_len(annots))):
+            annot = mupdf.pdf_array_get(annots, i)
+            flags = mupdf.pdf_to_int(mupdf.pdf_dict_gets(annot, "F"))
+            if flags & fitz.PDF_ANNOT_IS_PRINT and not flags & fitz.PDF_ANNOT_IS_HIDDEN:
+                printable = True
+            else:
+                mupdf.pdf_array_delete(annots, i)
+    if printable:
+        doc.bake(annots=True, widgets=True)
+
+
+def _level_scan(image):
+    # When lines of type are level, ink concentrates in fewer horizontal rows.
+    sample = image.copy()
+    sample.thumbnail((800, 800))
+    ink = sample.point(lambda v: 255 if v < 160 else 0)
+    if not ink.getbbox():
+        return image
+
+    def score(angle):
+        rotated = ink.rotate(angle, expand=True)
+        rows = rotated.resize((1, rotated.height), Image.Resampling.BOX)
+        return sum(value * value for value in rows.tobytes()) * rotated.width ** 2
+
+    coarse = max(range(-7, 8), key=score)
+    angle = max((coarse + offset / 4 for offset in range(-2, 3)), key=score)
+    if not angle or score(angle) < 1.12 * score(0):
+        return image
+    # Fit the expanded image back on the same sheet without clipping the corners.
+    return ImageOps.pad(image.rotate(angle, Image.Resampling.BICUBIC, expand=True, fillcolor=255),
+                        image.size, method=Image.Resampling.LANCZOS, color=255)
+
+
+def _clean_scan(image):
+    # Estimate paper brightness at a smaller scale so letters disappear but shadows remain.
+    paper = image.copy()
+    paper.thumbnail((600, 600))
+    paper = paper.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(3))
+    paper = paper.resize(image.size, Image.Resampling.BILINEAR)
+    return ImageMath.lambda_eval(lambda a: a["ink"] * 255 / a["paper"],
+                                 ink=image, paper=paper.point(lambda v: max(1, v))).convert("L")
+
+
+def scan_cleanup(inp, s, out_dir):
+    dpi = s.get("dpi", 200)
+    if type(dpi) is not int or not 72 <= dpi <= 300:
+        raise ValueError("dpi must be an integer between 72 and 300")
+    out = os.path.join(out_dir, "cleaned.pdf")
+    with fitz.open(inp) as source, fitz.open() as cleaned:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("provide a scanned PDF with at least one page")
+        if source.is_form_pdf or source.get_ocgs() or _has_attachments(source) or source.get_toc():
+            raise ValueError("provide an image-only scan without forms, layers, attachments or bookmarks")
+        pdf = mupdf.pdf_document_from_fz_document(source.this)
+        for page in source:
+            # The page dictionary includes widgets and links whose actions MuPDF does not expose.
+            annots = mupdf.pdf_dict_gets(mupdf.pdf_load_object(pdf, page.xref), "Annots")
+            if mupdf.pdf_array_len(annots) or page.get_texttrace() or page.get_drawings():
+                raise ValueError(f"page {page.number + 1} is not an image-only scan. "
+                                 "Use the original scan before adding text or annotations")
+            rect = page.rect
+            target = cleaned.new_page(width=rect.width, height=rect.height)
+            if math.ceil(rect.width * dpi / 72) * math.ceil(rect.height * dpi / 72) > 25_000_000:
+                raise ValueError(f"page {page.number + 1} exceeds 25 million pixels. Lower the dpi")
+            pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+            image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            if image.getextrema() == (255, 255):
+                continue
+            result = _clean_scan(image)
+            if s.get("deskew", True):
+                result = _level_scan(result)
+            target.insert_image(target.rect, pixmap=fitz.Pixmap(fitz.csGRAY, *result.size, result.tobytes(), False))
+        cleaned.save(out, deflate=True, garbage=3, no_new_id=True)
+        props = {"format": "pdf", "pages": len(cleaned), "bytes": os.path.getsize(out)}
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
+def pdf_booklet(inp, s, out_dir):
+    paper = s.get("paper", "a4")
+    binding = s.get("binding", "left")
+    margin_mm = s.get("margin_mm", 5)
+    if paper not in ("a3", "a4", "a5", "us-letter", "us-legal"):
+        raise ValueError("paper must be a3, a4, a5, us-letter or us-legal")
+    if binding not in ("left", "right"):
+        raise ValueError("binding must be left or right")
+    if type(margin_mm) not in (int, float) or not 0 <= margin_mm <= 50:
+        raise ValueError("margin_mm must be a number between 0 and 50")
+
+    width, height = fitz.paper_size(paper.removeprefix("us-") + "-l")
+    margin = margin_mm * 72 / 25.4
+    half = width / 2
+    slots = [fitz.Rect(x + margin, margin, x + half - margin, height - margin)
+             for x in (0, half)]
+    if binding == "right":
+        slots.reverse()
+
+    out = os.path.join(out_dir, "booklet.pdf")
+    with fitz.open(inp) as source, fitz.open() as booklet:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("a booklet needs a PDF with at least one page")
+        # show_pdf_page copies the artwork without the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
+        _bake_for_print(source)
+        blanks = -len(source) % 4
+        total = len(source) + blanks
+        # Work inwards from the covers. Each sheet has a front and a back.
+        for low in range(0, total // 2, 2):
+            high = total - 1 - low
+            for pair in ((high, low), (low + 1, high - 1)):
+                side = booklet.new_page(width=width, height=height)
+                for slot, index in zip(slots, pair):
+                    if index >= len(source):
+                        continue
+                    page = source[index]
+                    # Import the unrotated crop box, then apply the clockwise
+                    # display rotation in the placement (positive is counterclockwise).
+                    rotation = page.rotation
+                    if rotation:
+                        page.set_rotation(0)
+                    side.show_pdf_page(slot, source, index, rotate=-rotation)
+        booklet.save(out, deflate=True, no_new_id=True)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
+                                   "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
 def vector_to_svg(inp, s, out_dir):
     page_num = max(1, int(s.get("page", 1)))
     text_as_path = bool(s.get("text_as_path", True))
@@ -573,7 +715,8 @@ def _answers(path):
     """Accept named answers or an edited export. An omitted answer leaves the field alone."""
     try:
         with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f, object_pairs_hook=_unique_answers)
+            # Keep the supplied digits for form text, including trailing zeros and exponents.
+            data = json.load(f, object_pairs_hook=_unique_answers, parse_float=str)
     except json.JSONDecodeError as exc:
         raise ValueError(f"the data file is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -641,17 +784,20 @@ def _state(button):
     return _plain(button.on_state()) if (button.button_states() or {}).get("normal") else "Yes"
 
 
-def _button_value(name, fields, value):
+def _button_value(name, fields, value, *, csv_values=False):
     """The state to switch on, or False for none."""
     states = list(dict.fromkeys(_state(f) for f in fields))
     if value is False or value == "" or value == "Off":
         return False
     if isinstance(value, str) and value in states:
         return value
-    if fields[0].field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX and len(states) == 1:
-        if value is True:
-            return states[0]
-        raise ValueError(f"field {name!r} is a checkbox: use true or false, got {value!r}")
+    if fields[0].field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX:
+        if csv_values and value == "false":
+            return False
+        if len(states) == 1:
+            if value is True or (csv_values and value == "true"):
+                return states[0]
+            raise ValueError(f"field {name!r} is a checkbox: use true or false, got {value!r}")
     raise ValueError(f"field {name!r} has no choice {value!r}. Its choices are: {', '.join(map(str, states))}")
 
 
@@ -882,7 +1028,12 @@ def _check_form(doc):
 
 
 def pdf_fill_form(inp, s, out_dir, data):
-    answers = _answers(data)
+    out = os.path.join(out_dir, "document.pdf")
+    props = _fill_form(inp, s, out, _answers(data))
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
+def _fill_form(inp, s, out, answers, *, csv_values=False):
     with fitz.open(inp) as doc:
         _require_unlocked(doc)
         _check_form(doc)
@@ -916,7 +1067,7 @@ def pdf_fill_form(inp, s, out_dir, data):
             if any(f.field_type != field.field_type for f in group):
                 raise ValueError(f"field {name!r} has copies of different types")
             if field.field_type in buttons:
-                value = _button_value(name, group, value)
+                value = _button_value(name, group, value, csv_values=csv_values)
                 same = all((_plain(f.field_value) == _state(f)) == (value == _state(f)) for f in group)
             elif field.field_type in choices:
                 rows, value = _choice_value(name, field, value)
@@ -965,12 +1116,138 @@ def pdf_fill_form(inp, s, out_dir, data):
                     doc.xref_set_key(owner, "I", f"[{rows[0]}]" if rows else "null")
                 else:
                     _draw_text(doc, field, value)
-        out = os.path.join(out_dir, "document.pdf")
         doc.save(out, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
         count = len(doc)
     props = {"format": "pdf", "pages": count, "filled": len(plan), "bytes": os.path.getsize(out)}
     if outdated:
         props["totals_not_updated"] = outdated
+    return props
+
+
+def pdf_mail_merge(inp, s, out_dir, data):
+    out = os.path.join(out_dir, "forms.zip")
+    with tempfile.TemporaryDirectory(dir=out_dir) as work, open(data, encoding="utf-8-sig", newline="") as source:
+        rows = csv.reader(source, strict=True)
+        headers = next(rows, [])
+        if not headers or any(not name.strip() for name in headers):
+            raise ValueError("provide a CSV header with a PDF field name for each column")
+        if len(set(headers)) != len(headers):
+            raise ValueError("duplicate CSV headers would give one field multiple answers")
+        staged = os.path.join(work, "forms.zip")
+        pdf = os.path.join(work, "form.pdf")
+        count = 0
+        with zipfile.ZipFile(staged, "w") as archive:
+            while True:
+                line = rows.line_num + 1
+                try:
+                    row = next(rows, None)
+                    if row is None:
+                        break
+                    if not row:
+                        continue
+                    if len(row) != len(headers):
+                        raise ValueError(f"expected {len(headers)} columns, got {len(row)}")
+                    _fill_form(inp, s, pdf, dict(zip(headers, row)), csv_values=True)
+                except (csv.Error, ValueError) as exc:
+                    raise ValueError(f"CSV row {line}: {exc}") from exc
+                count += 1
+                with open(pdf, "rb") as filled, archive.open(f"{count:04d}.pdf", "w") as entry:
+                    shutil.copyfileobj(filled, entry)
+        if not count:
+            raise ValueError("CSV has no data rows")
+        os.replace(staged, out)
+    return {"archive": {"path": out, "format": "zip", "props": {"documents": count, "bytes": os.path.getsize(out)}}}
+
+
+def _compare_image(page, dpi, size):
+    # Render the displayed crop, including rotation, annotations and form values.
+    # Align the top left corners without stretching either page.
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False, annots=True)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    if image.size == size:
+        return image
+    padded = Image.new("RGB", size, "white")
+    padded.paste(image)
+    return padded
+
+
+def _highlight(before, after, tolerance):
+    # Compare all three channels so a colour change at equal brightness still shows.
+    red, green, blue = ImageChops.difference(before, after).split()
+    delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    changed = delta.point(lambda value: 255 if value > tolerance else 0)
+    if not changed.getbbox():
+        return after, False
+    old, new = before.convert("L"), after.convert("L")
+    # Keep the surrounding page readable. Blue marks lighter pixels (ink removed),
+    # orange marks darker pixels (ink added), and purple marks a change of colour.
+    result = ImageOps.colorize(new, "#777777", "#ffffff")
+    result.paste("#7629a5", mask=changed)
+    for lighter, darker, colour in ((new, old, "#005dc2"), (old, new, "#c54d00")):
+        mask = ImageChops.subtract(lighter, darker).point(lambda value: 255 if value > tolerance else 0)
+        result.paste(colour, mask=ImageChops.darker(mask, changed))
+    return result, True
+
+
+def _comparison_page(report, number, before, after, dpi, tolerance, changed_only):
+    boxes = [page.rect for page in (before, after) if page is not None]
+    width, height = max(box.width for box in boxes), max(box.height for box in boxes)
+    bounds = (fitz.Rect(0, 0, width, height) * fitz.Matrix(dpi / 72, dpi / 72)).irect
+    size = (bounds.width, bounds.height)
+    if min(size) < 1 or max(size) > 16000 or size[0] * size[1] > 16000000:
+        raise ValueError(f"page {number} is too large to compare at {dpi} dpi; lower the dpi")
+    if before is None or after is None:
+        status = "Added" if before is None else "Removed"
+        image = _compare_image(after if before is None else before, dpi, size)
+        legend = "Revised page" if before is None else "Original page"
+    else:
+        old = _compare_image(before, dpi, size)
+        new = _compare_image(after, dpi, size)
+        image, changed = _highlight(old, new, tolerance)
+        resized = before.rect != after.rect
+        if not changed and not resized and changed_only:
+            return False
+        status = "Changed" if changed or resized else "Unchanged"
+        legend = "Blue: lighter   Orange: darker   Purple: colour change" if changed else "No ink changes"
+        if resized:
+            legend += f"   |   Size: {before.rect.width:g} x {before.rect.height:g} to {after.rect.width:g} x {after.rect.height:g} pt"
+    page = report.new_page(width=max(560, width), height=height + 46)
+    page.insert_text((12, 17), f"Page {number} - {status}", fontname="hebo", fontsize=12)
+    page.insert_text((12, 34), legend, fontsize=9)
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    page.insert_image(fitz.Rect(0, 46, width, height + 46), stream=png.getvalue(), keep_proportion=False)
+    return status != "Unchanged"
+
+
+def pdf_compare(inp, s, out_dir, revised):
+    pages, dpi, tolerance = s.get("pages", "all"), s.get("dpi", 144), s.get("tolerance", 0)
+    if pages not in ("all", "changed"):
+        raise ValueError("pages must be all or changed")
+    for name, value, low, high in (("dpi", dpi, 72, 300), ("tolerance", tolerance, 0, 255)):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} must be an integer from {low} to {high}")
+    out = os.path.join(out_dir, "comparison.pdf")
+    with fitz.open(inp) as original, fitz.open(revised) as updated, fitz.open() as report:
+        for doc in (original, updated):
+            _require_unlocked(doc)
+            if not doc.is_pdf or not len(doc):
+                raise ValueError("both inputs must be PDFs with at least one page")
+        count = max(len(original), len(updated))
+        changed = 0
+        for i in range(count):
+            before = original[i] if i < len(original) else None
+            after = updated[i] if i < len(updated) else None
+            changed += _comparison_page(report, i + 1, before, after, dpi, tolerance, pages == "changed")
+        if not len(report):
+            page = report.new_page(width=560, height=90)
+            subject = "1 page" if count == 1 else f"{count} pages"
+            page.insert_text((12, 30), f"No visual differences across {subject}.", fontsize=12)
+        props = {"format": "pdf", "pages": len(report), "compared_pages": count, "changed_pages": changed,
+                 "added_pages": max(0, len(updated) - len(original)),
+                 "removed_pages": max(0, len(original) - len(updated))}
+        report.save(out, deflate=True, garbage=3, no_new_id=True)
+    props["bytes"] = os.path.getsize(out)
     return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
@@ -978,7 +1255,11 @@ HANDLERS = {
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
     "document.pdf.fill-form": pdf_fill_form,
+    "document.pdf.mail-merge": pdf_mail_merge,
     "document.pdf.compress": pdf_compress,
+    "document.pdf.compare": pdf_compare,
+    "document.pdf.booklet": pdf_booklet,
+    "document.scan.cleanup": scan_cleanup,
     "vector.convert.to-svg": vector_to_svg,
 }
 
@@ -988,9 +1269,15 @@ def invoke(params):
     if cap not in HANDLERS:
         raise LookupError(cap)
     inputs = params["inputs"]
-    return {"outputs": HANDLERS[cap]((inputs.get("document") or next(iter(inputs.values())))["path"],
-                                     params.get("settings") or {}, params["output_dir"],
-                                     *([inputs["data"]["path"]] if "data" in inputs else []))}
+    args = [(inputs.get("document") or next(iter(inputs.values())))["path"],
+            params.get("settings") or {}, params["output_dir"]]
+    if cap in ("document.pdf.fill-form", "document.pdf.mail-merge"):
+        args.append(inputs["data"]["path"])
+    elif cap == "document.pdf.compare":
+        if not inputs.get("revised", {}).get("path"):
+            raise ValueError("supply a second PDF as revised")
+        args.append(inputs["revised"]["path"])
+    return {"outputs": HANDLERS[cap](*args)}
 
 
 def describe(_params):
@@ -1022,7 +1309,10 @@ def main():
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"pymupdf does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
-            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid PDF")
+            fix = "check that the input is a valid PDF"
+            if (req.get("params") or {}).get("capability", "").split("@")[0] == "document.pdf.mail-merge":
+                fix = "check the fillable PDF and match the UTF-8 CSV headers and values to its fields"
+            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
 
