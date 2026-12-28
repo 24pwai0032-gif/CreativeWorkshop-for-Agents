@@ -81,6 +81,17 @@ class TestMarkitdownAdapter(unittest.TestCase):
                 target.writestr(name, sheet if name == "xl/worksheets/sheet1.xml" else data)
         self.assertEqual(rows(), [["Item", "Total"], ["Tea", "6"], ["Sum", ""], ["None", ""]])
 
+        # Row and cell references can be omitted, and a text formula can lack its value element.
+        sheet = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                 '<row><c><f>1+1</f><v/></c><c r="C1" t="str"><f>"tea"</f></c>'
+                 '<c t="str"><f>""</f><v/></c><c><v>5</v></c></row>'
+                 '<row><c><f>2+2</f></c></row></sheetData></worksheet>')
+        with zipfile.ZipFile(path, "w") as target:
+            for name, data in files.items():
+                target.writestr(name, sheet if name == "xl/worksheets/sheet1.xml" else data)
+        self.assertEqual(rows(), [["=1+1", "", '="tea"', "", "5"], ["=2+2", "", "", "", ""]])
+        self.assertIn('="tea"', adapter._extract_markdown(path))
+
         # groups that share a formula, and formulas that openpyxl refuses
         for cells, expected in (('<c r="A1"><f t="shared" ref="A1:A2" si="0">B1+1</f></c>|<c r="A2"><f t="shared" si="0"/></c>', ["=B1+1", "=B2+1"]),
                                 ('<c r="A1"><f t="shared" ref="A1:A2" si="0">"abc</f></c>|<c r="A2"><f t="shared" si="0"/></c>', ['="abc', '="abc']),

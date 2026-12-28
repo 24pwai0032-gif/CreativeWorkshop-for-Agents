@@ -14,6 +14,7 @@ from markitdown import MarkItDown, StreamInfo
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.formula.translate import Translator, TranslatorError
 from openpyxl.styles.numbers import STRIP_RE
+from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 _MD = None
 
@@ -66,20 +67,31 @@ def _cell_value(cell):
 def _formulas(path, part):
     """The formulas in a sheet that have no result yet, by cell, so that they are not taken for empty cells.
 
-    Excel stores results; a file written by a program has none. An empty text that a formula gave is marked as text.
+    A formula that returned empty text has both a text type and an empty value element.
     """
     found, shared = {}, {}
+    row = 0
     with zipfile.ZipFile(path) as package, package.open(part.lstrip("/")) as sheet:
         for _, element in ElementTree.iterparse(sheet):
-            tag = element.tag.rpartition("}")[2]
-            if tag == "c" and element.get("r"):
-                parts = {child.tag.rpartition("}")[2]: child for child in element}
-                formula, place = parts.get("f"), element.get("r")
+            if element.tag.rpartition("}")[2] != "row":
+                continue
+            row = int(float(element.get("r"))) if element.get("r") is not None else row + 1
+            column = 0
+            for cell in element:
+                if cell.tag.rpartition("}")[2] != "c":
+                    continue
+                if cell.get("r"):
+                    cell_row, column = coordinate_to_tuple(cell.get("r"))
+                else:
+                    cell_row, column = row, column + 1
+                place = f"{get_column_letter(column)}{cell_row}"
+                parts = {child.tag.rpartition("}")[2]: child for child in cell}
+                formula = parts.get("f")
                 if formula is None:
                     continue
                 text = f"={formula.text}" if formula.text else ""
                 first, at = shared.setdefault(formula.get("si"), (text, place)) if formula.get("t") == "shared" else ("", "")
-                if element.get("t") == "str" or "v" in parts and parts["v"].text:
+                if "v" in parts and (parts["v"].text or cell.get("t") == "str"):
                     continue
                 if not text and first:      # only the first cell of a group has the text
                     try:
@@ -88,8 +100,7 @@ def _formulas(path, part):
                         text = first
                 if text:
                     found[place] = text
-            elif tag == "row":
-                element.clear()
+            element.clear()
     return found
 
 
