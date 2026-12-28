@@ -97,6 +97,7 @@ test("search distinguishes reading, creating and editing the same kind of file",
     "chroma key": "video.composite.green-screen",
     "boomerang video": "video.timeline.reverse",
     "check file type": "media.probe.file-type",
+    "SVG to embroidery": "vector.convert.embroidery",
     "pack texture channels": "material.texture.channel-pack",
   })) {
     assert.equal(CWSearch.search(index, query)[0]?.item.id, id, query);
