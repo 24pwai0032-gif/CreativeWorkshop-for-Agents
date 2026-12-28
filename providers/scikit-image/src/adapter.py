@@ -83,12 +83,26 @@ def _profile(path):
     return icc if icc and icc[16:20] == b"RGB " else None
 
 
-def _save_png(arr, alpha, out_dir, name="image", icc=None):
+def _resolution(path):
+    """The pixels per inch across and down, so that the result prints as large as the original. None if the file does not say."""
+    with Image.open(path) as im:
+        dpi = im.info.get("dpi")
+        turned = im.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8)
+    try:
+        across, down = (float(n) for n in dpi)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (1 < across < 100000 and 1 < down < 100000):     # 0 or 1 stands for "unknown" in many files
+        return None
+    return (down, across) if turned else (across, down)
+
+
+def _save_png(arr, alpha, out_dir, name="image", icc=None, dpi=None):
     if alpha is not None:
         arr = np.dstack([arr, alpha])
     u8 = util.img_as_ubyte(np.clip(arr, 0.0, 1.0))
     out = os.path.join(out_dir, f"{name}.png")
-    Image.fromarray(u8).save(out, icc_profile=icc)
+    Image.fromarray(u8).save(out, icc_profile=icc, **({"dpi": dpi} if dpi else {}))
     h, w = u8.shape[:2]
     return {"image": {"path": out, "format": "png", "props": {"width": int(w), "height": int(h), "format": "png"}}}
 
@@ -132,7 +146,7 @@ def filter_denoise(inp, s, out_dir):
                                            fast_mode=True, patch_size=5, patch_distance=6, channel_axis=-1)
     else:
         res = restoration.denoise_tv_chambolle(rgb, weight=max(0.01, strength), channel_axis=-1)
-    return _save_png(res, alpha, out_dir, icc=_profile(inp))
+    return _save_png(res, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
 
 
 def filter_edge_detect(inp, s, out_dir):
@@ -154,7 +168,7 @@ def filter_edge_detect(inp, s, out_dir):
         if alpha is not None:
             edges = (edges & (alpha > 0)) | feature.canny(alpha, sigma=sigma)
         edges = edges.astype(np.float64)
-    return _save_png(edges, None, out_dir, name="edges")
+    return _save_png(edges, None, out_dir, name="edges", dpi=_resolution(inp))
 
 
 def geometry_perspective(inp, s, out_dir):
@@ -164,13 +178,7 @@ def geometry_perspective(inp, s, out_dir):
     out_h = int(s.get("height") or 0) or h
     raw = str(s.get("corners", "")).strip()
     if raw:
-        pts = []
-        for pair in raw.split(";"):
-            x_s, y_s = pair.strip().split(",", 1)
-            pts.append([float(x_s), float(y_s)])
-        if len(pts) != 4:
-            raise ValueError("corners must specify exactly 4 points: x1,y1;x2,y2;x3,y3;x4,y4")
-        src = np.array(pts, dtype=np.float64)
+        src, _ = _marked(raw, (w, h), flat=True)
     else:
         dx, dy = w * 0.05, h * 0.05
         src = np.array([[dx, dy], [w - dx, dy], [w - dx, h - dy], [dx, h - dy]], dtype=np.float64)
@@ -185,16 +193,18 @@ def geometry_perspective(inp, s, out_dir):
     if alpha is not None:
         opacity = warped[..., 3:]
         warped[..., :3] = np.divide(warped[..., :3], opacity, out=np.zeros_like(warped[..., :3]), where=opacity > 1e-6)
-    return _save_png(warped, None, out_dir, icc=_profile(inp))
+    return _save_png(warped, None, out_dir, icc=_profile(inp), dpi=_resolution(inp))
 
 
-def _marked(text, size):
+def _marked(text, size, flat=False):
     """The four corners clockwise from the top left, and the middles of the top and bottom edge if six points are given."""
     decimal = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
     pair = rf"{decimal}\s*,\s*{decimal}"
-    if not re.fullmatch(rf"{pair}(?:(?:\s+|\s*;\s*){pair})*", text.strip()):
+    if not re.fullmatch(rf"{pair}(?:(?:\s+|\s*;\s*){pair})*\s*;?", text.strip()):
         raise ValueError("corners must be x,y pairs separated by spaces or semicolons")
     numbers = re.findall(decimal, text)
+    if flat and len(numbers) != 8:
+        raise ValueError(f"corners must be exactly 4 points: x1,y1;x2,y2;x3,y3;x4,y4. Got {len(numbers) // 2}")
     if len(numbers) not in (8, 12):
         raise ValueError(f"corners must be 4 points, or 6 for a round product, as x,y pairs. Got {len(numbers)} numbers")
     points = np.array(numbers, dtype=float).reshape(-1, 2)
@@ -313,7 +323,7 @@ def composite_mockup(inp, s, out_dir, artwork):
     result = photo.copy()
     changed = cover[..., 0] > 0
     result[region][changed] = (np.clip(under * (1 - cover) + ink, 0, 1) ** (1 / GAMMA))[changed]
-    return _save_png(result, photo_alpha, out_dir, name="mockup", icc=icc)
+    return _save_png(result, photo_alpha, out_dir, name="mockup", icc=icc, dpi=_resolution(inp))
 
 
 GAMMA = 2.2
