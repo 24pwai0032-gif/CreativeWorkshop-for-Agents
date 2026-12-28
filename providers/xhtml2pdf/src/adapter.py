@@ -222,15 +222,47 @@ class _Radio(Flowable):
             self.canv.circle(5, 5, 2.5, fill=1)
 
 
+class _TextareaField(xhtml2pdf_reportlab.PmlInput):
+    def __init__(self, name, rows, cols, value, line_height):
+        self.requested_width = max(1, cols) * 5
+        self.requested_height = max(1, rows) * 15
+        self.line_height = line_height
+        super().__init__(name, width=self.requested_width, height=self.requested_height,
+                         default=value, multiline=int(rows > 1))
+
+    def wrap(self, available_width, available_height):
+        frame = getattr(self, "_frame", None)
+        if frame is None:
+            frame = getattr(getattr(self.canv, "_doctemplate", None), "frame", None)
+        # Leave room for the paragraph that holds the inline field.
+        if frame:
+            available_width = min(available_width, frame._aW)
+            available_height = max(1, frame._aH - self.line_height)
+        self.width = min(self.requested_width, available_width)
+        self.height = min(self.requested_height, available_height)
+        return super().wrap(available_width, available_height)
+
+
 def _form_tags():
     """Draws the fields of a form as they are filled in on the page.
 
     The renderer ticks a checkbox when it has a value, not when it is checked, and skips fields without a name.
     """
     numbers = itertools.count(1)
+    reserved = None
 
     def named(tag):
-        tag.attr["name"] = tag.attr.name or f"unnamed-field-{next(numbers)}"
+        nonlocal reserved
+        if tag.attr.name:
+            return
+        if reserved is None:
+            document = tag.node.ownerDocument
+            reserved = {node.getAttribute("name") for kind in ("input", "textarea", "select")
+                        for node in document.getElementsByTagName(kind)}
+        name = f"unnamed-field-{next(numbers)}"
+        while name in reserved:
+            name = f"unnamed-field-{next(numbers)}"
+        tag.attr["name"] = name
 
     class Input(tags.pisaTagINPUT):
         def end(self, c):
@@ -256,8 +288,11 @@ def _form_tags():
     class TextArea(tags.pisaTagTEXTAREA):
         def end(self, c):
             named(self)
-            self.attr["rows"] = min(int(self.attr.rows), 40)        # a field cannot go on over the next page
             super().end(c)
+
+        def _render(self, c, attr):
+            c.addStory(_TextareaField(attr.name, int(attr.rows), int(attr.cols), tags.nodeText(self.node),
+                                      max(15, c.frag.fontSize)))
 
     class Select(tags.pisaTagSELECT):
         def end(self, c):

@@ -117,6 +117,33 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertEqual(" ".join(text.split()), "Send Go")
         self.assertEqual(self.fields("<p>A</p><textarea rows=90>long</textarea><p>B</p>"), (["long"], "A B"))
 
+    def test_large_textarea_fits_the_page_frame(self):
+        for style in ("@page {size:a6;}", "@page {size:a4; margin:30mm;}"):
+            with self.subTest(style=style):
+                result = self.convert(f"<style>{style}</style><p>Before</p>"
+                                      "<textarea rows=50 cols=120>Memo</textarea><p>After</p>")
+                reader = PdfReader(result["result"]["outputs"]["document"]["path"])
+                fields = [(page, ref.get_object()) for page in reader.pages for ref in page.get("/Annots", [])]
+                self.assertEqual(len(fields), 1)
+                page, field = fields[0]
+                self.assertEqual(field["/V"], "Memo")
+                left, bottom, right, top = field["/Rect"]
+                self.assertLessEqual(page.mediabox.left, left)
+                self.assertLessEqual(page.mediabox.bottom, bottom)
+                self.assertLessEqual(right, page.mediabox.right)
+                self.assertLessEqual(top, page.mediabox.top)
+                text = " ".join(page.extract_text() for page in reader.pages)
+                self.assertIn("Before", text)
+                self.assertIn("After", text)
+
+    def test_generated_names_do_not_collide_with_named_fields(self):
+        result = self.convert("<input value=one><input name=unnamed-field-1 value=two>"
+                              "<textarea name=unnamed-field-2>three</textarea><input value=four>")
+        reader = PdfReader(result["result"]["outputs"]["document"]["path"])
+        self.assertEqual({name: field["/V"] for name, field in reader.get_fields().items()},
+                         {"unnamed-field-3": "one", "unnamed-field-1": "two",
+                          "unnamed-field-2": "three", "unnamed-field-4": "four"})
+
     def test_renderer_exception_restores_the_original_canvas(self):
         original = adapter.xhtml2pdf_reportlab.MarkedCanvas
         with patch.object(adapter.pisa, "CreatePDF", side_effect=RuntimeError("render failed")):
