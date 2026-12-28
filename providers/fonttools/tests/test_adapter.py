@@ -246,5 +246,17 @@ class FontToolsTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(static["path"]))
 
 
+    def test_keeps_the_fonts_own_modified_date(self):
+        # Saving stamped the current time into the font, so each run gave a different file.
+        with TTFont(FONT) as font:
+            modified = font["head"].modified
+        for cap in ("font.convert.desktop@1", "font.convert.outlines@1", "font.convert.web@1",
+                    "font.edit.rename@1", "font.instance.static@1", "font.subset.characters@1"):
+            with self.subTest(cap=cap):
+                out = self.invoke(cap)["result"]["outputs"]["font"]["path"]
+                with TTFont(out) as font:
+                    self.assertEqual(font["head"].modified, modified)
+
+
 if __name__ == "__main__":
     unittest.main()

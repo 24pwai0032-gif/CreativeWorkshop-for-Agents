@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import unicodedata
@@ -585,7 +586,15 @@ def convert_profile(image, s):
     elif image.mode != "LAB" and not (icc and image.mode in ("L", "CMYK")):
         image = image.convert("RGB")
     mode = "LAB" if lab else "RGBA" if image.mode == "RGBA" else "RGB"
-    return ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    result = ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    if result.info.get("icc_profile"):
+        result.info["icc_profile"] = _undated_profile(result.info["icc_profile"])
+    return result
+
+
+def _undated_profile(profile):
+    """A profile built here is stamped with the current time; give it one fixed date, 2000-01-01."""
+    return profile[:24] + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + profile[36:]
 
 
 # ---------------------------------------------------------------- composite & typeset

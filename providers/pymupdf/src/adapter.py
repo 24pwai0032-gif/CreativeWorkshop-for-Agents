@@ -529,7 +529,7 @@ def pdf_redact(inp, s, out_dir):
             read = _read(page)
             if mentions(page.get_text()) or any(_find(page, term, read) for term in terms):
                 raise ValueError(f"page {idx} still has a term that could not be removed; cover it with box instead")
-        doc.save(out, garbage=4, deflate=True)
+        doc.save(out, garbage=4, deflate=True, no_new_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": page_count, "redactions": redactions,
                                    "unsearchable_pages": unsearchable,
@@ -613,7 +613,7 @@ def pdf_compress(inp, s, out_dir):
         for xref, shown in resolutions.items():
             if xref not in shared_masks and shown > dpi + 18:    # a smaller gain is not worth the lost detail
                 _shrink_picture(doc, xref, dpi / shown, quality, shared_masks)
-        doc.save(out, garbage=4, deflate=deflate)
+        doc.save(out, garbage=4, deflate=deflate, no_new_id=True)
     if os.path.getsize(out) > bytes_in:
         shutil.copyfile(inp, out)
     return {"document": {"path": out, "format": "pdf",

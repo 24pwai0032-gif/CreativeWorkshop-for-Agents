@@ -155,5 +155,20 @@ class Pdf2DocxTests(unittest.TestCase):
             self.convert(draw)
 
 
+    def test_the_same_pdf_gives_the_same_docx(self):
+        files = []
+        for _ in range(2):
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "document.convert.pdf-to-docx@1", "settings": {},
+                "inputs": {"document": {"path": PDF, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            path = reply["result"]["outputs"]["document"]["path"]
+            with zipfile.ZipFile(path) as zf:  # every part was stamped with the time it was written
+                self.assertEqual({info.date_time for info in zf.infolist()}, {(1980, 1, 1, 0, 0, 0)})
+                self.assertIsNone(zf.testzip())
+            with open(path, "rb") as f:
+                files.append(f.read())
+        self.assertEqual(files[0], files[1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -327,5 +327,16 @@ class SvglibTests(unittest.TestCase):
         self.assertEqual((props["width"], props["height"]), (300, 150))
 
 
+    def test_the_same_input_gives_the_same_pdf(self):
+        pdfs = []
+        for _ in range(2):
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "vector.convert.pdf@1", "settings": {},
+                "inputs": {"vector": {"path": SVG, "format": "svg"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            with open(reply["result"]["outputs"]["document"]["path"], "rb") as f:
+                pdfs.append(f.read())
+        self.assertEqual(pdfs[0], pdfs[1])
+
+
 if __name__ == "__main__":
     unittest.main()

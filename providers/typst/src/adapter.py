@@ -34,6 +34,11 @@ def _language(text):
     return "ur" if share("ٹڈڑںھہے") > 0.05 else "fa" if share("پچژگکی") > 0.05 else "ar"
 
 
+# Typst stamps the PDF with the time it was made, so the same text gave a different file each run. A fixed
+# compile timestamp would also change datetime.today() in the document, so leave the date out instead.
+UNDATED = "#set document(date: none)\n"
+
+
 def _set_language(code):
     return f'#set text(lang: "{code}")\n' if code else ""
 
@@ -43,7 +48,7 @@ def typeset(inp, s, out_dir):
     paper = s.get("paper", "a4")
     with open(inp, encoding="utf-8-sig") as f:
         body = f.read()
-    preamble = f'#set page(paper: "{paper}", margin: {margin}mm)\n#set text(size: 11pt)\n{_set_language(_language(MARKUP.sub(" ", body)))}\n'
+    preamble = f'{UNDATED}#set page(paper: "{paper}", margin: {margin}mm)\n#set text(size: 11pt)\n{_set_language(_language(MARKUP.sub(" ", body)))}\n'
     src_path = os.path.join(out_dir, "source.typ")
     with open(src_path, "w", encoding="utf-8") as f:
         f.write(preamble + body)
@@ -102,7 +107,8 @@ def from_template(inp, s, out_dir):
         inputs = {k: v if any(map(_reads_right, v)) else f"\u2066{v}\u2069" for k, v in inputs.items()}
 
     markup = (
-        f"{page}\n"
+        UNDATED
+        + f"{page}\n"
         "#set text(size: 11pt)\n"
         f"{_set_language(language)}"
         f"= {title}\n"

@@ -14,6 +14,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from PIL import Image
+from reportlab import rl_config
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import textobject
 from reportlab.platypus.flowables import Flowable
@@ -23,6 +24,8 @@ from xhtml2pdf.default import DEFAULT_CSS
 from xhtml2pdf.util import getSize
 
 logging.getLogger("xhtml2pdf").setLevel(logging.ERROR)
+# ReportLab writes the current time and a random ID into every PDF unless asked for repeatable output.
+rl_config.invariant = 1
 
 PROVIDER = "xhtml2pdf"
 

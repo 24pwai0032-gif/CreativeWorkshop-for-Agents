@@ -274,5 +274,16 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertIn("unknown encoding 'utf8x'", error["message"])
 
 
+    def test_the_same_input_gives_the_same_pdf(self):
+        pdfs = []
+        for _ in range(2):
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "document.convert.html-to-pdf@1", "settings": {},
+                "inputs": {"document": {"path": HTML, "format": "html"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            with open(reply["result"]["outputs"]["document"]["path"], "rb") as f:
+                pdfs.append(f.read())
+        self.assertEqual(pdfs[0], pdfs[1])
+
+
 if __name__ == "__main__":
     unittest.main()

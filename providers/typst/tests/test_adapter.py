@@ -153,5 +153,20 @@ class TypstTests(unittest.TestCase):
             self.assertNotIn("\ufeff", f.read())
 
 
+    def test_the_same_input_gives_the_same_pdf(self):
+        for cap, port, path, fmt in (("document.generate.typeset@1", "text", self.txt, "txt"),
+                                     ("document.generate.from-template@1", "data", self.data, "json")):
+            with self.subTest(cap=cap):
+                pdfs = []
+                for _ in range(2):
+                    reply = self.call({"method": "invoke", "params": {
+                        "capability": cap, "settings": {}, "inputs": {port: {"path": path, "format": fmt}},
+                        "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+                    with open(reply["result"]["outputs"]["document"]["path"], "rb") as f:
+                        pdfs.append(f.read())
+                self.assertEqual(pdfs[0], pdfs[1])
+                self.assertNotIn(b"/CreationDate", pdfs[0])  # the time it was made, different every second
+
+
 if __name__ == "__main__":
     unittest.main()
