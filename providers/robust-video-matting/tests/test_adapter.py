@@ -59,6 +59,29 @@ class RemoveBackground(unittest.TestCase):
         self.assertEqual(os.listdir(out.name), [os.path.basename(result["path"])])
         return result
 
+    def check_audio(self, path):
+        raw = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1",
+                              "-ar", "16000", "-f", "f32le", "-"], check=True, capture_output=True).stdout
+        samples = np.frombuffer(raw, "<f4")
+        self.assertAlmostEqual(len(samples) / 16000, 0.8, delta=0.05)
+        self.assertGreater(float(np.abs(samples).max()), 0.05)
+        peak = np.argmax(np.abs(np.fft.rfft(samples))) * 16000 / len(samples)
+        self.assertAlmostEqual(peak, 440, delta=2)
+
+    def test_webm_is_repeatable_with_audio(self):
+        with open(self.cut_out()["path"], "rb") as first, open(self.cut_out()["path"], "rb") as second:
+            self.assertEqual(first.read(), second.read())
+
+    def test_bad_input_does_not_break_the_next_request(self):
+        requests = 'bad json\n[]\n{"method":"describe","id":42}\n'
+        output = subprocess.run([sys.executable, "-I", ADAPTER], input=requests,
+                                capture_output=True, text=True, check=True).stdout
+        invalid, array, valid = map(json.loads, output.splitlines())
+        for reply in (invalid, array):
+            self.assertEqual(reply["error"]["data"]["code"], "protocol.invalid-request")
+        self.assertEqual(valid["id"], 42)
+        self.assertEqual(valid["result"]["provider"], "robust-video-matting")
+
     def test_the_person_stays_and_the_rest_is_transparent(self):
         for kind in ("webm", "mov"):
             with self.subTest(kind=kind):
@@ -66,6 +89,7 @@ class RemoveBackground(unittest.TestCase):
                 self.assertEqual(result["format"], kind)
                 self.assertTrue(result["props"]["transparent"])
                 self.assertTrue(result["props"]["has_audio"])
+                self.check_audio(result["path"])
                 before, after = pictures(self.video), pictures(result["path"], "rgba")
                 self.assertEqual(len(after), len(before))
                 for old, new in zip(before, after, strict=True):
@@ -79,6 +103,7 @@ class RemoveBackground(unittest.TestCase):
         result = self.cut_out(color="#00B140")
         self.assertEqual(result["format"], "mp4")
         self.assertFalse(result["props"]["transparent"])
+        self.check_audio(result["path"])
         for frame in pictures(result["path"]):
             self.assertLess(np.abs(frame[GROUND].reshape(-1, 3).mean(0) - (0, 177, 64)).max(), 6)
             red, _, blue = frame[SUIT].reshape(-1, 3).mean(0)

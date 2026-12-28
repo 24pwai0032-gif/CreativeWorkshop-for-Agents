@@ -13,6 +13,7 @@ LONGEST = 300          # seconds
 FASTEST = 60           # frames per second
 LOOK_SIDE = 512        # people are found at this size, their edges are refined at full size
 FEWEST = 0.002         # share of a frame that must be a person in at least one frame
+WARM_UP_BYTES = 128 * 1024 * 1024  # bound the reverse pass even at 4K and 60 fps
 WARM_UP = 1.0          # seconds looked at backwards first, because the model is unsure until it has seen some frames
 MODEL = "rvm_mobilenetv3_fp32.onnx"
 UPRIGHT = "scale=ceil(iw*sar/2)*2:ceil(ih/2)*2:flags=bicubic,setsar=1"      # square pixels and even sides
@@ -70,7 +71,7 @@ class Clip:
         width, height, frames, seconds = (int(n) for n in head.groups())
         self.size = width, height
         self.rate = f"{frames}/{seconds}" if 0 < frames <= FASTEST * seconds else str(FASTEST)
-        self.fps = min(FASTEST, frames / seconds) if frames else FASTEST
+        self.fps = min(FASTEST, frames / seconds) if frames and seconds else FASTEST
         info = about(path)
         self.has_audio = "Audio:" in info
         if "Input #0, mov," in info:
@@ -103,6 +104,8 @@ def people(clip):
         raise MissingModel("the model is not downloaded yet")
     options = onnxruntime.SessionOptions()
     options.log_severity_level = 3
+    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    options.inter_op_num_threads = 1
     session = onnxruntime.InferenceSession(model, options, providers=["CPUExecutionProvider"])
     ratio = np.float32([min(1.0, LOOK_SIDE / max(clip.size))])
     memory = [np.zeros((1, 1, 1, 1), np.float32)] * 4
@@ -115,7 +118,9 @@ def people(clip):
         return colours[0].transpose(1, 2, 0), there[0].transpose(1, 2, 0)
 
     with closing(iter(clip)) as pictures:
-        start = list(islice(pictures, round(WARM_UP * clip.fps)))
+        width, height = clip.size
+        limit = WARM_UP_BYTES // (width * height * 3)
+        start = list(islice(pictures, min(limit, round(WARM_UP * clip.fps))))
         for picture in reversed(start[1:]):
             look(picture)
         for picture in chain(start, pictures):
@@ -169,7 +174,7 @@ def cut_out(path, settings, out_dir, picture=None):
     matrix = "scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int"
     video = {
         "mp4": ["-vf", matrix, "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p"],
-        "webm": ["-vf", matrix, "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", "-cpu-used", "4", "-row-mt", "1",
+        "webm": ["-vf", matrix, "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", "-cpu-used", "4", "-row-mt", "0",
                  "-auto-alt-ref", "0", "-pix_fmt", "yuva420p"],
         "mov": ["-vf", matrix, "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0"],
     }[kind]
@@ -179,6 +184,7 @@ def cut_out(path, settings, out_dir, picture=None):
             args = [ffmpeg(), "-y", "-v", "error", "-xerror", "-f", "rawvideo",
                     "-pix_fmt", "rgba" if behind is None else "rgb24", "-s", "%dx%d" % clip.size, "-r", clip.rate, "-i", "-",
                     "-i", path, "-map", "0:v:0", "-map", "1:a:0?", *video,
+                    "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", *sound,
                     *([] if kind == "webm" else ["-movflags", "+faststart"]), made]
             try:

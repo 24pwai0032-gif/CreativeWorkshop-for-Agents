@@ -19,3 +19,8 @@ gives an ordinary MP4. The picture is scaled and cropped to fill the frame. The 
 - Everyone in the picture is kept. In a crowd, the people further back can come out patchy.
 - Fast movement, glass and thin things such as umbrella ribs can be cut away in part.
 - Videos may be up to 5 minutes long. On a 4-core computer, a second of video takes a few seconds.
+
+## Model and download
+
+The first run downloads the [Robust Video Matting v1.0.0 model](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)
+(15 MB, GPL-3.0) and verifies its checksum. A separate process runs it locally on the CPU.

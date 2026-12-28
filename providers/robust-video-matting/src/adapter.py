@@ -61,8 +61,18 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             continue
-        request = json.loads(line)
-        request_id, method = request.get("id"), METHODS.get(request.get("method"))
+        request_id = None
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or not isinstance(request.get("method"), str):
+                raise ValueError("expected a request object with a method")
+            request_id = request.get("id")
+            method = METHODS.get(request["method"])
+        except ValueError as exc:
+            response = _error(None, "protocol.invalid-request", str(exc), "send a JSON object with a method")
+            out.write(json.dumps(response) + "\n")
+            out.flush()
+            continue
         try:
             if method is None:
                 response = _error(request_id, "protocol.unknown-method",
