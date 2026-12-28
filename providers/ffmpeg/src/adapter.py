@@ -712,13 +712,15 @@ def _edit_video_info(path):
     pts, sar, width, height = first.groups()
     width, height = int(width), int(height)
     # Measure the decoded video clock independently of any longer audio stream.
-    timing = _run(["-loglevel", "error", "-xerror", "-i", path, "-map", "0:V:0",
+    # A resolution change must not restart the clock at the last sequence.
+    timing = _run(["-loglevel", "error", "-xerror", "-reinit_filter", "0", "-i", path, "-map", "0:V:0",
                    "-vf", "settb=AVTB,setpts=PTS-STARTPTS", "-enc_time_base", "filter", "-fps_mode", "passthrough",
                    "-progress", "pipe:2", "-f", "null", "-"])
     progress = re.findall(r"^out_time_us=(\d+)$", timing, re.MULTILINE)
     if not progress or not int(progress[-1]) or fps <= 0:
         raise Stop("video.edit-timing", "The video has no usable duration or frame rate", "Convert the video to MP4 and retry")
-    return {**info, "width": width, "height": height, "rate": fps,
+    frames = re.findall(r"^frame=(\d+)$", timing, re.MULTILINE)
+    return {**info, "width": width, "height": height, "rate": fps, "frame_count": int(frames[-1]) if frames else None,
             "aspect": Fraction(width, height) * (Fraction(sar) or 1),
             "start": int(pts) * ticks, "duration": int(progress[-1]) / 1_000_000}
 
@@ -2100,17 +2102,24 @@ def _export_scene(inp, info, start, end, path):
     begin = first + round(start * 1_000_000)
     stop = first + round(end * 1_000_000)
     seek = max(0, begin - 1_000_000)
+    height = _even(info["height"])
+    width = _even(height * info["aspect"])
+    picture = _repair_canvas(info, width, height, "contain")
     args = ["-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
             "-copyts", "-start_at_zero", "-ss", f"{seek}us", "-i", inp,
             "-map", "0:V:0", "-vf",
-            f"settb=AVTB,trim=start_pts={begin}:end_pts={stop},setpts=PTS-STARTPTS,"
-            f"{_sdr(info)}format=yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "filter"]
+            f"settb=AVTB,trim=start_pts={begin}:end_pts={stop},setpts=PTS-({begin}),{picture}",
+            "-fps_mode", "passthrough", "-enc_time_base:v", "filter"]
     if info["has_audio"]:
         # Anchor audio to the picture, retaining silence when the soundtrack starts late.
         args += ["-map", "0:a:0", "-af",
                  f"asetpts=PTS-({begin}/1000000)/TB,aresample=48000:async=1:first_pts=0,"
                  f"apad,atrim=duration={stop - begin}us"]
-    _run(args + _video_encode_args() + [path])
+    progress = _run(args + ["-progress", "pipe:2"] + _video_encode_args() + [path])
+    counts = re.findall(r"^frame=(\d+)$", progress, re.MULTILINE)
+    if not counts or not int(counts[-1]):
+        raise ValueError(f"No frames exported for the scene starting at {start} seconds")
+    return int(counts[-1])
 
 
 def video_timeline_split_scenes(inp, s, out_dir):
@@ -2128,8 +2137,12 @@ def video_timeline_split_scenes(inp, s, out_dir):
         scenes = []
         for index, (start, end) in enumerate(zip(times, times[1:]), 1):
             name = f"scene_{index:0{digits}d}.mp4"
-            _export_scene(inp, info, start, end, os.path.join(stage, name))
-            scenes.append({"file": name, "start_seconds": start, "end_seconds": end})
+            frames = _export_scene(inp, info, start, end, os.path.join(stage, name))
+            scenes.append({"file": name, "start_seconds": start, "end_seconds": end, "frames": frames})
+        exported = sum(scene["frames"] for scene in scenes)
+        if exported != info["frame_count"]:
+            raise Stop("video.scene-frame-count", f"Exported {exported} frames, expected {info['frame_count']}",
+                       "Convert the source to a video with continuous timestamps before splitting")
         manifest = {"cuts_seconds": times[1:-1], "duration_seconds": times[-1],
                     "scenes": scenes}
         files = _pack_zip(stage, out, manifest)

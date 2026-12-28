@@ -319,8 +319,10 @@ class FFmpegAdapterTests(unittest.TestCase):
         log = subprocess.run([FFMPEG, "-i", video, "-f", "null", "-"], capture_output=True, text=True).stderr
         self.assertLess(int(re.findall(r"frame=\s*(\d+)", log)[-1]), 200)
 
-    def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
+    def changing_resolution_clip(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
+        if os.path.isfile(clip):
+            return clip
         for width, background, flash in ((64, "black", "white"), (128, "black", "white"), (96, "white", "black")):
             subprocess.run([
                 FFMPEG, "-f", "lavfi", "-i",
@@ -331,6 +333,10 @@ class FFmpegAdapterTests(unittest.TestCase):
             FFMPEG, "-f", "lavfi", "-i", "anullsrc=d=8", "-itsoffset", "2",
             "-i", "concat:64.ts|128.ts|96.ts", "-c:v", "copy", "-c:a", "aac", clip,
         ], cwd=self.tmp, check=True, capture_output=True)
+        return clip
+
+    def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
+        clip = self.changing_resolution_clip()
         for settings, times in (({}, [0.5, 1.5, 2.5, 3.5, 4.0, 4.5, 5.5]), ({"threshold": 100}, [])):
             with self.subTest(settings=settings):
                 res = self.invoke("video.analyze.detect-scenes@1", "video", clip, settings)
@@ -376,13 +382,19 @@ class FFmpegAdapterTests(unittest.TestCase):
         return subprocess.check_output([FFMPEG, "-v", "error", "-i", clip, "-vf", "scale=1:1",
                                         "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
 
+    def test_split_scenes_keeps_the_full_picture_clock_across_resolution_changes(self):
+        manifest, clips = self.split_scenes(self.changing_resolution_clip())
+        self.assertEqual(manifest["duration_seconds"], 6)
+        self.assertEqual([len(self.scene_pixels(path)) for path in clips], [5, 10, 10, 10, 5, 5, 10, 5])
+
     def test_split_scenes_keeps_every_frame_and_sound_in_its_scene(self):
         clip = self.make_edit_clip("cuts", "color=black:s=96x64:r=10:d=3,"
                                    "drawbox=color=white:t=fill:enable='between(n,7,20)'",
                                    audio="aevalsrc='0.6*sin(2*PI*440*t)*between(t,1.1,1.4)':s=16000:d=4")
         manifest, clips = self.split_scenes(clip)
         self.assertEqual(manifest["cuts_seconds"], [0.7, 2.1])
-        self.assertEqual(manifest["scenes"][1], {"file": "scene_0002.mp4", "start_seconds": 0.7, "end_seconds": 2.1})
+        self.assertEqual(manifest["scenes"][1], {"file": "scene_0002.mp4", "start_seconds": 0.7,
+                                                "end_seconds": 2.1, "frames": 14})
         self.assertEqual(manifest["scenes"][-1]["end_seconds"], 3.0)
         self.assertEqual(manifest["files"], ["scene_0001.mp4", "scene_0002.mp4", "scene_0003.mp4"])
         pixels = [self.scene_pixels(path) for path in clips]

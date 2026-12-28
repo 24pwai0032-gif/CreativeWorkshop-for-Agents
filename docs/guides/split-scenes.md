@@ -9,7 +9,9 @@ bin/cw run video.timeline.split-scenes conformance/fixtures/video/scenes.mp4 -o 
 
 The sample changes from black to white and back. Open the ZIP and play the
 three clips. Each starts at zero. The times in `manifest.json` refer to the
-original video, measured from its first picture.
+original video, measured from its first picture. Each entry includes its frame
+count. If the combined count differs from the source, the export stops before
+writing the ZIP.
 
 | File | Start (s) | End (s) | Picture |
 |---|---:|---:|---|
