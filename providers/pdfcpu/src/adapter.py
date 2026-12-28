@@ -52,7 +52,31 @@ def _page_count(path, out_dir):
         return None
 
 
-def _doc_out(path, out_dir, extra=None):
+def _dates(source):
+    with pikepdf.open(source) as pdf:
+        return {key: bytes(pdf.docinfo[key]) for key in ("/CreationDate", "/ModDate")
+                if isinstance(pdf.docinfo.get(key), pikepdf.String)}
+
+
+def _finish_pdf(path, dates, titles=None):
+    """Replace pdfcpu's clock-based dates and file ID on edited, unencrypted PDFs."""
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        if titles is not None:
+            _relabel_merged_bookmarks(pdf, titles)
+        for key in ("/CreationDate", "/ModDate"):
+            if key in dates:
+                pdf.docinfo[key] = pikepdf.String(dates[key])
+            elif key in pdf.docinfo:
+                del pdf.docinfo[key]
+        if "/ID" in pdf.trailer:
+            del pdf.trailer["/ID"]
+        # Traverse the page tree instead of retaining pdfcpu's variable object stream order.
+        pdf.save(deterministic_id=True, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+
+
+def _doc_out(path, out_dir, extra=None, *, source=None, titles=None):
+    if source is not None:
+        _finish_pdf(path, _dates(source), titles)
     props = {"format": "pdf", "bytes": os.path.getsize(path)}
     pages = _page_count(path, out_dir)
     if pages is not None:
@@ -144,7 +168,7 @@ def delete_pages(inp, s, out_dir):
             raise ValueError(f"page selection {pages!r} is the whole PDF, and a PDF needs at least one page. "
                              "Leave out a page that you want to keep") from exc
         raise
-    result = _doc_out(out, out_dir)
+    result = _doc_out(out, out_dir, source=inp)
     remaining = result["document"]["props"].get("pages")
     if remaining is not None and remaining == _page_count(inp, out_dir):
         raise ValueError(f"page selection {pages!r} matches no page in this PDF")
@@ -157,7 +181,7 @@ def extract_pages(inp, s, out_dir):
     _run_on_pages(["trim", "--pages", pages, "--", inp, out], pages, out_dir)
     if os.path.getsize(out) == 0:  # pdfcpu exits 0 when no page matches
         raise ValueError(f"page selection {pages!r} matches no page in this PDF")
-    return _doc_out(out, out_dir)
+    return _doc_out(out, out_dir, source=inp)
 
 
 def _require_match(inp, pages, out_dir):
@@ -180,7 +204,7 @@ def rotate(inp, s, out_dir):
         args += ["--pages", pages]
     args += ["--", inp, deg, out]
     _run(args, out_dir)
-    return _doc_out(out, out_dir)
+    return _doc_out(out, out_dir, source=inp)
 
 
 def encrypt(inp, s, out_dir):
@@ -212,7 +236,7 @@ def page_numbers(inp, s, out_dir):
         points = max(1, math.floor(points / share))
     desc = desc.format(pos, points)
     _run(["stamp", "add", "--mode", "text", "--", _keep_percents(fmt), desc, inp, out], out_dir)
-    return _doc_out(out, out_dir)
+    return _doc_out(out, out_dir, source=inp)
 
 
 def watermark(inp, s, out_dir):
@@ -235,7 +259,7 @@ def watermark(inp, s, out_dir):
         scale *= 0.98 / over
     desc = desc.format(opacity, scale)
     _run([cmd, "add", "--mode", "text", "--", _keep_percents(text), desc, inp, out], out_dir)
-    return _doc_out(out, out_dir)
+    return _doc_out(out, out_dir, source=inp)
 
 
 def read_form(inp, s, out_dir):
@@ -283,6 +307,10 @@ def pdf_split(inp, s, out_dir):
     try:
         _run(["split", "--", inp, stage, str(span)], out_dir)
         out = os.path.join(out_dir, "split-pages.zip")
+        dates = _dates(inp)
+        for name in os.listdir(stage):
+            if name.lower().endswith(".pdf"):
+                _finish_pdf(os.path.join(stage, name), dates)
         files = _pack_zip(stage, out, {"span": span})
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -350,23 +378,21 @@ def _split_paths(value):
     return paths
 
 
-def _relabel_merged_bookmarks(path, titles):
-    """Change just the top-level titles. Keep every nested outline and destination as created by the merger."""
-    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
-        item = pdf.Root.get("/Outlines", {}).get("/First")
-        reserved, counts = set(titles), {}
-        for title in titles:
-            if item is None:
-                raise ValueError("the merged document has fewer bookmarks than input files")
-            count = counts.get(title, 0) + 1
-            while count > 1 and f"{title} ({count})" in reserved:
-                count += 1
-            counts[title] = count
-            item.Title = title if count == 1 else f"{title} ({count})"
-            item = item.get("/Next")
-        if item is not None:
-            raise ValueError("the merged document has more bookmarks than input files")
-        pdf.save(deterministic_id=True)
+def _relabel_merged_bookmarks(pdf, titles):
+    """Keep nested outlines and destinations as created by the merger."""
+    item = pdf.Root.get("/Outlines", {}).get("/First")
+    reserved, counts = set(titles), {}
+    for title in titles:
+        if item is None:
+            raise ValueError("the merged document has fewer bookmarks than input files")
+        count = counts.get(title, 0) + 1
+        while count > 1 and f"{title} ({count})" in reserved:
+            count += 1
+        counts[title] = count
+        item.Title = title if count == 1 else f"{title} ({count})"
+        item = item.get("/Next")
+    if item is not None:
+        raise ValueError("the merged document has more bookmarks than input files")
 
 
 def pdf_merge(inp, s, out_dir):
@@ -385,10 +411,10 @@ def pdf_merge(inp, s, out_dir):
         args.append("--divider")
     args += ["--", out] + sources
     _run(args, out_dir)
+    titles = None
     if s.get("bookmarks", True):
         titles = s.get("_bookmark_titles") or [os.path.splitext(os.path.basename(p))[0] for p in sources]
-        _relabel_merged_bookmarks(out, titles)
-    return _doc_out(out, out_dir, {"merged_files": len(sources)})
+    return _doc_out(out, out_dir, {"merged_files": len(sources)}, source=inp, titles=titles)
 
 
 PAPER = {"a3": (297, 420), "a4": (210, 297), "a5": (148, 210), "a6": (105, 148),
@@ -459,7 +485,7 @@ def resize_pages(inp, s, out_dir):
             raise RuntimeError("resizing changed the page count")
         changed = sum(any(abs(a - b) > 1 for a, b in zip(old, _shown_size(page)))
                       for old, page in zip(before, pdf.pages))
-    return _doc_out(out, out_dir, {"changed_pages": changed})
+    return _doc_out(out, out_dir, {"changed_pages": changed}, source=inp)
 
 
 HANDLERS = {

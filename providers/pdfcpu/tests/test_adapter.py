@@ -1,10 +1,12 @@
 """Provider tests for pdfcpu adapter, run inside its isolated environment."""
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -42,6 +44,45 @@ class PdfcpuTests(unittest.TestCase):
         res = self.call({"method": "describe"})[0]["result"]
         self.assertEqual(res["provider"], "pdfcpu")
         self.assertEqual(len(res["bindings"]), 11)
+
+    def test_edits_keep_dates_and_repeat_byte_for_byte(self):
+        cases = (("delete-pages", {"pages": "2"}), ("extract-pages", {"pages": "1"}),
+                 ("rotate", {"degrees": 90}), ("watermark", {"text": "Review"}), ("page-numbers", {}),
+                 ("split", {"span": 1}), ("merge", {"extra_pdfs": SAMPLE_PDF}), ("resize-pages", {"size": "a5"}))
+
+        def run(cap, settings):
+            reply = self.invoke(f"document.pdf.{cap}@1", settings=settings)
+            self.assertIn("result", reply, reply)
+            output, = reply["result"]["outputs"].values()
+            with open(output["path"], "rb") as stream:
+                data = stream.read()
+            self.assertEqual(output["props"]["bytes"], len(data))
+            return data
+
+        first = {cap: run(cap, settings) for cap, settings in cases}
+        time.sleep(1.05)
+        with pikepdf.open(SAMPLE_PDF) as source:
+            dates = {key: str(source.docinfo.get(key, "")) for key in ("/CreationDate", "/ModDate")}
+        for cap, settings in cases:
+            with self.subTest(cap=cap):
+                second = run(cap, settings)
+                self.assertTrue(first[cap] == second, f"{cap} changed between identical runs")
+                if cap == "split":
+                    with zipfile.ZipFile(io.BytesIO(second)) as bundle:
+                        pages = [bundle.read(name) for name in bundle.namelist() if name.endswith(".pdf")]
+                    self.assertEqual(len(pages), 2)
+                else:
+                    pages = [second]
+                for data in pages:
+                    with pikepdf.open(io.BytesIO(data)) as pdf:
+                        self.assertEqual({key: str(pdf.docinfo.get(key, "")) for key in dates}, dates)
+
+    def test_editing_an_undated_pdf_keeps_it_undated(self):
+        path = self.pdf(2)
+        reply = self.invoke("document.pdf.rotate@1", path, {"degrees": 90})
+        with pikepdf.open(reply["result"]["outputs"]["document"]["path"]) as pdf:
+            self.assertNotIn("/CreationDate", pdf.docinfo)
+            self.assertNotIn("/ModDate", pdf.docinfo)
 
     def test_extract_and_delete_pages(self):
         ext = self.invoke("document.pdf.extract-pages@1", settings={"pages": "1"})["result"]["outputs"]["document"]
