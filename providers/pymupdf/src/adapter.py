@@ -640,21 +640,24 @@ def _bake_for_print(doc):
         doc.bake(annots=True, widgets=True)
 
 
-def _insert_scan(result, source):
-    first = len(result)
-    result.insert_pdf(source)
+def _insert_pages(result, source, start=0, stop=None):
+    """Copy a page range, translating internal links into the destination's page numbers."""
+    if stop is None:
+        stop = len(source)
+    offset = len(result) - start
+    result.insert_pdf(source, from_page=start, to_page=stop - 1)
     # insert_pdf translates the destination with the matrix of the linking page.
     # Retain the PDF coordinates and fit mode from the original target instead.
-    for index, page in enumerate(source):
-        originals = [link for link in page.get_links() if link["kind"] == fitz.LINK_GOTO
-                     and 0 <= link["page"] < len(source)]
+    for index in range(start, stop):
+        originals = [link for link in source[index].get_links() if link["kind"] == fitz.LINK_GOTO
+                     and start <= link["page"] < stop]
         if not originals:
             continue
-        copied = [link for link in result[first + index].get_links() if link["kind"] == fitz.LINK_GOTO]
+        copied = [link for link in result[offset + index].get_links() if link["kind"] == fitz.LINK_GOTO]
         for original, link in zip(originals, copied, strict=True):
             if not link.get("xref"):
                 continue
-            target = result[first + original["page"]]
+            target = result[offset + original["page"]]
             destination = None
             if original.get("xref"):
                 for key in ("Dest", "A/D"):
@@ -690,8 +693,8 @@ def pdf_interleave(inp, s, out_dir, backs):
                              "Check for missed scans. Only the last front may lack a back")
 
         # Copy each whole scan before rearranging pages so its internal links keep their targets.
-        _insert_scan(result, front)
-        _insert_scan(result, back)
+        _insert_pages(result, front)
+        _insert_pages(result, back)
         pages = []
         for i in range(len(front)):
             pages.append(i)
@@ -1615,6 +1618,81 @@ def _heading_outline(doc, minimum):
     return outline
 
 
+def _chapter_filename(index, digits, titles):
+    # Keep the original title in the manifest. The numeric prefix also disambiguates repeats.
+    title = titles[0] if titles else "Front matter"
+    title = unicodedata.normalize("NFC", title)
+    words = re.sub(r"[^\w -]+", " ", title).split()
+    label = " ".join(words).encode("utf-8")[:120].decode("utf-8", "ignore").strip()
+    return f"{index:0{digits}d} - {label or 'Chapter'}.pdf"
+
+
+def _chapter_ranges(doc, depth):
+    # Page numbers in the outline and the exported manifest are one-based.
+    starts = {1: []}
+    entries = []
+    for level, title, page, destination in doc.get_toc(simple=False):
+        if destination["kind"] != fitz.LINK_GOTO or not 1 <= page <= len(doc):
+            continue
+        entries.append((page, level, title))
+        if level <= depth:
+            starts.setdefault(page, []).append(title)
+    if len(starts) == 1:
+        raise ValueError("no chapter breaks after page one. Check the PDF bookmarks or increase depth")
+    pages = sorted(starts)
+    digits = max(4, len(str(len(pages))))
+    entries.sort(key=lambda item: item[0])
+    cursor = 0
+    for index, first in enumerate(pages, 1):
+        last = pages[index] - 1 if index < len(pages) else len(doc)
+        chapter = {"file": _chapter_filename(index, digits, starts[first]), "titles": starts[first],
+                   "first_page": first, "last_page": last}
+        # Promote children whose parent is outside this chapter to the nearest available level.
+        outline, parents = [], []
+        while cursor < len(entries) and entries[cursor][0] <= last:
+            page, level, title = entries[cursor]
+            while parents and parents[-1] >= level:
+                parents.pop()
+            parents.append(level)
+            outline.append([len(parents), title, page - first + 1])
+            cursor += 1
+        yield chapter, outline
+
+
+def pdf_split_bookmarks(inp, s, out_dir):
+    depth = s.get("depth", 1)
+    if type(depth) is not int or not 1 <= depth <= 10:
+        raise ValueError("depth must be a whole number from 1 to 10")
+    out = os.path.join(out_dir, "chapters.zip")
+    with fitz.open(inp) as doc, tempfile.TemporaryDirectory(dir=out_dir) as work:
+        _require_unlocked(doc)
+        if not doc.is_pdf:
+            raise ValueError("choose a PDF with chapter bookmarks")
+        _check_form(doc)
+        if doc.get_ocgs() or doc.is_form_pdf or _has_attachments(doc):
+            raise ValueError("export a flat PDF without layers, forms or attachments before splitting")
+        chapters = []
+        staged = os.path.join(work, "chapters.zip")
+        with zipfile.ZipFile(staged, "w") as archive:
+            for chapter, outline in _chapter_ranges(doc, depth):
+                with fitz.open() as part:
+                    _insert_pages(part, doc, chapter["first_page"] - 1, chapter["last_page"])
+                    if outline:
+                        part.set_toc(outline)
+                    path = os.path.join(work, "part.pdf")
+                    part.save(path, garbage=3, deflate=True, no_new_id=True)
+                entry = zipfile.ZipInfo(chapter["file"])
+                entry.file_size = os.path.getsize(path)
+                with open(path, "rb") as source, archive.open(entry, "w") as output:
+                    shutil.copyfileobj(source, output)
+                chapters.append(chapter)
+            manifest = json.dumps({"chapters": chapters}, indent=2, ensure_ascii=False)
+            archive.writestr(zipfile.ZipInfo("manifest.json"), manifest.encode("utf-8"))
+        os.replace(staged, out)
+        props = {"format": "zip", "count": len(chapters), "pages": len(doc), "bytes": os.path.getsize(out)}
+    return {"archive": {"path": out, "format": "zip", "props": props}}
+
+
 def pdf_bookmarks(inp, s, out_dir):
     minimum = s.get("min_size", 0)
     if type(minimum) not in (int, float) or not 0 <= minimum <= 200:
@@ -1895,6 +1973,7 @@ HANDLERS = {
     "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
+    "document.pdf.split-bookmarks": pdf_split_bookmarks,
     "document.scan.cleanup": scan_cleanup,
     "vector.convert.to-svg": vector_to_svg,
     "document.extract.attachments": extract_attachments,
