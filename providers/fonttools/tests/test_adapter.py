@@ -1,18 +1,27 @@
 """Provider tests for fontTools adapter."""
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import zipfile
 
 from fontTools.fontBuilder import FontBuilder
-from fontTools.ttLib import TTFont
+from fontTools.pens.areaPen import AreaPen
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTCollection, TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FONT = os.path.join(ROOT, "conformance", "fixtures", "font", "sample.ttf")
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>'
+SQUARE = SVG.format('<path d="M6 6h12v12H6z"/>')
 
 
 class FontToolsTests(unittest.TestCase):
@@ -42,6 +51,92 @@ class FontToolsTests(unittest.TestCase):
         self.assertEqual(web["format"], "woff2")
         desk = self.invoke("font.convert.desktop@1", font_path=web["path"])["result"]["outputs"]["font"]
         self.assertEqual(desk["format"], "ttf")
+
+    def icon_font(self, codes, symbol=False):
+        path = os.path.join(self.tmp, "icons.ttf")
+        names = [".notdef", *(f"icon{code:x}" for code in codes)]
+        builder = FontBuilder(1000)
+        builder.setupGlyphOrder(names)
+        builder.setupCharacterMap(dict(zip(codes, names[1:])))
+        glyphs = {}
+        for size, name in enumerate(names, 1):
+            pen = TTGlyphPen(None)
+            pen.moveTo((0, 0))
+            pen.lineTo((size * 100, 0))
+            pen.lineTo((size * 100, 500))
+            pen.closePath()
+            glyphs[name] = pen.glyph()
+        builder.setupGlyf(glyphs)
+        builder.setupHorizontalMetrics({name: (600, 0) for name in names})
+        builder.setupHorizontalHeader(ascent=800, descent=-200)
+        builder.setupNameTable({"familyName": "Icons", "styleName": "Regular"})
+        builder.setupOS2()
+        builder.setupPost()
+        if symbol:      # how Wingdings stores its characters
+            table = builder.font["cmap"].getcmap(3, 1)
+            table.platEncID = 0
+            builder.font["cmap"].tables = [table]
+        builder.save(path)
+        return path
+
+    def outputs(self, *args, **kwargs):
+        reply = self.invoke(*args, **kwargs)
+        self.assertNotIn("error", reply)
+        (output,) = reply["result"]["outputs"].values()
+        return output
+
+    def test_symbol_fonts_are_read(self):
+        font = self.icon_font([0xF041, 0xF042, 0xF043], symbol=True)
+        with open(self.outputs("font.inspect.coverage@1", font, {"text": "AZ\uf042"})["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        self.assertEqual((report["covered"], report["missing"]), (["A", "\uf042"], ["Z"]))
+        svg = self.outputs("font.convert.glyphs-to-svg@1", font, {"text": "AB"})
+        self.assertEqual(svg["props"]["paths"], 2)
+        for text in ("A", "\uf041"):
+            with self.subTest(text=text):
+                small = self.outputs("font.subset.characters@1", font, {"text": text, "format": "ttf"})
+                with TTFont(small["path"]) as subset:
+                    self.assertEqual(list(subset["cmap"].getcmap(3, 0).cmap), [0xF041])
+                    self.assertEqual(len(subset.getGlyphOrder()), 2)
+        self.assertIn("'Z'", self.invoke("font.subset.characters@1", font, {"text": "Z"})["error"]["message"])
+
+    def test_subset_by_code_from_a_font_without_letters(self):
+        font = self.icon_font([0x41, 0xE001, 0xE002])
+        small = self.outputs("font.subset.characters@1", font, {"text": "ABC", "unicodes": "U+E002", "format": "ttf"})
+        with TTFont(small["path"]) as subset:
+            self.assertEqual(list(subset.getBestCmap()), [0xE002])
+        for settings, message in (({"text": "XYZ", "unicodes": "U+E002"}, "'XYZ'"),
+                                  ({"text": "", "unicodes": "stars"}, "U+0041")):
+            with self.subTest(settings=settings):
+                self.assertIn(message, self.invoke("font.subset.characters@1", font, settings)["error"]["message"])
+        # a font with letters still gets the default ones too
+        both = self.outputs("font.subset.characters@1", FONT, {"text": "ABC", "unicodes": "U+0061", "format": "ttf"})
+        with TTFont(both["path"]) as subset:
+            self.assertEqual(sorted(map(chr, subset.getBestCmap())), list("ABCa"))
+
+    def test_collections_name_their_fonts(self):
+        path = os.path.join(self.tmp, "family.ttc")
+        collection = TTCollection()
+        collection.fonts = [TTFont(FONT), TTFont(self.icon_font([0xE001]))]
+        collection.save(path)
+        for cap in ("font.inspect.metadata@1", "font.convert.web@1", "font.edit.rename@1"):
+            with self.subTest(cap):
+                message = self.invoke(cap, path)["error"]["message"]
+                self.assertIn("collection of 2 fonts (Workshop Sample", message)
+                self.assertIn("Icons", message)
+
+    def test_renaming_sets_the_marks_for_bold_and_italic(self):
+        path = FONT
+        for style, selection, mac in (("Bold", 1 << 5, 1), ("Italic", 1, 2), ("bold italic", 1 << 5 | 1, 3),
+                                      ("Black Italic", 1, 2), ("Light", 1 << 6, 0), ("Regular", 1 << 6, 0)):
+            with self.subTest(style=style):
+                path = self.outputs("font.edit.rename@1", path, {"family": "Demo", "style": style})["path"]
+                with TTFont(path) as font:
+                    self.assertEqual(font["OS/2"].fsSelection & 0b1100001, selection)
+                    self.assertEqual(font["head"].macStyle, mac)
+
+    def test_rename_needs_a_name(self):
+        self.assertIn("family name is empty", self.invoke("font.edit.rename@1", settings={"family": " "})["error"]["message"])
 
     def test_static_instance_pins_unspecified_axes_at_defaults(self):
         path = os.path.join(self.tmp, "variable.ttf")
@@ -244,6 +339,176 @@ class FontToolsTests(unittest.TestCase):
 
         static = self.invoke("font.instance.static@1")["result"]["outputs"]["font"]
         self.assertTrue(os.path.isfile(static["path"]))
+
+    def build(self, icons, settings=None, codes=None):
+        path = os.path.join(tempfile.mkdtemp(dir=self.tmp), "icons.zip")
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, svg in icons.items():
+                archive.writestr(name, svg)
+        inputs = {"icons": {"path": path, "format": "zip"}}
+        if codes is not None:
+            inputs["codes"] = {"path": os.path.join(self.tmp, "codes.json"), "format": "json"}
+            with open(inputs["codes"]["path"], "w", encoding="utf-8") as file:
+                json.dump(codes, file)
+        return self.call({"method": "invoke", "params": {
+            "capability": "vector.convert.icon-font@1", "settings": settings or {}, "inputs": inputs,
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+
+    def files(self, icons, settings=None, codes=None):
+        response = self.build(icons, settings, codes)
+        self.assertIn("result", response, response)
+        output = response["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(output["path"]) as archive:
+            return {name: archive.read(name) for name in archive.namelist()}, output["props"]
+
+    def error(self, icons, **more):
+        return self.build(icons, **more)["error"]["message"]
+
+    def ink(self, svg, settings=None):
+        """(covered area, bounds, advance) of one icon, in shares of the font's height."""
+        files, _ = self.files({"x.svg": svg}, settings)
+        with TTFont(io.BytesIO(files["icons.ttf"])) as font:
+            name, glyphs, em = font.getBestCmap()[0xE000], font.getGlyphSet(), font["head"].unitsPerEm
+            area, bounds = AreaPen(glyphs), BoundsPen(glyphs)
+            glyphs[name].draw(area)
+            glyphs[name].draw(bounds)
+            # TrueType wants outer edges clockwise, which counts as a negative area.
+            return -area.value / em ** 2, tuple(round(v / em, 3) for v in bounds.bounds), glyphs[name].width / em
+
+    def test_icon_font_holds_every_icon_with_its_name_and_code(self):
+        files, props = self.files({"Arrow Left.svg": SQUARE, "home.svg": SQUARE, "__MACOSX/._home.svg": "x",
+                                   "notes.txt": "x", "\u062e\u0627\u0646\u0647.svg": SQUARE}, {"name": "My Icons", "prefix": "ui"})
+        self.assertEqual(list(files), ["my-icons.woff2", "my-icons.ttf", "my-icons.css", "icons.json", "preview.html"])
+        self.assertEqual(props["icons"], 3)
+        listing = json.loads(files["icons.json"])["icons"]
+        self.assertEqual(listing, {"arrow-left": "e000", "home": "e001", "\u062e\u0627\u0646\u0647": "e002"})
+        css = files["my-icons.css"].decode()
+        self.assertIn('.ui-home::before { content: "\\e001"; }', css)
+        self.assertIn('font-family: "My Icons"', css)
+        for name in ("my-icons.woff2", "my-icons.ttf"):
+            with TTFont(io.BytesIO(files[name])) as font:
+                self.assertLessEqual({0xE000, 0xE001, 0xE002}, set(font.getBestCmap()))
+                self.assertEqual(font["name"].getDebugName(1), "My Icons")
+
+    def test_icons_keep_their_place_and_size_unless_trimmed(self):
+        area, bounds, advance = self.ink(SQUARE)
+        self.assertAlmostEqual(area, 0.25, places=3)
+        self.assertEqual((bounds, advance), ((0.25, 0.25, 0.75, 0.75), 1))
+        area, bounds, advance = self.ink(SVG.format('<path d="M2 2h4v2H2z"/>'), {"trim": True})
+        self.assertEqual((bounds, advance), ((0, 0.25, 1, 0.75), 1))
+        wide = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M0 0h48v12H0z"/></svg>'
+        self.assertEqual(self.ink(wide)[1:], ((0, 0.5, 2, 1), 2))       # the top of the drawing is the top of the glyph
+
+    def test_strokes_holes_clips_and_masks_are_kept(self):
+        cases = {
+            "stroke": ('<path d="M4 12h16" stroke="#000" stroke-width="3"/>', 48),
+            "even-odd hole": ('<path fill-rule="evenodd" d="M2 2h20v20H2zM6 6h12v12H6z"/>', 256),
+            "stroked box": ('<path d="M4 4h16v16H4z" fill="none" stroke="#000" stroke-width="2"/>', 128),
+            "overlap": ('<path d="M2 2h12v12H2z"/><path d="M8 8h12v12H8z"/>', 252),
+            "clip": ('<clipPath id="c"><path d="M0 0h12v24H0z"/></clipPath><path clip-path="url(#c)" d="M4 4h16v16H4z"/>', 128),
+            "mask": ('<mask id="m"><path d="M0 0h24v24H0z" fill="#fff"/><path d="M8 8h8v8H8z"/></mask>'
+                     '<path mask="url(#m)" d="M4 4h16v16H4z"/>', 192),
+            "outside the canvas": ('<path d="M12 0h24v24H12z"/>', 288),
+        }
+        for name, (shapes, expected) in cases.items():
+            with self.subTest(name):
+                self.assertAlmostEqual(self.ink(SVG.format(shapes))[0] * 576, expected, delta=0.5)
+
+    def test_drawings_that_skia_combines_wrongly_come_out_whole(self):
+        # An envelope from Tabler Icons (MIT): in its own position the result loses part of the line.
+        envelope = ('<g fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+                    '<path d="M12 19h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v8"/><path d="M16 19h6"/><path d="M3 7l9 6l9 -6"/></g>')
+        plain = self.ink(SVG.format(envelope))[0]
+        turned = self.ink(SVG.format('<g transform="rotate(90 12 12)">' + envelope + "</g>"))[0]
+        self.assertAlmostEqual(plain, turned, places=3)
+        self.assertGreater(plain, 0.15)
+
+    def test_white_on_a_colour_becomes_a_hole(self):
+        badge = '<path d="M2 2h20v20H2z" fill="{}"/><path d="M8 8h8v8H8z" fill="{}"/>'
+        self.assertAlmostEqual(self.ink(SVG.format(badge.format("#0a5", "#fff")))[0] * 576, 336, delta=0.5)
+        self.assertAlmostEqual(self.ink(SVG.format(badge.format("#fff", "#fff")))[0] * 576, 400, delta=0.5)
+        self.assertAlmostEqual(self.ink(SVG.format(badge.format("#fff", "#0a5")))[0] * 576, 64, delta=0.5)
+
+    def test_what_one_colour_cannot_show_is_reported(self):
+        _, props = self.files({
+            "flag.svg": SVG.format('<path d="M0 0h24v12H0z" fill="#c00"/><path d="M0 12h24v12H0z" fill="#00c"/>'),
+            "soft.svg": SVG.format('<path d="M0 0h24v24H0z" opacity="0.2"/><path d="M6 6h4v4H6z"/>'), "plain.svg": SQUARE})
+        self.assertEqual(props["warnings"], ["Faint shapes were left out: soft", "Several colours became one: flag"])
+
+    def test_codes_stay_when_icons_come_and_go(self):
+        first, _ = self.files({"home.svg": SQUARE, "star.svg": SQUARE})
+        second, _ = self.files({"alarm.svg": SQUARE, "star.svg": SQUARE}, codes=json.loads(first["icons.json"]))
+        listing = json.loads(second["icons.json"])
+        self.assertEqual(listing["icons"], {"alarm": "e002", "star": "e001"})
+        self.assertEqual(listing["retired"], {"home": "e000"})
+        third, _ = self.files({"home.svg": SQUARE, "new.svg": SQUARE}, codes=listing)
+        self.assertEqual(json.loads(third["icons.json"])["icons"], {"home": "e000", "new": "e003"})
+        for codes, message in (([1], "icons.json"), ({"icons": {"a": "e000", "b": "e000"}}, "same code"),
+                               ({"icons": {"a": "41"}}, "between")):
+            with self.subTest(codes=codes):
+                self.assertIn(message, self.error({"home.svg": SQUARE}, codes=codes))
+
+    def test_typing_a_name_gives_the_icon(self):
+        icons = {"arrow.svg": SQUARE, "arrow-left.svg": SQUARE, "\u062e\u0627\u0646\u0647.svg": SQUARE}
+        files, _ = self.files(icons)
+        with TTFont(io.BytesIO(files["icons.ttf"])) as font:
+            rules = {}
+            for lookup in font["GSUB"].table.LookupList.Lookup:
+                for table in lookup.SubTable:
+                    for first, ligatures in getattr(table, "ExtSubTable", table).ligatures.items():
+                        rules.update({(first, *lig.Component): lig.LigGlyph for lig in ligatures})
+            self.assertEqual(rules, {tuple("arrow"): "uniE000", (*"arrow", "hyphen", *"left"): "uniE001"})
+        files, _ = self.files(icons, {"ligatures": False})
+        with TTFont(io.BytesIO(files["icons.ttf"])) as font:
+            self.assertNotIn("GSUB", font)
+            self.assertNotIn(ord("a"), font.getBestCmap())
+
+    def test_same_filename_in_a_new_folder_does_not_renumber_icons(self):
+        files, _ = self.files({"solid/home.svg": SQUARE})
+        first = json.loads(files["icons.json"])
+        both, _ = self.files({"solid/home.svg": SQUARE, "outline/home.svg": SQUARE}, codes=first)
+        current = json.loads(both["icons.json"])
+        self.assertEqual(current["icons"], {"home": "e000", "outline-home": "e001"})
+        last, _ = self.files({"outline/home.svg": SQUARE}, codes=current)
+        self.assertEqual(json.loads(last["icons.json"])["icons"], {"outline-home": "e001"})
+
+    def test_new_root_icon_cannot_take_a_previous_code(self):
+        files, _ = self.files({"solid/home.svg": SQUARE})
+        codes = json.loads(files["icons.json"])
+        self.assertIn("Rename one", self.error({"solid/home.svg": SQUARE, "home.svg": SQUARE}, codes=codes))
+        codes["paths"] = {"solid/home.svg": "missing"}
+        self.assertIn("icons.json", self.error({"home.svg": SQUARE}, codes=codes))
+
+    def test_icons_with_one_name_are_told_apart_by_folder(self):
+        files, _ = self.files({"set/solid/home.svg": SQUARE, "set/outline/home.svg": SQUARE, "set/solid/star.svg": SQUARE})
+        self.assertEqual(list(json.loads(files["icons.json"])["icons"]), ["outline-home", "solid-home", "star"])
+        self.assertIn("Rename one", self.error({"Home.svg": SQUARE, "home!.svg": SQUARE}))
+
+    def test_unusable_icons_are_named(self):
+        message = self.error({"good.svg": SQUARE, "empty.svg": SVG.format(""), "broken.svg": "<svg"})
+        self.assertIn("2 of 3", message)
+        self.assertIn("empty shows nothing", message)
+        self.assertIn("broken cannot be read", message)
+        self.assertIn("no SVG files", self.error({"photo.png": "x"}))
+        self.assertIn("prefix", self.error({"home.svg": SQUARE}, settings={"prefix": "1"}))
+
+    def test_two_runs_give_the_same_bytes(self):
+        icons = {"home.svg": SQUARE, "star.svg": SVG.format('<circle cx="12" cy="12" r="9"/>')}
+        first = self.files(icons)[0]
+        time.sleep(1.1)             # fonts hold the second they were made in
+        self.assertEqual(first, self.files(icons)[0])
+
+
+    def test_keeps_the_fonts_own_modified_date(self):
+        # Saving stamped the current time into the font, so each run gave a different file.
+        with TTFont(FONT) as font:
+            modified = font["head"].modified
+        for cap in ("font.convert.desktop@1", "font.convert.outlines@1", "font.convert.web@1",
+                    "font.edit.rename@1", "font.instance.static@1", "font.subset.characters@1"):
+            with self.subTest(cap=cap):
+                out = self.invoke(cap)["result"]["outputs"]["font"]["path"]
+                with TTFont(out) as font:
+                    self.assertEqual(font["head"].modified, modified)
 
 
 if __name__ == "__main__":

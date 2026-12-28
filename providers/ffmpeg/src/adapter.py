@@ -23,13 +23,17 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
+import color_look  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import subtitle_sync  # noqa: E402
+import sound_mix  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
 import camera_move as moves  # noqa: E402
+import auto_clip as clipping  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -81,6 +85,20 @@ def _run(args, cwd=None, *, even_frame=True):
         tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-8:])
         raise RuntimeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
     return proc.stderr
+
+
+def _seek(info, at):
+    """Arguments before the input that go to a time in seconds, and the seconds that are then still to be left out.
+
+    Camcorder and broadcast files have no list of their pictures. FFmpeg then lands behind the time, and leaves out
+    everything up to the next complete picture. So go to an earlier place, and read from there.
+    """
+    if at <= 0:         # even going to the very start can leave out pictures
+        return [], 0
+    if info["exact_seek"]:
+        return ["-ss", str(at)], 0
+    ahead = max(0.0, at - 30)
+    return ["-ss", f"{ahead:.6f}"] if ahead else [], at - ahead
 
 
 def _measure(path):
@@ -145,6 +163,8 @@ def _probe(path, *, exclude_cover_art=False):
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     elif "Duration: N/A" in text:  # browser and live recordings never go back to write it
         info["duration"] = _measure(path)
+    source = re.search(r"^Input #0, (\S+), from", text, re.MULTILINE)
+    info["exact_seek"] = not source or source.group(1) not in ("mpegts", "mpeg", "ogg", "flv")
     vm = re.search(r"Stream #\d+:\d+[^:]*: Video:.*?,\s*([1-9]\d{0,4})x([1-9]\d{0,4})\b", text)
     if vm:
         info["has_video"] = True
@@ -158,6 +178,9 @@ def _probe(path, *, exclude_cover_art=False):
         ticks = re.search(r"([\d.]+)(k?) tbr", line)       # the rate frames are timed at, even when most were skipped
         info["tick_rate"] = float(ticks.group(1)) * (1000 if ticks.group(2) else 1) if ticks else 0.0
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
+        colours = re.search(r"([\w-]+)/([\w-]+)/(?:arib-std-b67|smpte2084)", line)
+        info["hdr_missing"] = [name for name, value in zip(("colorspace=bt2020nc", "color_primaries=bt2020"),
+                                                          colours.groups() if colours else ()) if value in ("unknown", "bt2020c")]       # zscale lacks bt2020c
         info["alpha"] = bool(re.search(r"alpha_mode\s*:\s*1", text[vm.start():]))
         shape = re.search(r"\bSAR (\d+):(\d+)", line)
         if shape and int(shape[1]) and int(shape[2]):
@@ -181,7 +204,11 @@ def _probe(path, *, exclude_cover_art=False):
 
 def _sdr(info):
     """The filter that brings an HDR picture to ordinary colours, or nothing for any other picture."""
-    return HDR_TO_SDR if info["hdr"] else ""
+    if not info["hdr"]:
+        return ""
+    # Some files only say that they are HDR. The conversion then needs the colours that HDR video has as a rule.
+    named = "".join(f"setparams={name}," for name in info["hdr_missing"])
+    return named + HDR_TO_SDR
 
 
 def _stretched(info):
@@ -261,9 +288,13 @@ def _audio_filter(inp, af, out_dir, name="audio"):
     return _audio_out(out, "wav")
 
 
+# Opus knows only these layouts. The 5.1 that films use, with side speakers, becomes the 5.1 with back speakers.
+OPUS_SOUND = ["-af", "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1", "-c:a", "libopus"]
+
+
 def _video_encode_args(fmt="mp4", crf=23, preset="fast"):
     if fmt == "webm":
-        return ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-cpu-used", "5", "-c:a", "libopus"]
+        return ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-cpu-used", "5"] + OPUS_SOUND
     extra = ["-movflags", "+faststart"] if fmt in ("mp4", "mov") else []
     return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k"] + extra
@@ -519,7 +550,9 @@ def audio_effects_reverb(inp, s, out_dir):
 def audio_format_channels(inp, s, out_dir):
     ch = int(s.get("channels", 1))
     out = os.path.join(out_dir, "audio.wav")
-    _run(["-i", inp, "-vn", "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
+    # For 32-bit recordings FFmpeg adds the channels up without making room for the sum, so say that 1 is the loudest.
+    mix = f"aresample=out_chlayout={'mono' if ch == 1 else 'stereo'}:rematrix_maxval=1"
+    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 
@@ -553,7 +586,7 @@ def audio_format_convert(inp, s, out_dir):
     bitrate = str(s.get("bitrate", "192k"))
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn", "-c:a", codec]
+    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec])
     if lossy:
         _encode_lossy(args, codec, bitrate, out)
     else:
@@ -631,7 +664,9 @@ def audio_restore_dehum(inp, s, out_dir):
 def audio_restore_denoise(inp, s, out_dir):
     nr = float(s.get("reduction_db", 12))
     nf = float(s.get("noise_floor_db", -50))
-    return {"audio": _audio_filter(inp, f"afftdn=nr={nr}:nf={nf}", out_dir)}
+    late = 2 * (_probe(inp)["sample_rate"] // 80)  # samples: afftdn works in windows and lets the sound out this much later
+    af = f"apad=pad_len={late},afftdn=nr={nr}:nf={nf},atrim=start_sample={late},asetpts=PTS-STARTPTS"
+    return {"audio": _audio_filter(inp, af, out_dir)}
 
 
 def audio_synthesize_tone(spec_path, s, out_dir):
@@ -712,13 +747,15 @@ def _edit_video_info(path):
     pts, sar, width, height = first.groups()
     width, height = int(width), int(height)
     # Measure the decoded video clock independently of any longer audio stream.
-    timing = _run(["-loglevel", "error", "-xerror", "-i", path, "-map", "0:V:0",
+    # A resolution change must not restart the clock at the last sequence.
+    timing = _run(["-loglevel", "error", "-xerror", "-reinit_filter", "0", "-i", path, "-map", "0:V:0",
                    "-vf", "settb=AVTB,setpts=PTS-STARTPTS", "-enc_time_base", "filter", "-fps_mode", "passthrough",
                    "-progress", "pipe:2", "-f", "null", "-"])
     progress = re.findall(r"^out_time_us=(\d+)$", timing, re.MULTILINE)
     if not progress or not int(progress[-1]) or fps <= 0:
         raise Stop("video.edit-timing", "The video has no usable duration or frame rate", "Convert the video to MP4 and retry")
-    return {**info, "width": width, "height": height, "rate": fps,
+    frames = re.findall(r"^frame=(\d+)$", timing, re.MULTILINE)
+    return {**info, "width": width, "height": height, "rate": fps, "frame_count": int(frames[-1]) if frames else None,
             "aspect": Fraction(width, height) * (Fraction(sar) or 1),
             "start": int(pts) * ticks, "duration": int(progress[-1]) / 1_000_000}
 
@@ -966,7 +1003,18 @@ def video_audio_mute(inp, s, out_dir):
     fmt = {"vp8": "webm", "prores": "mov"}.get(_probe(inp)["video_codec"], "mp4")
     out = os.path.join(out_dir, f"video.{fmt}")
     flags = ["-movflags", "+faststart"] if fmt != "webm" else []
-    _run(["-i", inp, "-an", "-c:v", "copy"] + flags + [out])
+    args = ["-i", inp, "-an", "-c:v", "copy"] + flags
+    try:
+        _run(args + [out])
+    except RuntimeError as error:
+        if fmt != "mp4" or not any(reason in str(error).lower() for reason in
+                                   ("could not find tag", "not currently supported in container", "codec not supported")):
+            raise
+        # MP4 refuses many editing formats, such as Animation, DNxHD and CineForm. MOV holds them.
+        if os.path.exists(out):
+            os.remove(out)
+        fmt, out = "mov", os.path.join(out_dir, "video.mov")
+        _run(args + [out])
     return {"video": _video_out(out, fmt)}
 
 
@@ -1213,20 +1261,30 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     return {"video": _video_out(out, "mp4")}
 
 
+def _track_end(inp, track):
+    """Read the selected stream clock, including late starts, without writing temporary media."""
+    timing = _run(["-loglevel", "error", "-i", inp, "-map", track, "-progress", "pipe:2", "-f", "null", "-"])
+    times = re.findall(r"^out_time_us=(\d+)$", timing, re.MULTILINE)
+    if not times or not int(times[-1]):
+        raise ValueError(f"could not measure the end of track {track}")
+    return int(times[-1]) / 1_000_000
+
+
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))
-    info = _probe(inp)
-    dur = info["duration"]
+    info = _probe(inp, exclude_cover_art=True)
+    picture_end = sound_end = info["duration"]
+    if fo > 0 and info["has_audio"]:
+        picture_end, sound_end = _track_end(inp, "0:V:0"), _track_end(inp, "0:a:0")
     vf, af = [], []
     if fi > 0:
         vf.append(f"fade=t=in:st=0:d={fi}")
         af.append(f"afade=t=in:st=0:d={fi}")
     if fo > 0:
-        st = max(0.0, dur - fo)
-        vf.append(f"fade=t=out:st={st:.4f}:d={fo}")
-        af.append(f"afade=t=out:st={st:.4f}:d={fo}")
+        vf.append(f"fade=t=out:st={max(0.0, picture_end - fo):.6f}:d={min(fo, picture_end)}")
+        af.append(f"afade=t=out:st={max(0.0, sound_end - fo):.6f}:d={min(fo, sound_end)}")
     out = os.path.join(out_dir, "video.mp4")
-    args = ["-i", inp]
+    args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0?"]
     if vf:
         args += ["-vf", ",".join(vf)]
     if info["has_audio"] and af:
@@ -1431,13 +1489,13 @@ def video_frames_thumbnail(inp, s, out_dir):
     width = int(s.get("width", 0))
     out = os.path.join(out_dir, "thumbnail.png")
     vf_parts = []
-    args = []
     info = _probe(inp)
-    if t >= 0:
-        args += ["-ss", str(t)]
-    else:
+    before, rest = _seek(info, t) if t >= 0 else ([], 0)
+    if rest:
+        vf_parts.append(f"trim=start={rest:.6f}")
+    if t < 0:
         vf_parts.append("thumbnail=n=30")
-    args += _picture(inp, info)
+    args = [*before, *_picture(inp, info)]
     if look := _sdr(info) + _square(info):
         vf_parts.append(look.rstrip(","))
     if width > 0:
@@ -1702,6 +1760,10 @@ def video_timeline_loop(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+# The sound of a recording often starts after the picture. Fill that gap with silence before a filter restarts the clock.
+SOUND_FROM_START = "aresample=async=1:first_pts=0"
+
+
 def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
@@ -1713,7 +1775,7 @@ def video_timeline_change_speed(inp, s, out_dir):
         look += ",fps=source_fps:eof_action=pass"
     args = ["-i", inp, "-vf", look]
     if info["has_audio"]:
-        args += ["-af", _atempo_chain(factor)]
+        args += ["-af", f"{SOUND_FROM_START},{_atempo_chain(factor)}"]
     args += _video_encode_args() + [out]
     _run(args)
     return {"video": _video_out(out, "mp4")}
@@ -1784,8 +1846,9 @@ def video_timeline_cut_out(inp, s, out_dir):
     if info["has_audio"]:
         fc = (f"[0:v]trim=0:{start},setpts=PTS-STARTPTS[v0];"
               f"[0:v]trim={end},setpts=PTS-STARTPTS[v1];"
-              f"[0:a]atrim=0:{start},asetpts=PTS-STARTPTS[a0];"
-              f"[0:a]atrim={end},asetpts=PTS-STARTPTS[a1];"
+              f"[0:a]{SOUND_FROM_START},asplit[s0][s1];"
+              f"[s0]atrim=0:{start},asetpts=PTS-STARTPTS[a0];"
+              f"[s1]atrim={end},asetpts=PTS-STARTPTS[a1];"
               f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
         _run(["-i", inp, "-filter_complex", fc, "-map", "[v]", "-map", "[a]"] + _video_encode_args() + [out])
     else:
@@ -1799,7 +1862,10 @@ def video_timeline_cut_out(inp, s, out_dir):
 def video_timeline_trim(inp, s, out_dir):
     start, end = _trim_times(inp, s)
     out = os.path.join(out_dir, "video.mp4")
-    args = ["-ss", str(start), "-i", inp]
+    before, rest = _seek(_probe(inp), start)
+    args = [*before, "-i", inp]
+    if rest:
+        args += ["-ss", f"{rest:.6f}"]
     if end > start:
         args += ["-t", f"{end - start:.4f}"]
     args += _video_encode_args() + [out]
@@ -1953,8 +2019,9 @@ def _pack_zip(stage_dir, zip_path, manifest=None):
             if not os.path.isfile(full):
                 continue
             info = zipfile.ZipInfo(fname, date_time=(2020, 1, 1, 0, 0, 0))
-            with open(full, "rb") as src:
-                zf.writestr(info, src.read())
+            info.file_size = os.path.getsize(full)
+            with open(full, "rb") as src, zf.open(info, "w") as entry:
+                shutil.copyfileobj(src, entry)
             names.append(fname)
         if manifest is not None:
             info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
@@ -2075,6 +2142,70 @@ def video_frames_extract(inp, s, out_dir):
         files = _pack_zip(stage, out, {"fps": fps, "format": fmt})
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
+
+
+def _scene_boundaries(inp, info, threshold, minimum):
+    duration = info["duration"]
+    boundaries = [0.0]
+    for cut in _scene_cuts(inp, threshold):
+        if cut <= boundaries[-1] or cut >= duration:
+            continue
+        # Ignore a boundary rather than dropping footage from a short shot.
+        if min(cut - boundaries[-1], duration - cut) + 1e-6 < minimum:
+            continue
+        boundaries.append(cut)
+    return boundaries + [duration]
+
+
+def _export_scene(inp, info, start, end, path):
+    # Seek close to the shot, then trim on the same microsecond clock as the detector.
+    # Input seeking alone can round a fractional-rate cut onto the adjacent frame.
+    first = round(info["start"] * 1_000_000)
+    begin = first + round(start * 1_000_000)
+    stop = first + round(end * 1_000_000)
+    seek, _ = _seek(info, (begin - 1_000_000) / 1_000_000)
+    height = _even(info["height"])
+    width = _even(height * info["aspect"])
+    picture = _repair_canvas(info, width, height, "contain")
+    args = ["-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
+            "-copyts", "-start_at_zero", *seek, "-i", inp,
+            "-map", "0:V:0", "-vf",
+            f"settb=AVTB,trim=start_pts={begin}:end_pts={stop},setpts=PTS-({begin}),{picture}",
+            "-fps_mode", "passthrough", "-enc_time_base:v", "filter"]
+    if info["has_audio"]:
+        # Anchor audio to the picture, retaining silence when the soundtrack starts late.
+        args += ["-map", "0:a:0", "-af",
+                 f"asetpts=PTS-({begin}/1000000)/TB,aresample=48000:async=1:first_pts=0,"
+                 f"apad,atrim=duration={stop - begin}us"]
+    progress = _run(args + ["-progress", "pipe:2"] + _video_encode_args() + [path])
+    counts = re.findall(r"^frame=(\d+)$", progress, re.MULTILINE)
+    if not counts or not int(counts[-1]):
+        raise ValueError(f"No frames exported for the scene starting at {start} seconds")
+    return int(counts[-1])
+
+
+def video_timeline_split_scenes(inp, s, out_dir):
+    threshold = float(s.get("threshold", 10))
+    minimum = float(s.get("min_seconds", 0))
+    info = _edit_video_info(inp)
+    times = _scene_boundaries(inp, info, threshold, minimum)
+    digits = max(4, len(str(len(times) - 1)))
+    out = os.path.join(out_dir, "scenes.zip")
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        scenes = []
+        for index, (start, end) in enumerate(zip(times, times[1:]), 1):
+            name = f"scene_{index:0{digits}d}.mp4"
+            frames = _export_scene(inp, info, start, end, os.path.join(stage, name))
+            scenes.append({"file": name, "start_seconds": start, "end_seconds": end, "frames": frames})
+        exported = sum(scene["frames"] for scene in scenes)
+        if exported != info["frame_count"]:
+            raise Stop("video.scene-frame-count", f"Exported {exported} frames, expected {info['frame_count']}",
+                       "Convert the source to a video with continuous timestamps before splitting")
+        manifest = {"cuts_seconds": times[1:-1], "duration_seconds": times[-1],
+                    "scenes": scenes}
+        files = _pack_zip(stage, out, manifest)
     return {"archive": {"path": out, "format": "zip",
                         "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
 
@@ -2465,6 +2596,26 @@ def _ass_script(cues, s, width, height):
     return "\n".join(lines) + "\n"
 
 
+
+def video_subtitle_sync(inp, s, out_dir, video=None):
+    if not video:
+        raise ValueError("give the video whose soundtrack the captions should follow")
+    subtitle = inp
+    inp = video
+    info = _probe(inp)
+    if not info["has_audio"]:
+        raise ValueError("the video has no sound, so the captions cannot be matched to speech")
+    text = _read_subtitles(subtitle)
+    synced, _scale, _offset, _changed = subtitle_sync.sync_subtitles(
+        FFMPEG, inp, text, float(s.get("max_offset", 30.0)), bool(s.get("correct_speed", True)))
+    name = subtitle_sync.output_name(subtitle)
+    out = os.path.join(out_dir, name)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(synced if synced.endswith("\n") else synced + "\n")
+    fmt = os.path.splitext(name)[1].lstrip(".")
+    return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
 def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     sub_path = subtitle or str(s.get("subtitles_path") or "").strip()
     info = _probe(inp)
@@ -2675,7 +2826,10 @@ def video_analyze_color_scopes(inp, s, out_dir):
     width = max(1, round(_shown_width(info) * factor))
     height = max(1, round(info["height"] * factor))
     vf = _sdr(info) + f"scale={width}:{height}:flags=area,format=rgb24"
-    cmd = [FFMPEG, "-nostdin", "-v", "error", "-ss", str(at), "-i", inp, "-map", "0:V:0",
+    before, rest = _seek(info, at)
+    if rest:
+        vf = f"trim=start={rest:.6f},{vf}"
+    cmd = [FFMPEG, "-nostdin", "-v", "error", *before, "-i", inp, "-map", "0:V:0",
            "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "pipe:1"]
     rgb = subprocess.check_output(cmd)
     if len(rgb) != 3 * width * height:
@@ -2779,8 +2933,10 @@ def video_composite_stack(inp, s, out_dir):
             _run(args + _video_encode_args("mp4") + [picture])
             seconds = _probe(picture)["duration"]
             _run(["-i", picture, "-i", inp, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-                  "-af", f"apad,atrim=end={seconds:.3f}", "-ar", "48000",
-                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out])
+                  "-af", f"{SOUND_FROM_START},apad,atrim=end={seconds:.3f}", "-ar", "48000",
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out,
+                  # In a transport stream FFmpeg counts from the first stream that is used, so use the picture too.
+                  "-map", "1:v:0", "-frames:v", "1", "-f", "null", "-"])
     return {"video": _video_out(out, "mp4")}
 
 
@@ -3039,6 +3195,126 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
+
+def _color_look_samples(path, info, frames):
+    """Sample evenly spaced SDR frames as small rgb24 pictures."""
+    duration = max(float(info.get("duration") or 0), 0.04)
+    rate = frames / duration
+    filters = _sdr(info) + f"fps={rate:.6f},scale=64:64:flags=area,format=rgb24"
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+         "-i", path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(frames),
+         "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "-"],
+        capture_output=True,
+    )
+    if result.returncode or not result.stdout:
+        raise Stop("video.color-look-unreadable", "The video colors could not be sampled",
+                   "Check that the video decodes correctly")
+    return result.stdout, len(result.stdout) // (64 * 64 * 3)
+
+
+def _color_look_profile(path, frames):
+    info = _probe(path)
+    pixels, sampled = _color_look_samples(path, info, frames)
+    try:
+        return color_look.measure(pixels, sampled)
+    except ValueError as exc:
+        raise Stop("video.color-look-unreadable", str(exc), "Use a video with at least one picture") from exc
+
+
+def video_analyze_color_look_blueprint(inp, s, out_dir):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    profile = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(profile)
+    stage = os.path.join(out_dir, "color-look")
+    os.makedirs(stage, exist_ok=True)
+    blueprint = {
+        "version": 1,
+        "kind": "color-look-blueprint",
+        "look": color_look.public(profile),
+        "neutral_grade": {
+            "description": "the grade that gives neutral footage this look, baked into color-look.cube",
+            "contrast_curve": color_look.curve_report(transform),
+            "saturation_scale": round(transform["saturation"], 6),
+            "zone_casts_rgb": {k: [round(v, 6) for v in c] for k, c in transform["casts"].items()},
+        },
+        "lut": {"file": "color-look.cube", "size": size},
+    }
+    with open(os.path.join(stage, "color-look.json"), "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    color_look.write_cube(os.path.join(stage, "color-look.cube"), transform, size, "Color look")
+    out = os.path.join(out_dir, "color-look-blueprint.zip")
+    _pack_zip(stage, out)
+    return {"blueprint": {"path": out, "format": "zip",
+                          "props": {"format": "zip", "files": ["color-look.cube", "color-look.json"],
+                                    "lut_size": size}}}
+
+
+def _read_look_blueprint(path):
+    """Read a color look blueprint from its ZIP or from the JSON inside it."""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            names = [n for n in zf.namelist() if n.endswith("color-look.json")]
+            if not names:
+                raise ValueError("the ZIP has no color-look.json")
+            data = json.loads(zf.read(names[0]).decode("utf-8"))
+    else:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    if not isinstance(data, dict) or data.get("kind") != "color-look-blueprint":
+        raise ValueError("not a color look blueprint")
+    look = data["look"]
+    pct = {int(k): float(v) for k, v in look["luma"]["percentiles"].items()}
+    if any(p not in pct for p in color_look.CURVE_POINTS):
+        raise ValueError("missing luma percentiles")
+    zones = {}
+    for name in ("shadows", "midtones", "highlights"):
+        zone = look["zones"][name]
+        cast = [float(v) for v in zone.get("content_cast_rgb", zone["cast_rgb"])]
+        if len(cast) != 3:
+            raise ValueError("bad zone cast")
+        zones[name] = {"content_cast_rgb": cast, "cast_rgb": cast}
+    return {"_percentiles": pct, "saturation": float(look["saturation"]), "zones": zones}
+
+
+def video_color_match_look(inp, s, out_dir, reference):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    strength = max(0.0, min(1.0, float(s.get("strength", 1.0))))
+    if not os.path.isfile(reference):
+        raise Stop("video.color-look-missing", "The reference video or color look blueprint does not exist",
+                   "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint")
+    ref = None
+    try:
+        ref = _read_look_blueprint(reference)
+    except Exception:
+        ref = None
+    if ref is None:
+        try:
+            ref = _color_look_profile(reference, frames)
+        except Stop:
+            raise Stop("video.color-look-reference",
+                       "The reference is neither a readable video nor a color look blueprint",
+                       "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint") from None
+    source = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(ref, source, strength)
+    lut = os.path.join(out_dir, "matched-look.cube")
+    color_look.write_cube(lut, transform, size, "Matched color look")
+    ff_lut = re.sub(r"([\\':])", r"\\\1", lut.replace("\\", "/"))
+    ff_lut = re.sub(r"([\\'\[\],;])", r"\\\1", ff_lut)
+    out = os.path.join(out_dir, "matched-look.mp4")
+    info = _probe(inp, exclude_cover_art=True)
+    args = ["-i", inp, "-vf", _sdr(info) + f"lut3d=file={ff_lut}:interp=tetrahedral", "-map", "0:V:0"]
+    if info["has_audio"]:
+        args += ["-map", "0:a?", "-c:a", "copy"]
+    args += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", "-map_metadata", "-1", out]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 def _check_hls(stage, count):
     """Short clips can produce a master with no renditions even when encoding succeeds."""
     fix = "Try a longer video or use DASH"
@@ -3085,7 +3361,7 @@ def video_encode_package_stream(inp, s, out_dir):
     try:
         n = len(renditions)
         splits = "".join(f"[s{i}]" for i in range(n))
-        graph = [f"[0:V:0]split={n}{splits}"]
+        graph = [f"[0:V:0]{_sdr(info)}split={n}{splits}"]       # H.264 streams cannot show HDR
         # DASH representations in one adaptation set must have exactly the same display shape.
         # A rounded raster width can require slightly non-square pixels to keep that shape.
         aspect = f"setdar={width}/{height}:max=2147483647" if fmt == "dash" else "setsar=1"
@@ -3340,6 +3616,226 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+
+def _flag(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def video_analyze_find_clips(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video with a soundtrack")
+    if not info["has_audio"]:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so its speech and pauses cannot be found",
+                   "choose a video with a soundtrack, such as a podcast, interview or stream")
+    duration = float(info["duration"] or 0.0)
+    clips, summary = clipping.find_clips(FFMPEG, inp, duration, s)
+    if clips is None:
+        raise Stop("video.clip-silent", "the whole soundtrack is silent, so there is no speech to clip",
+                   "choose a video where someone is speaking, or lower silence_threshold_db")
+    report = {
+        "version": 1,
+        "kind": "clips",
+        "source_duration": round(duration, 3),
+        "speech": {
+            "speech_seconds": summary["speech_seconds"],
+            "speech_ratio": summary["speech_ratio"],
+        },
+        "silence": {
+            "pause_count": summary["pause_count"],
+            "silence_seconds": summary["silence_seconds"],
+            "silence_ratio": summary["silence_ratio"],
+            "pauses": summary["pauses"],
+        },
+        "clips": clips,
+    }
+    path = os.path.join(out_dir, "clips.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+    return {"clips": {"path": path, "format": "json", "props": {"count": len(clips),
+                                                                  "source_duration": round(duration, 3)}}}
+
+
+def video_timeline_auto_clip(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video to edit")
+    duration = float(info["duration"] or 0.0)
+    start = float(s.get("start", 0.0) or 0.0)
+    end_setting = float(s.get("end", 0.0) or 0.0)
+    end = duration if end_setting <= 0 else min(end_setting, duration)
+    if start < 0 or (end_setting > 0 and start >= end_setting) or start >= end:
+        raise Stop("video.invalid-range", "start must be earlier than end, and inside the video",
+                   "set start before end, or leave end at 0 to keep through the end")
+    remove_silence = _flag(s.get("remove_silence"), True)
+    punch_in = _flag(s.get("punch_in"), True)
+    normalize = _flag(s.get("normalize_audio"), True)
+    aspect = str(s.get("aspect_ratio", "keep"))
+    if not info["has_audio"] and remove_silence:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so pauses cannot be found and removed",
+                   "choose a video with a soundtrack, or set remove_silence to false")
+    window = end - start
+    segments = [(0.0, window)]
+    removed = 0.0
+    if info["has_audio"]:
+        levels, peak_db = clipping.envelope(FFMPEG, inp, start, window)
+        threshold = float(s.get("silence_threshold_db", -35.0))
+        if peak_db < threshold or not levels or max(levels) < threshold:
+            raise Stop("video.clip-silent", "the soundtrack of this window is silent, so there is no speech to edit",
+                       "choose a window where someone is speaking, or lower silence_threshold_db")
+        if remove_silence:
+            segments, _pauses, removed = clipping.kept_segments(
+                levels, threshold, float(s.get("min_silence", 0.5)), float(s.get("padding", 0.12)), window)
+            if not segments:
+                raise Stop("video.clip-silent", "removing pauses would leave nothing, because this window is silent",
+                           "choose a window where someone is speaking")
+    width, height = info["width"], info["height"]
+    filters = []
+    for index, (seg_start, seg_end) in enumerate(segments):
+        a, b = start + seg_start, start + seg_end
+        zoom = clipping.PUNCH_ZOOM if punch_in and index % 2 == 1 else 1.0
+        picture = f"[0:v]trim=start={a:.4f}:end={b:.4f},setpts=PTS-STARTPTS"
+        if zoom > 1.0:
+            picture += (f",scale=trunc(iw*{zoom}/2)*2:trunc(ih*{zoom}/2)*2:flags=lanczos,"
+                        f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2")
+        picture += ",setsar=1,format=yuv420p[v%d]" % index
+        filters.append(picture)
+        if info["has_audio"]:
+            filters.append(f"[0:a:0]aresample=async=1:first_pts=0,atrim=start={a:.4f}:end={b:.4f},asetpts=PTS-STARTPTS[a%d]" % index)
+    count = len(segments)
+    if info["has_audio"]:
+        joined = "".join(f"[v{i}][a{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=1[vc][ac]")
+    else:
+        joined = "".join(f"[v{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=0[vc]")
+    shape, _ow, _oh = clipping.aspect_filter(aspect, width, height)
+    filters.append(f"[vc]{shape}[vout]" if shape else "[vc]null[vout]")
+    out = os.path.join(out_dir, "auto-clip.mp4")
+    if info["has_audio"]:
+        filters.append("[ac]anull[aout]")
+    args = ["-i", inp, "-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if info["has_audio"]:
+        args += ["-map", "[aout]"]
+    staged = os.path.join(out_dir, "auto-clip-edit.mp4") if normalize and info["has_audio"] else out
+    args += _video_encode_args() + [staged]
+    _run(args)
+    if staged != out:
+        measured = clipping.loudness_measure(FFMPEG, staged) or {}
+        try:
+            current = float(measured.get("input_i"))
+        except (TypeError, ValueError):
+            current = None
+        if current is None or not math.isfinite(current) or current <= -70:
+            os.replace(staged, out)
+        else:
+            gain = clipping.TARGET_LUFS - current
+            ceiling = 10 ** (clipping.TARGET_PEAK_DB / 20)
+            level = (f"volume={gain:.2f}dB,aresample=192000,"
+                     f"alimiter=limit={ceiling:.4f}:level=false:attack=1:release=50,"
+                     f"aresample={info['sample_rate']}")
+            _run(["-i", staged, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", level,
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out], even_frame=False)
+            os.remove(staged)
+    result = _video_out(out, "mp4")
+    result["props"].update({
+        "segments": count,
+        "removed_seconds": round(removed, 3),
+        "window_start": round(start, 3),
+        "window_end": round(end, 3),
+        "aspect_ratio": aspect,
+    })
+    return {"video": result}
+
+
+def _sound_video_info(path, role):
+    if not os.path.isfile(path):
+        raise Stop("video.sound-missing", f"The {role} file does not exist", "Choose an existing video file")
+    info = _probe(path)
+    if not info["has_audio"]:
+        raise Stop("video.sound-no-audio", f"The {role} video has no audio stream",
+                   "Choose a video that has sound, or add sound to it first")
+    return info
+
+
+def video_analyze_sound_blueprint(inp, s, out_dir):
+    info = _sound_video_info(inp, "input")
+    blueprint = sound_mix.analyze(FFMPEG, inp, info)
+    path = os.path.join(out_dir, "sound-blueprint.json")
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    props = {
+        "lufs": blueprint["loudness"]["lufs"],
+        "true_peak_db": blueprint["loudness"]["true_peak_db"],
+        "tone": blueprint["profile"]["tone"],
+        "loudness_class": blueprint["profile"]["loudness_class"],
+        "pacing": blueprint["pacing"]["style"],
+    }
+    return {"blueprint": {"path": path, "format": "json", "props": props}}
+
+
+def _sound_reference(reference, blueprint):
+    """Pick the reference profile: a saved blueprint wins when it is one, otherwise the reference video."""
+    if blueprint:
+        try:
+            return sound_mix.read_blueprint(blueprint)
+        except Exception:
+            if not reference:
+                raise Stop("video.sound-blueprint-invalid", "The blueprint is not a sound blueprint",
+                           "Supply the JSON written by video.analyze.sound-blueprint") from None
+    if not reference:
+        raise Stop("video.sound-reference-missing", "No reference video or sound blueprint was given",
+                   "Supply a reference video, or a sound blueprint from video.analyze.sound-blueprint")
+    try:
+        return sound_mix.read_blueprint(reference)
+    except Exception:
+        pass
+    info = _sound_video_info(reference, "reference")
+    return sound_mix.analyze(FFMPEG, reference, info)
+
+
+def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
+    strength = max(0.0, min(1.0, float(s.get("strength", 0.85))))
+    info = _sound_video_info(inp, "source")
+    if not info["has_video"]:
+        raise Stop("video.missing-picture", "No picture found in the source", "Choose a video")
+    target = _sound_reference(reference, blueprint)
+    source = sound_mix.analyze(FFMPEG, inp, info)
+    move = sound_mix.plan(source, target, strength)
+    codec = info["video_codec"]
+    fmt = "webm" if codec in ("vp8", "vp9") else "mp4" if codec in ("h264", "hevc", "mpeg4", "av1") else "mov"
+    out = os.path.join(out_dir, f"matched-mix.{fmt}")
+    picture = ["-c:v", "copy"]
+    flags = ["-movflags", "+faststart"] if fmt != "webm" else []
+    audio_codec = ["-c:a", "libopus", "-b:a", "192k"] if fmt == "webm" else ["-c:a", "aac", "-b:a", "192k"]
+    if strength == 0.0:
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0"] + picture + ["-c:a", "copy"] + flags + [out]
+    else:
+        # Tone shaping changes loudness too, so measure the shaped sound before setting the final gain.
+        shaped = os.path.join(out_dir, "shaped.wav")
+        tone = sound_mix.eq_filters(move["eq_db"])
+        _run(["-i", inp, "-map", "0:a:0"] + (["-af", ",".join(tone)] if tone else [])
+             + ["-c:a", "pcm_f32le", shaped], even_frame=False)
+        shaped_lufs = sound_mix.loudness(FFMPEG, shaped)["lufs"]
+        move = sound_mix.plan(source, target, strength, shaped_lufs)
+        chain = "aresample=async=1:first_pts=0," + sound_mix.process_filters(move, float(info["duration"] or 0.0))
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0", "-af", chain] + picture + audio_codec + \
+            flags + [out]
+    _run(args, even_frame=False)
+    result = _video_out(out, fmt)
+    result["props"].update({
+        "strength": strength,
+        "gain_db": move["gain_db"],
+        "eq_db": move["eq_db"],
+    })
+    return {"video": result}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3374,16 +3870,21 @@ HANDLERS = {
     "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
+    "video.analyze.color-look-blueprint": ("video", video_analyze_color_look_blueprint),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.find-clips": ("video", video_analyze_find_clips),
     "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
+    "video.analyze.sound-blueprint": ("video", video_analyze_sound_blueprint),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
     "video.audio.mix-in": ("video", video_audio_mix_in),
     "video.audio.mute": ("video", video_audio_mute),
     "video.audio.replace": ("video", video_audio_replace),
+    "video.audio.match-mix": ("video", video_audio_match_mix),
     "video.color.adjust": ("video", video_color_adjust),
+    "video.color.match-look": ("video", video_color_match_look),
     "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
@@ -3407,13 +3908,16 @@ HANDLERS = {
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
+    "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
+    "video.timeline.auto-clip": ("video", video_timeline_auto_clip),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
+    "video.timeline.split-scenes": ("video", video_timeline_split_scenes),
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
     "video.transform.crop": ("video", video_transform_crop),

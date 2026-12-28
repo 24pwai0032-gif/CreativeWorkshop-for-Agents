@@ -96,7 +96,7 @@ def repair(inp, s, out_dir):
     out = os.path.join(out_dir, "repaired.pdf")
     with _open(inp) as pdf:
         pages = len(pdf.pages)
-        pdf.save(out, linearize=linearize, fix_metadata_version=True)
+        pdf.save(out, linearize=linearize, fix_metadata_version=True, deterministic_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"pages": pages, "linearized": linearize, "bytes": os.path.getsize(out)}}}
 
@@ -107,7 +107,7 @@ def flatten(inp, s, out_dir):
         pages = len(pdf.pages)
         _draw_values(pdf)
         pdf.flatten_annotations("all")
-        pdf.save(out)
+        pdf.save(out, deterministic_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"pages": pages, "flattened": True, "bytes": os.path.getsize(out)}}}
 
@@ -130,7 +130,7 @@ def decrypt(inp, s, out_dir):
     with pdf:
         pages, locked = len(pdf.pages), pdf.is_encrypted
         if locked:
-            pdf.save(out)  # saving drops the encryption
+            pdf.save(out, deterministic_id=True)  # saving drops the encryption
     if not locked:
         shutil.copyfile(inp, out)
     return {"document": {"path": out, "format": "pdf",
@@ -138,10 +138,94 @@ def decrypt(inp, s, out_dir):
                                    "was_encrypted": locked}}}
 
 
+def _selected_pages(spec, total):
+    raw = str(spec or "").strip()
+    if not raw:
+        return list(range(total))
+    picked = set()
+    for part in raw.split(","):
+        part = part.strip().lower()
+        if part in ("odd", "even"):
+            picked.update(range(0 if part == "odd" else 1, total, 2))
+            continue
+        if re.fullmatch(r"\d+", part):
+            start = end = int(part)
+        elif re.fullmatch(r"\d+-\d+", part):
+            start, end = map(int, part.split("-"))
+        else:
+            raise ValueError(f"invalid page selection {part!r}")
+        if start < 1 or end < start or end > total:
+            raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
+        picked.update(range(start - 1, end))
+    return sorted(picked)
+
+
+def crop(inp, s, out_dir):
+    out = os.path.join(out_dir, "cropped.pdf")
+    left, bottom = float(s.get("left", 0)), float(s.get("bottom", 0))
+    right, top = float(s.get("right", 0)), float(s.get("top", 0))
+    with _open(inp) as pdf:
+        selected = _selected_pages(s.get("pages", ""), len(pdf.pages))
+        if not selected:
+            raise ValueError("page selection does not match any pages")
+        for index in selected:
+            page = pdf.pages[index]
+            box = page.MediaBox
+            x0, y0, x1, y1 = map(float, box)
+            page_right = right or x1 - x0
+            page_top = top or y1 - y0
+            if page_right <= left or page_top <= bottom:
+                raise ValueError("crop rectangle must have right greater than left and top greater than bottom")
+            if page_right > x1 - x0 or page_top > y1 - y0:
+                raise ValueError(f"crop rectangle exceeds page {index + 1}")
+            page.CropBox = [x0 + left, y0 + bottom, x0 + page_right, y0 + page_top]
+        pdf.save(out, deterministic_id=True)
+        count = len(pdf.pages)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"pages": count, "cropped_pages": len(selected), "bytes": os.path.getsize(out)}}}
+
+
+def extract_annotations(inp, s, out_dir):
+    out = os.path.join(out_dir, "annotations.json")
+    annotations = []
+    with _open(inp) as pdf:
+        pages = _selected_pages(s.get("pages", ""), len(pdf.pages))
+        page_numbers = {page.obj.objgen: i for i, page in enumerate(pdf.pages, 1)}
+        for page_index in pages:
+            page = pdf.pages[page_index]
+            for annot in page.obj.get("/Annots", []):
+                item = {"page": page_index + 1,
+                        "type": str(annot.get("/Subtype", "")).lstrip("/"),
+                        "rect": [float(v) for v in annot.get("/Rect", [])]}
+                for key, name in (("contents", "/Contents"), ("title", "/T"), ("name", "/NM")):
+                    value = annot.get(name)
+                    if isinstance(value, pikepdf.String):
+                        item[key] = str(value)
+                action = annot.get("/A")
+                if action and str(action.get("/S", "")) == "/URI":
+                    item["uri"] = str(action.get("/URI", ""))
+                destination = annot.get("/Dest")
+                if action and str(action.get("/S", "")) == "/GoTo":
+                    destination = action.get("/D")
+                if isinstance(destination, (pikepdf.Name, pikepdf.String)):
+                    item["destination"] = {"name": str(destination)}
+                elif isinstance(destination, pikepdf.Array) and len(destination):
+                    target = page_numbers.get(getattr(destination[0], "objgen", None))
+                    if target:
+                        item["destination"] = {"page": target}
+                annotations.append(item)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"annotation_count": len(annotations), "annotations": annotations}, f, ensure_ascii=False, indent=2)
+    return {"annotations": {"path": out, "format": "json",
+                            "props": {"annotation_count": len(annotations), "bytes": os.path.getsize(out)}}}
+
+
 HANDLERS = {
     "document.pdf.repair": repair,
     "document.pdf.flatten": flatten,
     "document.pdf.decrypt": decrypt,
+    "document.pdf.crop": crop,
+    "document.extract.annotations": extract_annotations,
 }
 
 

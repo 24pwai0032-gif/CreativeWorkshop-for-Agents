@@ -736,6 +736,24 @@ class PyMuPdfTests(AdapterTestCase):
         with open(first, "rb") as a, open(second, "rb") as b:
             self.assertEqual(a.read(), b.read())
 
+    def test_redact_produces_identical_pdf_bytes(self):
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "sample"},
+            "inputs": {"document": {"path": PDF, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+            for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_compress_produces_identical_pdf_bytes(self):
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.pdf.compress@1", "settings": {},
+            "inputs": {"document": {"path": PDF, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+            for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
     def test_booklet_refuses_layers_before_hidden_artwork_can_appear(self):
         source = os.path.join(self.tmp, "layers.pdf")
         with fitz.open() as doc:
@@ -856,6 +874,123 @@ class PyMuPdfTests(AdapterTestCase):
                        "vector.convert.to-svg@1")))
         for reply in replies:
             self.assertIn("document.pdf.decrypt", reply["error"]["message"])
+
+
+class ImposeTests(AdapterTestCase):
+    def request(self, source, *, out_dir=None, **settings):
+        return {"method": "invoke", "params": {
+            "capability": "document.pdf.impose@1", "settings": settings,
+            "inputs": {"document": {"path": source}}, "output_dir": out_dir or self.tmp,
+        }}
+
+    def impose(self, source, **settings):
+        return self.call(self.request(source, **settings))[0]["result"]["outputs"]["document"]
+
+    def test_places_two_or_four_pages_in_reading_order(self):
+        source = os.path.join(self.tmp, "numbered.pdf")
+        with fitz.open() as doc:
+            for number in range(1, 8):
+                page = doc.new_page(width=200, height=300)
+                if number != 3:
+                    page.insert_text((95, 150), str(number))
+            doc.save(source)
+
+        for per_sheet, left, right in (
+            (2, [("1", "2"), ("", "4"), ("5", "6"), ("7", "")],
+                [("2", "1"), ("4", ""), ("6", "5"), ("", "7")]),
+            (4, [("1", "2", "", "4"), ("5", "6", "7", "")],
+                [("2", "1", "4", ""), ("6", "5", "", "7")]),
+        ):
+            for binding, expected in (("left", left), ("right", right)):
+                with self.subTest(pages_per_sheet=per_sheet, binding=binding):
+                    width, height = 842, 595
+                    row_height = height / (per_sheet // 2)
+                    cells = [fitz.Rect(x, row * row_height, x + width / 2, (row + 1) * row_height)
+                             for row in range(per_sheet // 2) for x in (0, width / 2)]
+                    result = self.impose(source, pages_per_sheet=per_sheet, binding=binding)
+                    self.assertEqual(result["props"]["pages"], len(expected))
+                    with fitz.open(result["path"]) as output:
+                        self.assertEqual(len(output), len(expected))
+                        for sheet, numbers in zip(output, expected, strict=True):
+                            self.assertEqual(sheet.rect, fitz.Rect(0, 0, width, height))
+                            self.assertEqual(tuple(sheet.get_text(clip=cell).strip() for cell in cells), numbers)
+
+    def test_rotated_crops_keep_vector_art_and_align_links_with_their_targets(self):
+        source = os.path.join(self.tmp, "links.pdf")
+        with fitz.open() as doc:
+            for angle in (90, 180, 270):
+                page = doc.new_page(width=300, height=400)
+                page.set_cropbox(fitz.Rect(20, 40, 220, 340))
+                page.draw_rect((10, 20, 60, 40), color=None, fill=(0, 0, 1))
+                page.insert_text((80, 90), f"Page {len(doc)}")
+            area = fitz.Rect(10, 20, 60, 40)
+            first = doc[0]
+            first.insert_link({"kind": fitz.LINK_URI, "from": area, "uri": "https://example.com/handout"})
+            first.insert_link({"kind": fitz.LINK_URI, "from": area + (80, 0, 80, 0),
+                               "uri": "https://example.com/hidden"})
+            links = doc.reload_page(first).get_links()
+            hidden_link = next(link for link in links if link["uri"].endswith("/hidden"))
+            doc.xref_set_key(hidden_link["xref"], "F", str(fitz.PDF_ANNOT_IS_HIDDEN))
+            doc[1].insert_link({"kind": fitz.LINK_GOTO, "from": area, "page": 2, "to": fitz.Point(35, 30)})
+            doc[2].insert_link({"kind": fitz.LINK_GOTO, "from": area, "page": 0, "to": fitz.Point(35, 30)})
+            for page, angle in zip(doc, (90, 180, 270), strict=True):
+                page.set_rotation(angle)
+            doc.save(source)
+
+        result = self.impose(source, paper="us-letter", orientation="portrait", binding="right")
+        with fitz.open(result["path"]) as output:
+            self.assertEqual(len(output), 2)
+            drawings = [[d["rect"] for d in sheet.get_drawings() if d["fill"] == (0, 0, 1)]
+                        for sheet in output]
+            self.assertEqual(list(map(len, drawings)), [2, 1])
+            for index, sheet in enumerate(output):
+                self.assertEqual(sheet.rect, fitz.Rect(0, 0, 612, 792))
+                self.assertEqual(sheet.get_images(), [])
+                self.assertIn(f"Page {2 * index + 1}", sheet.get_text())
+                links = sheet.get_links()
+                self.assertEqual(len(links), len(drawings[index]))
+                for link, box in zip(links, drawings[index], strict=True):
+                    for actual, expected in zip(link["from"], box, strict=True):
+                        self.assertAlmostEqual(actual, expected, places=2)
+            uri, forward = output[0].get_links()
+            back, = output[1].get_links()
+            self.assertEqual(uri["uri"], "https://example.com/handout")
+            for link, target in ((forward, 1), (back, 0)):
+                self.assertEqual(link["page"], target)
+                box = drawings[target][0]
+                for actual, expected in zip(link["to"], (box.tl + box.br) / 2, strict=True):
+                    self.assertAlmostEqual(actual, expected, places=2)
+        with fitz.open(source) as doc:
+            self.assertEqual([page.rotation for page in doc], [90, 180, 270])
+
+    def test_sample_is_reproducible_and_keeps_the_print_handout_links(self):
+        source = os.path.join(os.path.dirname(__file__), "fixtures", "handout.pdf")
+        requests = [self.request(source, pages_per_sheet=4, out_dir=tempfile.mkdtemp(dir=self.tmp))
+                    for _ in range(2)]
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in self.call(*requests))
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        with fitz.open(first) as doc:
+            self.assertEqual(len(doc), 2)
+            self.assertIn("Follow-up", doc[1].get_text())
+            self.assertEqual([link["kind"] for link in doc[0].get_links()], [fitz.LINK_URI, fitz.LINK_GOTO])
+            self.assertEqual(doc[0].get_links()[1]["page"], 1)
+
+    def test_margin_must_leave_room_in_each_cell(self):
+        reply = self.call(self.request(PDF, pages_per_sheet=4, paper="a5", orientation="portrait", margin_mm=50))[0]
+        self.assertIn("Reduce margin_mm or choose larger paper", reply["error"]["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "imposed.pdf")))
+
+    def test_refuses_layers_before_hidden_artwork_can_appear(self):
+        source = os.path.join(self.tmp, "layered.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            hidden = doc.add_ocg("Hidden", on=False)
+            page.insert_text((40, 40), "Hidden artwork", oc=hidden)
+            doc.save(source)
+        reply = self.call(self.request(source))[0]
+        self.assertIn("could reveal hidden artwork", reply["error"]["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "imposed.pdf")))
 
 
 class InterleaveTests(AdapterTestCase):
@@ -982,6 +1117,41 @@ class BookmarkTests(AdapterTestCase):
             for before, after in zip(original, out):
                 self.assertEqual(before.get_pixmap().samples, after.get_pixmap().samples)
                 self.assertEqual(before.get_text(), after.get_text())
+
+    def test_a_long_heading_is_one_bookmark(self):
+        source = os.path.join(self.tmp, "long.pdf")
+        with fitz.open() as doc:
+            for number in (1, 2):
+                page = doc.new_page()
+                page.insert_text((40, 30), ["Workshop handbook for", "teachers and parents"], fontsize=20, lineheight=1.2)
+                page.insert_text((40, 160), [f"{number}. How to prepare the room,", "the tables and the well-", "known tools"],
+                                 fontsize=20, lineheight=1.2)
+                page.insert_text((40, 300), "1.2", fontsize=16)
+                page.insert_text((80, 300), "Materials", fontsize=16)
+                page.insert_text((40, 340), "Name", fontsize=16)
+                page.insert_text((110, 340), "Price", fontsize=16)
+                page.insert_text((40, 400), "Paper", fontsize=16)
+                page.insert_text((40, 500), ["Pack two sheets of paper and a pencil for all."] * 3)
+            doc.save(source)
+        with fitz.open(self.bookmarks(source)["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([entry[:2] for entry in doc.get_toc() if entry[2] == 2], [
+                [1, "2. How to prepare the room, the tables and the well-known tools"],
+                [2, "1.2 Materials"], [2, "Name"], [2, "Price"], [2, "Paper"]])
+
+    def test_short_headings_and_page_headers_are_not_joined(self):
+        source = os.path.join(self.tmp, "short.pdf")
+        with fitz.open() as doc:
+            for number in (1, 2):
+                page = doc.new_page()
+                page.insert_text((40, 40), str(number), fontsize=16)
+                page.insert_text((70, 40), "Workshop handbook", fontsize=16)
+                page.insert_text((40, 160), ["1. Introduction", "2. Materials", "3. Results", "Paper", "2024", "2025"],
+                                 fontsize=20, lineheight=1.2)
+                page.insert_text((40, 500), ["Pack two sheets of paper and a pencil for each participant."] * 3)
+            doc.save(source)
+        with fitz.open(self.bookmarks(source)["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([entry[1] for entry in doc.get_toc() if entry[2] == 2],
+                             ["1. Introduction", "2. Materials", "3. Results", "Paper"])
 
     def test_targets_follow_the_displayed_crop_at_every_rotation(self):
         source = os.path.join(self.tmp, "rotated.pdf")
@@ -1300,9 +1470,9 @@ class FillFormTests(AdapterTestCase):
             doc.save(path)
         return path
 
-    def mail_merge(self, csv_text, form=None):
+    def mail_merge(self, csv_text, form=None, encoding="utf-8"):
         data = os.path.join(self.tmp, "people.csv")
-        with open(data, "w", encoding="utf-8", newline="") as f:
+        with open(data, "w", encoding=encoding, newline="") as f:
             f.write(csv_text)
         out = tempfile.mkdtemp(dir=self.tmp)
         reply = self.call({"method": "invoke", "params": {
@@ -1320,6 +1490,19 @@ class FillFormTests(AdapterTestCase):
                     fields = {w.field_name: w.field_value for w in doc[0].widgets()}
                     self.assertEqual((fields["name"], fields["code"]), expected)
                     self.assertEqual(fields["country"], "Pakistan")
+
+    def test_mail_merge_skips_empty_rows(self):
+        reply, _ = self.mail_merge("name,code\r\nMei,0012\r\n,\r\nAda,\r\n , \r\n,\r\n")
+        self.assertNotIn("error", reply)
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+            names = []
+            for path in archive.namelist():
+                with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
+                    names.append({w.field_name: w.field_value for w in doc[0].widgets()}["name"])
+        self.assertEqual(names, ["Mei", "Ada"])
+        reply, out = self.mail_merge("name,code\r\n,\r\n")
+        self.assertIn("no data rows", reply["error"]["message"])
+        self.assertEqual(os.listdir(out), [])
 
     def test_mail_merge_reads_booleans_only_for_checkboxes(self):
         form = self.form(checked=True)
@@ -1344,6 +1527,28 @@ class FillFormTests(AdapterTestCase):
                     for path, expected in zip(archive.namelist(), expected_states, strict=True):
                         with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
                             self.assertEqual([doc.xref_get_key(w.xref, "AS")[1] for w in doc[0].widgets()], expected)
+
+    def test_mail_merge_reads_what_excel_saves(self):
+        plain = "name,code\r\nZo\u00eb,0012\r\nAda,0042\r\n"
+        for title, csv_text, encoding in (("quoted header", plain.replace("name,code", '"name","code"').replace(",", ";"), "utf-8"),
+                                          ("quoted tabs", plain.replace("name,code", '"name","code"').replace(",", "\t"), "utf-8"),
+                                          ("semicolons", plain.replace(",", ";"), "utf-8-sig"),
+                                          ("Unicode Text", plain.replace(",", "\t"), "utf-16")):
+            with self.subTest(title):
+                reply, _ = self.mail_merge(csv_text, encoding=encoding)
+                self.assertNotIn("error", reply)
+                people = []
+                with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+                    for name in archive.namelist():
+                        with fitz.open(stream=archive.read(name), filetype="pdf") as doc:
+                            fields = {w.field_name: w.field_value for w in doc[0].widgets()}
+                            people.append((fields["name"], fields["code"]))
+                self.assertEqual(people, [("Zo\u00eb", "0012"), ("Ada", "0042")])
+
+    def test_mail_merge_names_the_encoding_it_needs(self):
+        reply, out = self.mail_merge("name\nZo\u00eb\n", encoding="cp1252")
+        self.assertIn("CSV UTF-8", reply["error"]["message"])
+        self.assertEqual(os.listdir(out), [])
 
     def test_mail_merge_rejects_invalid_input_without_partial_files(self):
         for data, message in [("name,name\na,b", "duplicate"), (",code\na,b", "header"),

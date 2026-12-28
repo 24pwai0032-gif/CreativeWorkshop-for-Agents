@@ -39,6 +39,34 @@ class Pypdfium2Tests(unittest.TestCase):
                 }})[0]
                 self.assertEqual(response["error"]["data"]["code"], "provider.failed")
 
+    def test_pages_are_chosen_as_in_other_pdf_utilities(self):
+        source, total = os.path.join(self.tmp, "five.pdf"), 5
+        kids = b" ".join(b"%d 0 R" % (4 + 2 * n) for n in range(total))
+        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count %d/Kids[%s]>>" % (total, kids),
+                   b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+        for n in range(total):
+            text = b"BT /F 10 Tf 20 100 Td (%d) Tj ET" % (n + 1)
+            objects += [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents %d 0 R/Resources<</Font<</F 3 0 R>>>>>>" % (5 + 2 * n),
+                        b"<</Length %d>>stream\n%s\nendstream" % (len(text), text)]
+        with open(source, "wb") as f:
+            f.write(b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % item for item in enumerate(objects, 1))
+                    + b"trailer<</Root 1 0 R/Size %d>>\n%%%%EOF" % (len(objects) + 1))
+        chosen = {"١\u00a0-\u00a0۳": "123", "odd": "135", "even": "24", "l": "5", "4-l": "45", "2\u20133": "23", " 1 , 3 - 4 ": "134", "-2": "12", "4-": "45",
+                  "Odd,2": "1352", "": "12345", "3,1": "31"}
+        wrong = {"all": "cannot read", "1;2": "cannot read", "1 2": "cannot read", "one": "cannot read", "1,,2": "empty page",
+                 "-": "cannot read", "9": "has 5 pages", "4-9": "has 5 pages", "3-2": "has 5 pages", "0": "has 5 pages"}
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.extract.text@1", "settings": {"pages": pages},
+            "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}} for pages in (*chosen, *wrong)))
+        for (pages, expected), reply in zip({**chosen, **wrong}.items(), replies):
+            with self.subTest(pages=pages):
+                if pages in wrong:
+                    self.assertIn(expected, reply["error"]["message"])
+                    self.assertNotIn("int()", reply["error"]["message"])
+                    continue
+                with open(reply["result"]["outputs"]["text"]["path"], encoding="utf-8") as f:
+                    self.assertEqual("".join(f.read().split()), expected)
+
     def text_of(self, page, crop=b""):
         source = os.path.join(self.tmp, "page.pdf")
         objects = [
@@ -108,20 +136,58 @@ class Pypdfium2Tests(unittest.TestCase):
         with Image.open(img["path"]) as rendered:
             self.assertEqual(rendered.getpixel((50, 50)), (0, 0, 0))
 
-    def write_pdf(self, content, page=b"", trailer=b""):
-        """A one-page PDF with the given drawing commands."""
+    def write_pdf(self, content, page=b"", trailer=b"", letters=b""):
+        """A one-page PDF with the given drawing commands. letters says what the codes in the text stand for."""
         path = os.path.join(self.tmp, "drawn.pdf")
         objects = [
             b"<</Type/Catalog/Pages 2 0 R>>",
             b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]%s/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>" % page,
             b"<</Length %d>>stream\n%s\nendstream" % (len(content), content),
-            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica%s>>" % (
+                b"/FirstChar 0/LastChar 255/Widths[%s]/ToUnicode 6 0 R" % (b"600 " * 256) if letters else b""),
         ]
+        if letters:
+            objects.append(b"<</Length %d>>stream\n%s\nendstream" % (len(letters), letters))
         with open(path, "wb") as f:
             f.write(b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (n, body) for n, body in enumerate(objects, 1))
                     + b"trailer\n<</Root 1 0 R/Size 6%s>>\n%%%%EOF" % trailer)
         return path
+
+    def read_line(self, line, notes=True, turned=False):
+        """What is read from a page with this line, given from left to right. As in Chrome, letters have a note with their text."""
+        codes = {}
+        shapes = [codes.setdefault(letter, len(codes) + 65) for letter in line]
+        draw = ["-1 0 0 -1 400 400 cm" if turned else "", "BT /F1 20 Tf 30 200 Td"]
+        for letter, shape in zip(line, shapes):
+            show = f"<{shape:02x}> Tj"
+            draw.append(f"/Span<</ActualText<FEFF{ord(letter):04X}>>>BDC {show} EMC" if notes and letter.isalpha() else show)
+        draw.append("ET")
+        names = "\n".join(f"<{code:02x}> <{ord(letter):04x}>" for letter, code in codes.items())
+        letters = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+                   "1 begincodespacerange <00> <ff> endcodespacerange\n"
+                   f"{len(codes)} beginbfchar\n{names}\nendbfchar\nendcmap end end")
+        source = self.write_pdf("\n".join(draw).encode(), page=b"/Rotate 180" if turned else b"", letters=letters.encode())
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.extract.text@1", "settings": {},
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp}})[0]["result"]["outputs"]["text"]
+        with open(out["path"], encoding="utf-8") as f:
+            return f.read().strip()
+
+    def test_reads_arabic_urdu_and_hebrew_words_from_the_right(self):
+        for shown, read in (
+            ("یلع دمحم", "محمد علی"),
+            ("2024 رہش", "شہر 2024"),
+            ("םולש", "שלום"),
+            ("םוֹלשָ", "שָלוֹם"),
+            ("Ali Khan", "Ali Khan"),
+            ("ناخ 5, دمحم", "محمد 5, خان"),
+        ):
+            with self.subTest(read=read):
+                self.assertEqual(self.read_line(shown), read)
+                self.assertEqual(self.read_line(shown, turned=True), read)
+                self.assertEqual(self.read_line(shown, notes=False), read)
+                self.assertEqual(self.read_line(shown, notes=False, turned=True), read)
 
     def test_words_split_by_a_hyphen_stay_readable(self):
         source = self.write_pdf(b"BT /F1 12 Tf 72 300 Td (An exam-) Tj 0 -14 Td (ple, well-) Tj 0 -14 Td (known) Tj ET")

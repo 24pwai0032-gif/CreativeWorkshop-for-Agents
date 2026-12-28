@@ -3,7 +3,9 @@ import difflib
 import errno
 import glob
 import json
+import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -115,7 +117,13 @@ class CLI:
         if b["settings"]:
             print(f"\n  {c['b']}settings{c['r']}")
             for name, rule in b["settings"].items():
-                bounds = f"{rule['minimum']}–{rule['maximum']}" if "minimum" in rule else ", ".join(map(str, rule.get("enum", [])))
+                bounds = ", ".join(map(str, rule.get("enum", [])))
+                if "minimum" in rule and "maximum" in rule:
+                    bounds = f"{rule['minimum']}–{rule['maximum']}"
+                elif "minimum" in rule:
+                    bounds = f"at least {rule['minimum']}"
+                elif "maximum" in rule:
+                    bounds = f"at most {rule['maximum']}"
                 default = f"default {rule['default']}" if "default" in rule else "optional"
                 print(f"    {name:<9} {c['cy']}{rule.get('type', ''):<8}{c['r']} {bounds:<24} {c['d']}{default:<14} {rule.get('description', '')}{c['r']}")
         providers = [i for i in b["implementations"] if i["kind"] == "provider"]
@@ -370,13 +378,39 @@ def _parse(args, registry):
             i += 1
     block = registry.block(words[0]) if words and settings else None
     for name, value in settings.items():
-        if block and name not in block["inputs"] and block["settings"].get(name, {}).get("type") != "string":
-            try:
-                settings[name] = yaml.safe_load(value)
-            except yaml.YAMLError:
-                raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
+        if not block or name in block["inputs"]:
+            continue
+        spec = block["settings"].get(name, {})
+        try:
+            settings[name] = _parse_cli_setting_value(value, spec.get("type"))
+        except (yaml.YAMLError, ValueError):
+            if spec.get("type") in ("integer", "number"):
+                fix = (f"{name} is {spec['description']}" if spec.get("description")
+                       else f"type one number, for example --{name} {spec.get('default', 1)}")
+                raise _error("setting.invalid", f"{name} takes one number, got {value.strip()!r}", fix)
+            raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
     options["settings"] = settings
     return words, options
+
+
+# A number as people type it. YAML 1.1 would read 0512 as octal (330) and leave 1e-2 as text.
+NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _parse_cli_setting_value(value, setting_type):
+    if setting_type == "string":
+        return value
+    if setting_type not in ("number", "integer"):
+        return yaml.safe_load(value)
+    text = value.strip()
+    if not NUMBER.fullmatch(text):
+        raise ValueError(text)
+    if re.fullmatch(r"[-+]?\d+", text):
+        return int(text, 10)
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(text)
+    return int(number) if setting_type == "integer" and number.is_integer() else number
 
 
 def _expand(word):
