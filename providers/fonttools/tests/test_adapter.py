@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -390,7 +391,9 @@ class FontToolsTests(unittest.TestCase):
 
     def test_two_runs_give_the_same_bytes(self):
         icons = {"home.svg": SQUARE, "star.svg": SVG.format('<circle cx="12" cy="12" r="9"/>')}
-        self.assertEqual(self.files(icons)[0], self.files(icons)[0])
+        first = self.files(icons)[0]
+        time.sleep(1.1)             # fonts hold the second they were made in
+        self.assertEqual(first, self.files(icons)[0])
 
 
 if __name__ == "__main__":

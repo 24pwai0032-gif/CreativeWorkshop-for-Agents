@@ -34,6 +34,7 @@ XLINK = "{http://www.w3.org/1999/xlink}href"
 EM = 2048                       # height of an icon in font units
 FINE = 8                        # shapes are combined this many times larger, because Skia works in quarter units
 FIRST, LAST = 0xE000, 0xF8FF    # characters that Unicode leaves free for private use
+SAME_DATE = 2398377600          # 1980 in font time, so that two runs give the same font
 MOST_BYTES = 256 * 1024 * 1024
 ROWS = 61                       # how many rows across a shape are checked
 WIDEST = 16                     # times the height
@@ -452,6 +453,7 @@ def build_font(family, drawings, codes, trim, ligatures):
         glyphs[glyph], advances[glyph] = _glyph(*drawings[name], trim)
     builder = FontBuilder(EM, isTTF=True)
     builder.font.recalcTimestamp = False
+    builder.updateHead(created=SAME_DATE, modified=SAME_DATE)
     builder.setupGlyphOrder(order)
     builder.setupCharacterMap(cmap)
     builder.setupGlyf(glyphs)
