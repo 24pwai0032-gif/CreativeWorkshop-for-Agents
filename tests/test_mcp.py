@@ -232,6 +232,17 @@ class Tools(unittest.TestCase):
         data, error = self.call("run", **args, settings={"extra_images": "d.png, e.png, a, b.png"})
         self.assertFalse(error, data)
 
+    def test_raw_photos_need_development_before_main_or_extra_image_inputs(self):
+        raw = "camera.DNG"
+        shutil.copy(os.path.join(ROOT, "conformance", "fixtures", "raw", "landscape.dng"), os.path.join(self.work, raw))
+        for method in ("plan", "run"):
+            with self.subTest(method=method):
+                for files, settings in (([raw], {}), (["photo.png"], {"extra_images": f"photo.png, {raw}"})):
+                    data, error = self.call(method, target="image.composite.grid", files=files, settings=settings)
+                    self.assertTrue(error)
+                    self.assertEqual(data["code"], "wire.type-mismatch")
+                    self.assertIn("image.format.develop-raw", data["fix"])
+
     def test_blank_extra_file_entries_do_not_select_a_file_starting_with_a_comma(self):
         shutil.copy(os.path.join(os.path.dirname(FIXTURE), "text-sample.png"), os.path.join(self.work, ",photo.png"))
         args = {"target": "image.composite.grid", "files": ["photo.png"], "output_dir": "empty-slots"}
