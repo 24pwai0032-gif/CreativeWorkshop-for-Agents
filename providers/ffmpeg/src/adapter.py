@@ -27,6 +27,7 @@ import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
 import package_stream as streams  # noqa: E402
+import sprite_sheet as sprites  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2838,6 +2839,102 @@ def video_encode_package_stream(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
 
 
+
+def _sprite_frame_clock(source):
+    """Get one timestamp per decoded frame on the picture clock, without keeping decoded images."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", *source, "-map", "0:V:0",
+         "-vf", "settb=AVTB,setpts=PTS-STARTPTS,scale=1:1,format=gray", "-fps_mode", "passthrough",
+         "-enc_time_base", "filter", "-c:v", "rawvideo", "-threads:v", "1", "-f", "framecrc", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return [
+        (int(pts) / 1_000_000, int(duration) / 1_000_000)
+        for pts, duration in re.findall(r"^0,[^,]+,\s*(-?\d+),\s*(\d+),", result.stdout, re.MULTILINE)
+    ] if result.returncode == 0 else []
+
+
+def video_frames_to_sprite_sheet(inp, s, out_dir):
+    frames = s.get("frames", 12)
+    columns = s.get("columns", 0)
+    tile_width = s.get("tile_width", 160)
+    padding = s.get("padding", 0)
+    max_rows = s.get("max_rows", 8)
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
+
+    source_width = max(1, int(round(_shown_width(info))))
+    source_height = max(1, int(info["height"]))
+    source = _picture(inp, info)
+    timing = _sprite_frame_clock(source)
+    if not timing:
+        raise Stop("video.sprite-empty", "No frames could be sampled from the video", "Try another video")
+    duration = max(pts + length for pts, length in timing)
+    timestamps = [pts for pts, _ in timing]
+    indices = sprites.sample_indices(timestamps, duration, min(frames, len(timestamps)))
+    times = [timestamps[index] for index in indices]
+    frames = len(indices)
+
+    tile_h = sprites.tile_height(source_width, source_height, tile_width)
+    cols = sprites.choose_columns(columns, frames)
+    sheets = sprites.plan_sheets(frames, cols, max_rows)
+
+    stage = tempfile.mkdtemp(dir=out_dir)
+    try:
+        pattern = os.path.join(stage, "frame_%03d.png")
+        select = "+".join(f"eq(n,{index})" for index in indices)
+        vf = (
+            f"select='{select}',{_square(info)}{_sdr(info)}"
+            f"scale={tile_width}:{tile_h}:flags=lanczos,setsar=1,format=rgba"
+        )
+        _run([*source, "-map", "0:V:0", "-vf", vf, "-fps_mode", "passthrough", "-frames:v", str(frames), pattern],
+             even_frame=False)
+        extracted = sorted(
+            name for name in os.listdir(stage) if name.startswith("frame_") and name.endswith(".png")
+        )
+        if len(extracted) != frames:
+            raise Stop("video.sprite-empty", "The selected frames could not all be decoded", "Try another video")
+
+        for sheet in sheets:
+            sheet_dir = os.path.join(stage, f"sheet_{sheet['index']:03d}")
+            os.makedirs(sheet_dir, exist_ok=True)
+            for local in range(sheet["count"]):
+                src = os.path.join(stage, extracted[sheet["start"] + local])
+                dst = os.path.join(sheet_dir, f"tile_{local + 1:03d}.png")
+                shutil.copyfile(src, dst)
+            out_png = os.path.join(stage, sheet["name"])
+            tile = (
+                f"tile={sheet['columns']}x{sheet['rows']}:"
+                f"padding={padding}:margin={padding}:color=black@0"
+            )
+            _run([
+                "-framerate", "1",
+                "-i", os.path.join(sheet_dir, "tile_%03d.png"),
+                "-vf", f"format=rgba,{tile}",
+                "-frames:v", "1",
+                out_png,
+            ], even_frame=False)
+            if not os.path.isfile(out_png):
+                raise Stop("video.sprite-failed", "The sprite sheet was not written", "Try fewer frames or a smaller tile")
+            props = _png_props(out_png)
+            sheet["width"] = props["width"]
+            sheet["height"] = props["height"]
+
+        atlas = sprites.build_atlas(
+            sheets, times, tile_width, tile_h, padding, source_width, source_height, duration
+        )
+        archive = os.path.join(out_dir, "sprite-sheet.zip")
+        names = sprites.write_zip(stage, archive, atlas)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {"archive": {"path": archive, "format": "zip",
+                        "props": {"format": "zip", "count": len(names), "bytes": os.path.getsize(archive)}}}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -2897,6 +2994,7 @@ HANDLERS = {
     "video.frames.contact-sheet": ("video", video_frames_contact_sheet),
     "video.frames.extract": ("video", video_frames_extract),
     "video.frames.thumbnail": ("video", video_frames_thumbnail),
+    "video.frames.to-sprite-sheet": ("video", video_frames_to_sprite_sheet),
     "video.generate.audiogram": ("audio", video_generate_audiogram),
     "video.stabilize.deshake": ("video", video_stabilize_deshake),
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
