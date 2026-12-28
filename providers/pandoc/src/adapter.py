@@ -28,6 +28,7 @@ TO_FORMAT = {
 
 
 PACKED = (".docx", ".odt", ".epub", ".rtf")     # documents that carry their pictures inside
+MARKDOWN = (".md", ".markdown", ".txt")
 TEXT = (".md", ".markdown", ".html", ".htm", ".rst", ".tex", ".txt", ".org", ".csv")
 
 
@@ -125,6 +126,10 @@ def convert_markup(inp, s, out_dir):
         log = os.path.join(tmp, "messages.json")
         source = _as_utf8(os.path.abspath(inp), tmp)
         args = [_bin(), "--sandbox", "--log", log, source, "-t", to_fmt, "-o", staged]
+        if source.lower().endswith(MARKDOWN):
+            if fmt != "tex":        # else C:\new and all else that looks like LaTeX is taken for it, and dropped
+                args += ["-f", "markdown-raw_tex"]
+            args.append("--lua-filter=" + os.path.join(os.path.dirname(os.path.abspath(__file__)), "markdown.lua"))
         unpack = fmt in ("html", "md", "rst", "tex") and source.lower().endswith(PACKED)
         if unpack:
             # Only replace paths generated for this conversion, never literal paths in the author's text.
