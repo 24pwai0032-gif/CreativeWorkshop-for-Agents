@@ -1509,6 +1509,48 @@ def video_frames_thumbnail(inp, s, out_dir):
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
 
+def _comb_lines(inp):
+    """True when the pictures are woven from two moments, as television and tape recordings are."""
+    log = _run(["-i", inp, "-map", "0:V:0", "-vf", "idet", "-frames:v", "300", "-f", "null", "-"])
+    seen = re.findall(r"Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)", log)
+    if not seen:
+        return False
+    top, bottom, whole = map(int, seen[-1])
+    return top + bottom > whole
+
+
+def video_restore_clean_up(inp, s, out_dir):
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture to clean", "choose a video")
+    noise, lines = float(s.get("noise", 0.4)), str(s.get("comb_lines", "auto"))
+    woven = lines == "remove" or lines == "auto" and _comb_lines(inp)
+    steps = []
+    if woven:           # first of all: every other step would smear the two moments together
+        steps.append(f"bwdif=mode={'send_field' if s.get('smooth_motion', False) else 'send_frame'}")
+    if s.get("blocks", False):
+        steps.append("deblock=filter=strong:block=8")
+    if s.get("flicker", False):
+        steps.append("deflicker=size=9:mode=am")
+    if noise:
+        # Brightness carries the detail and colour the ugliest specks, so colour is cleaned harder.
+        steps.append(f"hqdn3d={16 * noise:.2f}:{20 * noise:.2f}:{24 * noise:.2f}:{28 * noise:.2f}")
+    sharpen = float(s.get("sharpen", 0))
+    if sharpen:
+        steps.append(f"unsharp=5:5:{sharpen:.2f}:5:5:0")
+    if not steps:
+        raise Stop("video.nothing-to-do", "every step is turned off and the video has no comb lines",
+                   "raise 'noise', or turn on 'flicker' or 'blocks'")
+    look = _sdr(info) + _square(info)
+    # The clean picture needs a finer encoder setting, or its smooth areas turn into blocks again.
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", inp, "-map", "0:V:0", "-map", "0:a:0?", "-vf", ",".join(steps) + "," + look + "setsar=1",
+          *_video_encode_args("mp4", crf=18), out])
+    made = _video_out(out, "mp4")
+    made["props"]["comb_lines_removed"] = woven
+    return {"video": made}
+
+
 def video_stabilize_deshake(inp, s, out_dir):
     rx, ry = int(s.get("rx", 16)), int(s.get("ry", 16))
     out = os.path.join(out_dir, "video.mp4")
@@ -4068,6 +4110,7 @@ HANDLERS = {
     "video.encode.compress": ("video", video_encode_compress),
     "video.format.convert": ("video", video_format_convert),
     "video.format.to-animation": ("video", video_format_to_animation),
+    "video.restore.clean-up": ("video", video_restore_clean_up),
     "video.frames.assemble": ("frames", video_frames_assemble),
     "video.frames.contact-sheet": ("video", video_frames_contact_sheet),
     "video.frames.extract": ("video", video_frames_extract),
