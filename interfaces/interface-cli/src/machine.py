@@ -23,7 +23,8 @@ HELP = """{b}cw{r} · CreativeWorkshop
 
 {d}you never need to know which tool does the work. if you're curious:{r}
   --explain        show which tool did each step, its version and license
-  -o path          a named file is replaced. Recipes that make several files take a folder.
+  -o path          a named file is replaced, and its ending picks the format when the block has a choice.
+                    Recipes that make several files take a folder.
                     Generated names are numbered on conflicts.
   --setting=value  for a value that begins with a dash; --port file.srt passes an extra input
   {b}add{r} <tool>       prepare a tool's environment ahead of time
@@ -197,16 +198,21 @@ class CLI:
             for warning in step.get("warnings", []):
                 print(f"    {c['y']}Warning{c['r']}: {warning}")
 
-        output = options.get("output")
+        output, settings = options.get("output"), options.get("settings")
+        block = self.registry.block(target)
+        if output and block and not _is_folder(output):
+            settings = _format_from_name(block, settings, output)
         if output and self.registry.type_for_file(output) and not os.path.isdir(output):
-            made = self.pipeline.plan(target, files, options.get("settings"), _constraints(options))["outputs"]
+            made = self.pipeline.plan(target, files, settings, _constraints(options))["outputs"]
             count = len(made) * len(files)
             if count > 1:
                 names = f": {', '.join(made)}" if len(made) > 1 else ""
                 per = f" from {len(files)} inputs" if len(files) > 1 else ""
                 raise _error("output.needs-folder", f"{target} makes {count} files{per}{names}",
                              f"give a folder: -o {os.path.splitext(output)[0]}/")
-        results = self.pipeline.run(target, files, options.get("settings"), on_step, _constraints(options))
+        results = self.pipeline.run(target, files, settings, on_step, _constraints(options))
+        if output and len(results) == 1 and len(results[0]["outputs"]) == 1 and not _is_folder(output):
+            self._check_name(results[0]["output"], target, output)
         try:
             written = [path for r in results for path in self._write_all(r, target, output, len(results))]
         except OSError as exc:
@@ -265,6 +271,18 @@ class CLI:
             files = [path for word in files for path in _expand(word)]
         return words[0], files
 
+    def _check_name(self, ref, target, output):
+        """A PNG saved as photo.webp opens in some programs and fails in others, so refuse before writing."""
+        ending, made = _ending(output), ref["format"]
+        kind = self.registry.type_for_file(output)
+        if not kind or ending == "txt" or _same_format(ending, made):
+            return
+        if made == "json" and kind == ref["type"]:      # a palette is JSON whatever its ending
+            return
+        ext = "jpg" if made == "jpeg" else made
+        raise _error("output.wrong-format", f"{target} made a {made} file, but {output} is named as {ending}",
+                     f"use -o {os.path.splitext(output)[0]}.{ext}, then convert that file if you need {ending}")
+
     def _write_all(self, result, target, output, count):
         """One output keeps the recipe's name; several go to a folder, each named after its output."""
         if len(result["outputs"]) == 1:
@@ -274,7 +292,7 @@ class CLI:
 
     def _write(self, ref, source, target, output, count):
         stem = os.path.splitext(os.path.basename(source))[0]
-        if output and count == 1 and not output.endswith((os.sep, "/")) and not os.path.isdir(output):
+        if output and count == 1 and not _is_folder(output):
             target_path = _resolve_output_target(output)
             parent = os.path.dirname(os.path.realpath(target_path))  # realpath, not abspath: resolve symlinked dirs before collapsing ..
             os.makedirs(parent, exist_ok=True)
@@ -391,6 +409,36 @@ def _parse(args, registry):
             raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
     options["settings"] = settings
     return words, options
+
+
+# Endings that name the same format as another one.
+SAME_FORMAT = {"jpg": "jpeg", "tif": "tiff", "apng": "png", "m4v": "mp4", "opus": "ogg", "aif": "aiff",
+               "htm": "html", "markdown": "md", "ssa": "ass", "icm": "icc"}
+
+
+def _is_folder(path):
+    return path.endswith((os.sep, "/")) or os.path.isdir(path)
+
+
+def _ending(path):
+    return os.path.splitext(path)[1].lstrip(".").lower()
+
+
+def _same_format(a, b):
+    return SAME_FORMAT.get(a, a) == SAME_FORMAT.get(b, b)
+
+
+def _format_from_name(block, settings, output):
+    """`-o photo.webp` asks for WebP, so a block with a choice of formats makes that, unless --format says otherwise."""
+    ending = _ending(output)
+    for name in ("format", "to"):
+        choices = block["settings"].get(name, {}).get("enum") or []
+        if not ending or not choices or name in (settings or {}):
+            continue
+        match = ending if ending in choices else next((c for c in choices if _same_format(ending, c)), None)
+        if match:
+            return {**(settings or {}), name: match}
+    return settings
 
 
 # A number as people type it. YAML 1.1 would read 0512 as octal (330) and leave 1e-2 as text.
