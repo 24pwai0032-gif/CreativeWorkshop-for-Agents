@@ -189,10 +189,16 @@ def geometry_perspective(inp, s, out_dir):
 
 def _marked(text, size):
     """The four corners clockwise from the top left, and the middles of the top and bottom edge if six points are given."""
-    numbers = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", str(text))]
+    decimal = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    pair = rf"{decimal}\s*,\s*{decimal}"
+    if not re.fullmatch(rf"{pair}(?:(?:\s+|\s*;\s*){pair})*", text.strip()):
+        raise ValueError("corners must be x,y pairs separated by spaces or semicolons")
+    numbers = re.findall(decimal, text)
     if len(numbers) not in (8, 12):
-        raise ValueError(f"corners must be 4 points, or 6 for a round product, as x,y pairs; got {len(numbers)} numbers")
-    points = np.array(numbers).reshape(-1, 2)
+        raise ValueError(f"corners must be 4 points, or 6 for a round product, as x,y pairs. Got {len(numbers)} numbers")
+    points = np.array(numbers, dtype=float).reshape(-1, 2)
+    if not np.isfinite(points).all():
+        raise ValueError("corners must contain finite coordinates")
     if np.abs(points).max() <= 1:
         points *= size
     quad, middles = (points[[0, 2, 3, 5]], points[[1, 4]]) if len(points) == 6 else (points, None)

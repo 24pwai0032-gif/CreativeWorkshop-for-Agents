@@ -356,6 +356,20 @@ class MockupTests(AdapterTestCase):
         self.assertEqual(out.info["icc_profile"], swapped)
         self.assertNear(out.getpixel((200, 160)), (0, 255, 0), 12)
 
+    def test_leading_decimal_corners_match_pixel_positions(self):
+        photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
+        corners = ".25,.25 +.75,.25 .75,.75 .25,.75"
+        actual = self.made(photo, design, [], corners=corners, match_light=False)
+        expected = self.made(photo, design, [(100, 75), (300, 75), (300, 225), (100, 225)], match_light=False)
+        self.assertIsNone(ImageChops.difference(actual, expected).getbbox())
+
+    def test_bad_coordinate_text_is_rejected(self):
+        photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
+        for first in ("100px,75", "100,,75", "100,75!", "--100,75", "100..0,75"):
+            with self.subTest(first=first):
+                reply = self.mockup(photo, design, [], corners=first + " 300,75 300,225 100,225")
+                self.assertIn("corners", reply["error"]["message"])
+
     def test_wrong_corners_are_explained(self):
         photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
         a, b, c, d = self.QUAD
