@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,43 @@ class LibrosaTests(unittest.TestCase):
             "capability": cap, "settings": settings or {},
             "inputs": {"audio": {"path": path, "format": "wav"}}, "output_dir": out_dir,
         }})[0]
+
+    def recording(self, name, *channels, rate=22050):
+        path = os.path.join(self.tmp, name)
+        with wave.open(path, "wb") as dst:
+            dst.setparams((len(channels), 2, rate, 0, "NONE", ""))
+            dst.writeframes(b"".join(int(value).to_bytes(2, "little", signed=True)
+                                     for frame in zip(*channels) for value in frame))
+        return path
+
+    @staticmethod
+    def note(hz, seconds=2, rate=22050):
+        return [round(16000 * math.sin(2 * math.pi * hz * i / rate)) for i in range(int(seconds * rate))]
+
+    def report(self, cap, path, settings=None):
+        (output,) = self.invoke(cap, settings, path)["result"]["outputs"].values()
+        with open(output["path"], encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_channels_that_cancel_each_other_are_still_heard(self):
+        note = self.note(220)
+        mirrored = self.recording("mirrored.wav", note, [-value for value in note])
+        self.assertAlmostEqual(self.report("audio.analyze.pitch@1", mirrored)["median_hz"], 220, delta=3)
+
+        noise = random.Random(1)
+        clicks = [round(noise.uniform(-16000, 16000)) if i % 11025 < 200 else 0 for i in range(22050 * 10)]
+        mono = self.report("audio.analyze.beats@1", self.recording("mono.wav", clicks))
+        stereo = self.report("audio.analyze.beats@1", self.recording("clicks.wav", clicks, [-v for v in clicks]))
+        self.assertAlmostEqual(stereo["tempo_bpm"], 120, delta=4)
+        self.assertEqual(stereo["beats_sec"], mono["beats_sec"])
+
+    def test_ordinary_stereo_is_still_mixed(self):
+        low, high = self.note(220, 1), self.note(440, 1)
+        silent = [0] * len(low)
+        path = self.recording("sides.wav", low + silent, silent + high)     # first on the left, then on the right
+        frames = [f for f in self.report("audio.analyze.pitch@1", path)["frames"] if f["f0_hz"]]
+        self.assertTrue(any(abs(f["f0_hz"] - 220) < 5 for f in frames if f["time_sec"] < 0.9))
+        self.assertTrue(any(abs(f["f0_hz"] - 440) < 8 for f in frames if f["time_sec"] > 1.1))
 
     def test_beats_tempo_and_pitch(self):
         beats = self.invoke("audio.analyze.beats@1")["result"]["outputs"]["beats"]
@@ -116,6 +154,21 @@ class LibrosaTests(unittest.TestCase):
             f.write("not a recording")
         reply = self.invoke("audio.analyze.tempo@1", path=path)
         self.assertIn("no sound could be read", reply["error"]["message"])
+
+    def test_pitch_range_can_be_narrow_or_reach_past_the_recording(self):
+        path = self.recording("note.wav", self.note(220))
+        narrow = self.report("audio.analyze.pitch@1", path, {"min_hz": 200, "max_hz": 240})
+        self.assertAlmostEqual(narrow["median_hz"], 220, delta=3)
+        phone = self.recording("phone.wav", self.note(220, rate=8000), rate=8000)
+        wide = self.report("audio.analyze.pitch@1", phone, {"min_hz": 65, "max_hz": 8000})
+        self.assertAlmostEqual(wide["median_hz"], 220, delta=3)
+
+    def test_impossible_pitch_range_says_what_to_change(self):
+        for low, high in ((900, 200), (200, 200), (215, 220)):
+            with self.subTest(low=low, high=high):
+                error = self.invoke("audio.analyze.pitch@1", {"min_hz": low, "max_hz": high})["error"]
+                self.assertIn(f"from {low} to {high} Hz", error["message"])
+                self.assertIn("max_hz", error["data"]["fix"])
 
 
 if __name__ == "__main__":
