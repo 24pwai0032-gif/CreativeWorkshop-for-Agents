@@ -12,7 +12,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 The main font supplies every character it already has. The other font fills the
 gaps, including joining forms, ligatures and marks. This works best for separate
 scripts. A word split across the two fonts can lose connections between letters.
-Use these fonts for horizontal text. Vertical metrics and math layout are omitted.
+Kerning, ligatures and vertical text work as they did in each font. Math layout is omitted.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -24,5 +24,6 @@ Use these fonts for horizontal text. Vertical metrics and math layout are omitte
 Variable fonts have to become one weight first, with `font.instance.static`. The
 lines of text can get a little taller, so that no letter of either script is cut off.
 
-Check that the licences of both fonts allow a changed copy. Fonts under the Open
+Check that the licences of both fonts allow a changed copy. The combined font keeps the copyright
+and licence texts of both. Fonts under the Open
 Font License do, but some ask you to give the copy another name.
