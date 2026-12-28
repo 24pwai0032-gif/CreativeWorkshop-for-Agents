@@ -30,13 +30,14 @@ bindings:
   - document.pdf.booklet@1
   - document.pdf.impose@1
   - document.pdf.interleave@1
+  - document.pdf.remove-blank-pages@1
   - document.pdf.bookmarks@1
   - document.pdf.split-bookmarks@1
   - document.scan.cleanup@1
   - document.extract.attachments@1
   - vector.convert.to-svg@1
 
-version: 0.10.0
+version: 0.11.0
 status: experimental
 license: Apache-2.0
 maintainers: []
