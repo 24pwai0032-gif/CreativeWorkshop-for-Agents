@@ -8,6 +8,9 @@ import fast_simplification
 import numpy as np
 import trimesh
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relief  # noqa: E402
+
 PROVIDER = "trimesh"
 
 
@@ -416,6 +419,13 @@ def format_convert(inp, s, out_dir):
     return _export_mesh(mesh, out_dir, fmt)
 
 
+def image_convert_relief(inp, s, out_dir):
+    mesh, props = relief.build(inp, s)
+    made = _export_mesh(mesh, out_dir, str(s.get("format", "stl")))
+    made["mesh"]["props"].update(props)
+    return made
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
@@ -423,6 +433,7 @@ HANDLERS = {
     "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.transform": mesh_transform,
+    "image.convert.relief": image_convert_relief,
 }
 
 
@@ -430,7 +441,8 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
-    return {"outputs": HANDLERS[cap](params["inputs"]["mesh"]["path"],
+    source = params["inputs"].get("mesh") or params["inputs"]["image"]
+    return {"outputs": HANDLERS[cap](source["path"],
                                      params.get("settings") or {}, params["output_dir"])}
 
 
