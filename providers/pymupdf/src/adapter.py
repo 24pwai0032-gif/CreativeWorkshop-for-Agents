@@ -1,6 +1,7 @@
 """PyMuPDF provider: speaks provider-protocol@1 for permanent PDF redaction."""
 import csv
 import functools
+import hashlib
 import html
 import io
 import json
@@ -14,6 +15,7 @@ import unicodedata
 import zipfile
 import zlib
 from collections import Counter
+from pathlib import PureWindowsPath
 from urllib.parse import unquote, unquote_plus
 
 import fitz
@@ -986,6 +988,77 @@ def vector_to_svg(inp, s, out_dir):
                        "props": {"format": "svg", "page": page_num, "bytes": os.path.getsize(out)}}}
 
 
+def _attachment_key(name):
+    """The name as a file system that ignores case, Unicode form and trailing dots or spaces sees it."""
+    return unicodedata.normalize("NFC", name).rstrip(" .").casefold()
+
+
+def _attachments(doc):
+    """Each embedded file as (name, description, page or None, contents): the document's own first, then page notes.
+
+    The file specification is read directly because PyMuPDF's embfile_info and file_info misread Unicode names."""
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
+    tree = mupdf.pdf_load_name_tree(pdf, mupdf.pdf_new_name("EmbeddedFiles"))
+    found = [(None, mupdf.pdf_to_name(mupdf.pdf_dict_get_key(tree, i)), mupdf.pdf_dict_get_val(tree, i))
+             for i in range(mupdf.pdf_dict_len(tree))]
+    for number in range(len(doc)):
+        annots = mupdf.pdf_dict_gets(mupdf.pdf_load_object(pdf, doc.page_xref(number)), "Annots")
+        for i in range(mupdf.pdf_array_len(annots)):
+            annot = mupdf.pdf_array_get(annots, i)
+            if mupdf.pdf_to_name(mupdf.pdf_dict_gets(annot, "Subtype")) == "FileAttachment":
+                found.append((number + 1, "", mupdf.pdf_dict_gets(annot, "FS")))
+    for page, key, spec in found:
+        if not mupdf.pdf_is_embedded_file(spec):
+            continue    # a link to a file outside the PDF has nothing to extract
+        name = next((text for text in (mupdf.pdf_to_text_string(mupdf.pdf_dict_gets(spec, k)) for k in ("UF", "F"))
+                     if text), key)
+        description = mupdf.pdf_to_text_string(mupdf.pdf_dict_gets(spec, "Desc"))
+        yield name, description, page, mupdf.pdf_load_embedded_file_contents(spec).fz_buffer_extract()
+
+
+def extract_attachments(inp, s, out_dir):
+    out = os.path.join(out_dir, "attachments.zip")
+    files, taken = [], {_attachment_key("manifest.json"): ("manifest.json", None)}
+    with fitz.open(inp) as doc:
+        _require_unlocked(doc)
+        if not doc.is_pdf:
+            raise ValueError("attached files can only be extracted from a PDF")
+        for name, description, page, data in _attachments(doc):
+            key = _attachment_key(name)
+            if not key or re.search(r"[/\\:\x00-\x1f\x7f]", name):
+                raise ValueError(f"the attached file {name!r} has a name that could be saved outside the folder "
+                                 "it is extracted to. Rename it in a PDF editor and try again")
+            digest = hashlib.sha256(data).hexdigest()
+            if key in taken:
+                first, first_digest = taken[key]
+                if digest == first_digest:
+                    continue    # the same file attached twice
+                if first_digest is None:
+                    raise ValueError(f"the attached file {name!r} would overwrite manifest.json, which lists the "
+                                     "extracted files. Rename it in a PDF editor and try again")
+                raise ValueError(f"the attached files {first!r} and {name!r} would overwrite each other once "
+                                 "extracted. Rename one of them in a PDF editor and try again")
+            # Windows ZIP extraction replaces illegal characters with underscores,
+            # so even two different member names may target the same file.
+            if re.search(r'[<>"|?*]', name) or name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved():
+                raise ValueError(f"the attached file {name!r} cannot keep its name on Windows. "
+                                 "Rename it in a PDF editor and try again")
+            taken[key] = (name, digest)
+            files.append({"name": name, "bytes": len(data), "sha256": digest, "description": description,
+                          "page": page, "data": data})
+    if not files:
+        raise ValueError("this PDF has no embedded files to extract")
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for entry in files:
+            archive.writestr(zipfile.ZipInfo(entry["name"], date_time=(2020, 1, 1, 0, 0, 0)), entry.pop("data"),
+                             compress_type=zipfile.ZIP_DEFLATED)
+        manifest = json.dumps({"files": files}, ensure_ascii=False, indent=2).encode("utf-8")
+        archive.writestr(zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0)), manifest,
+                         compress_type=zipfile.ZIP_DEFLATED)
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
+
+
 def _draw_position(doc, page, ocgs):
     """Layer name → where it is first drawn in the page: earlier means lower in the stack."""
     props = doc.xref_get_key(page.xref, "Resources/Properties")
@@ -1678,6 +1751,7 @@ HANDLERS = {
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.scan.cleanup": scan_cleanup,
     "vector.convert.to-svg": vector_to_svg,
+    "document.extract.attachments": extract_attachments,
 }
 
 
@@ -1728,8 +1802,11 @@ def main():
             resp = _error(rid, "provider.unsupported", f"pymupdf does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
             fix = "check that the input is a valid PDF"
-            if (req.get("params") or {}).get("capability", "").split("@")[0] == "document.pdf.mail-merge":
+            capability = (req.get("params") or {}).get("capability", "").split("@")[0]
+            if capability == "document.pdf.mail-merge":
                 fix = "check the fillable PDF and match the UTF-8 CSV headers and values to its fields"
+            elif capability == "document.extract.attachments":
+                fix = "use a PDF with files attached, each under its own plain file name"
             elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
