@@ -43,6 +43,36 @@ class QpdfTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["document"]
         self.assertEqual(flt["props"]["pages"], 2)
 
+    def test_crop_selected_pages_retains_pdf_contents(self):
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.crop@1", "settings": {"left": 10, "bottom": 20, "right": 400, "top": 500, "pages": "2"},
+            "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        with pikepdf.open(out["path"]) as pdf:
+            self.assertEqual(len(pdf.pages), 2)
+            self.assertEqual(list(map(float, pdf.pages[1].CropBox)), [10, 20, 400, 500])
+            self.assertEqual(list(map(float, pdf.pages[0].get("/CropBox", pdf.pages[0].MediaBox))),
+                             list(map(float, pdf.pages[0].MediaBox)))
+            self.assertTrue(pdf.pages[1].obj.get("/Contents"))
+
+    def test_crop_defaults_to_each_page_boundary(self):
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.crop@1", "settings": {},
+            "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        with pikepdf.open(out["path"]) as pdf:
+            self.assertEqual(list(map(float, pdf.pages[0].CropBox)), list(map(float, pdf.pages[0].MediaBox)))
+
+    def test_crop_rejects_invalid_bounds_and_page_selection(self):
+        for settings, expected in (({"left": 5, "bottom": 5, "right": 5, "top": 10}, "crop rectangle"),
+                                   ({"left": 0, "bottom": 0, "right": 9999, "top": 10}, "exceeds page"),
+                                   ({"left": 0, "bottom": 0, "right": 10, "top": 10, "pages": "9"}, "invalid page")):
+            response = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.crop@1", "settings": settings,
+                "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+            }})[0]
+            self.assertIn(expected, response["error"]["message"])
+
     def decrypt(self, path, password):
         return self.call({"method": "invoke", "params": {
             "capability": "document.pdf.decrypt@1", "settings": {"password": password},
