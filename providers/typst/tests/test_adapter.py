@@ -152,6 +152,23 @@ class TypstTests(unittest.TestCase):
         with open(os.path.join(self.tmp, "source.typ"), encoding="utf-8") as f:
             self.assertNotIn("\ufeff", f.read())
 
+    def test_files_saved_by_windows_programs(self):
+        for encoding in ("utf-16", "cp1252"):
+            with self.subTest(encoding=encoding):
+                with open(self.txt, "w", encoding=encoding) as f:
+                    f.write("= Café\n\nMünchen\n")
+                with open(self.data, "w", encoding=encoding) as f:
+                    f.write('{"title": "Café", "city": "München"}')
+                typeset, filled = self.call(
+                    {"method": "invoke", "params": {"capability": "document.generate.typeset@1", "settings": {},
+                                                    "inputs": {"text": {"path": self.txt}}, "output_dir": self.tmp}},
+                    {"method": "invoke", "params": {"capability": "document.generate.from-template@1", "settings": {},
+                                                    "inputs": {"data": {"path": self.data}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})
+                self.assertIn("result", typeset, typeset)
+                self.assertIn("result", filled, filled)
+                with open(os.path.join(self.tmp, "source.typ"), encoding="utf-8") as f:
+                    self.assertTrue(f.read().endswith("= Café\n\nMünchen\n"))
+
 
     def test_the_same_input_gives_the_same_pdf(self):
         for cap, port, path, fmt in (("document.generate.typeset@1", "text", self.txt, "txt"),

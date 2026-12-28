@@ -3,6 +3,7 @@
 This file is the whole adapter. It knows ColorAide and the protocol; it knows nothing about
 the rest of CreativeWorkshop.
 """
+import codecs
 import json
 import math
 import os
@@ -19,9 +20,20 @@ PROVIDER = "coloraide"
 
 # ---------------------------------------------------------------- helpers
 
+def _read_text(path):
+    """The text of a file. PowerShell and Notepad also save UTF-16, and older programs Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
 def _read_json(path):
-    with open(path, encoding="utf-8-sig") as f:
-        return json.load(f)
+    return json.loads(_read_text(path))
 
 
 def _color(text):
@@ -33,8 +45,7 @@ def _color(text):
 
 def _read_gpl(path):
     """The palette file of GIMP, Inkscape and Krita: red, green, blue and an optional name on each line."""
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        lines = f.read().splitlines()
+    lines = _read_text(path).splitlines()
     if not lines or not lines[0].startswith("GIMP Palette"):
         return None
     rows = [re.match(r"\s*(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*\S))?", line) for line in lines[1:]]

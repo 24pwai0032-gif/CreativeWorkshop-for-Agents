@@ -273,6 +273,20 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertEqual(error["code"], "provider.failed")
         self.assertIn("unknown encoding 'utf8x'", error["message"])
 
+    def test_pages_that_are_not_utf_8(self):
+        page = '<html><head><meta charset="{}"></head><body><p>Caf\u00e9 \u201ctea\u201d 5 \u20ac</p></body></html>'
+        path = os.path.join(self.tmp, "old.html")
+        for declared, encoding, setting in (("windows-1252", "cp1252", "utf-8"), ("iso-8859-1", "cp1252", "utf-8"), ("nonsense", "cp1252", "utf-8"),
+                                            ("utf-8", "utf-8-sig", "utf-8"), ("utf-8", "utf-16", "utf-8"), ("x", "cp1252", "windows-1252")):
+            with self.subTest(declared=declared, encoding=encoding, setting=setting):
+                with open(path, "w", encoding=encoding) as f:
+                    f.write(page.format(declared))
+                self.assertEqual(adapter._read_page(path, setting), page.format(declared))
+                adapter.html_to_pdf(path, {"encoding": setting}, self.tmp)      # refuses characters it cannot draw
+        with open(path, "wb") as f:
+            f.write('<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-2"><p>\u0141\u00f3d\u017a</p>'.encode("iso-8859-2"))
+        self.assertTrue(adapter._read_page(path, "utf-8").endswith("<p>\u0141\u00f3d\u017a</p>"))
+
 
     def test_the_same_input_gives_the_same_pdf(self):
         pdfs = []
