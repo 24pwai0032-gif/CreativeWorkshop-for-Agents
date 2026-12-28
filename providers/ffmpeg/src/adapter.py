@@ -1614,7 +1614,8 @@ def _require_font_chars(text, path):
 def _title_size(text, size, path):
     """How wide and high FFmpeg draws this text."""
     font = path.replace("\\", "/").replace(":", "\\:")
-    log = subprocess.run([FFMPEG, "-hide_banner", "-f", "lavfi", "-i", "color=s=16x16:d=0.04:r=25", "-frames:v", "1", "-vf",
+    log = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "repeat+info",
+                          "-f", "lavfi", "-i", "color=s=16x16:d=0.04:r=25", "-frames:v", "1", "-vf",
                           f"drawtext=fontfile='{font}':text='{_ff_escape(text)}':expansion=none:fontsize={size}"
                           ":x='print(text_w)':y='print(text_h)'", "-f", "null", "-"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
@@ -1721,6 +1722,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     box_color = str(s.get("box_color", "black@0.5")).strip()
     pos = s.get("position", "bottom")
     m = int(s.get("margin", 16))
+    info = _probe(inp)
     coords = {
         "top": (f"(w-text_w)/2", str(m)),
         "center": ("(w-text_w)/2", "(h-text_h)/2"),
@@ -1731,8 +1733,8 @@ def video_composite_text_overlay(inp, s, out_dir):
     font, align = _system_font(), []
     if font:
         _require_font_chars(text, font)
-        info, asked, centred = _probe(inp), text, pos in ("top", "center", "bottom")
-        text, size = _fit_title(text, size, font, (info["width"], info["height"]), m, centred)
+        asked, centred = text, pos in ("top", "center", "bottom")
+        text, size = _fit_title(text, size, font, (_shown_width(info), info["height"]), m, centred)
         if text != asked:
             align = ["text_align=" + ("C" if centred else "L" if pos == "top-left" else "R")]
     # the margin gives way before the text does
@@ -1744,7 +1746,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     if box_color:
         parts += ["box=1", f"boxcolor={box_color}", "boxborderw=8"]
     out = os.path.join(out_dir, "video.mp4")
-    _run(["-i", inp, "-vf", "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
+    _run(["-i", inp, "-vf", _square(info) + "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
     return {"video": _video_out(out, "mp4")}
 
 

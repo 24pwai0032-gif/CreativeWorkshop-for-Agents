@@ -1042,10 +1042,13 @@ class FFmpegAdapterTests(unittest.TestCase):
     def test_a_long_title_stays_inside_the_video(self):
         long = "The quick brown fox jumps over the lazy dog and runs far away"
         grey = {}
-        for name, size, turn in ("wide", "320x180", []), ("tall", "180x320", []), ("turned", "320x180", ["-display_rotation", "90"]):
+        for name, size, turn in (("wide", "320x180", []), ("tall", "180x320", []),
+                                 ("turned", "320x180", ["-display_rotation", "90"]), ("narrow", "360x320", [])):
             flat = os.path.join(self.tmp, f"flat-{name}.mp4")
             grey[name] = os.path.join(self.tmp, f"grey-{name}.mp4")
-            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color=gray:s={size}:d=0.2", flat], check=True)
+            filters = ["-vf", "setsar=1/2"] if name == "narrow" else []
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color=gray:s={size}:d=0.2",
+                            *filters, flat], check=True)
             subprocess.run([FFMPEG, "-v", "error", *turn, "-i", flat, "-c", "copy", grey[name]], check=True)
 
         def drawn(video, **settings):
@@ -1085,6 +1088,18 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertTrue(16 <= left <= 24 and 28 <= bottom - top <= 32, (left, top, right, bottom))
         res = self.invoke("video.composite.text-overlay@1", "video", grey["wide"], {"text": long * 40})
         self.assertIn("too long to be readable", res["error"]["message"])
+
+    def test_a_title_fits_when_its_width_and_height_are_the_same(self):
+        clip = os.path.join(self.tmp, "eight-pixel-title.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=8x8:d=0.2",
+                        clip], check=True)
+        result = self.invoke("video.composite.text-overlay@1", "video", clip,
+                             {"text": "A", "font_size": 10, "position": "center", "box_color": ""})
+        out = result["result"]["outputs"]["video"]
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-frames:v", "1",
+                                          "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        self.assertEqual(len(pixels), 8 * 8)
+        self.assertGreater(max(pixels), 190)
 
     def test_add_subtitle_track(self):
         srt = os.path.join(self.tmp, "track.srt")
