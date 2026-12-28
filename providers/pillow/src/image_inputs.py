@@ -18,7 +18,8 @@ def _resolution(image):
 
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
-        if require_single_frame and getattr(im, "n_frames", 1) > 1:
+        # The extra pictures in a phone's MPO photo are previews and depth maps, so there is nothing to lose.
+        if require_single_frame and im.format != "MPO" and getattr(im, "n_frames", 1) > 1:
             raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
         fmt = im.format
         info = dict(im.info)
