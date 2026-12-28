@@ -1333,7 +1333,12 @@ def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
     out = os.path.join(out_dir, "video.mp4")
-    args = ["-i", inp, "-vf", f"setpts=PTS/{factor:.6f}"]
+    look = f"setpts=PTS/{factor:.6f}"
+    # Pick the frames that stay evenly. The encoder drops them late, which leaves some too many at the end.
+    # Recordings from a browser claim up to 1000 frames a second and have far fewer.
+    if factor > 1 and 0 < info["tick_rate"] <= 240:
+        look += ",fps=source_fps:eof_action=pass"
+    args = ["-i", inp, "-vf", look]
     if info["has_audio"]:
         args += ["-af", _atempo_chain(factor)]
     args += _video_encode_args() + [out]
