@@ -24,6 +24,7 @@ shift all later pages, even when the counts look right. If the counts differ
 by more than one or there are extra backs, the command stops and reports both
 counts so you can check the scans.
 
-Pages keep their original sizes, crops, rotations and searchable text. For
-PDFs with optional layers, export a flat copy with the desired layers visible
-before combining the scans.
+Pages keep their original sizes, crops, rotations and searchable text.
+Links between pages of either scan follow those pages in the combined PDF.
+For PDFs with optional layers, export a flat copy with the desired layers
+visible before combining the scans.
