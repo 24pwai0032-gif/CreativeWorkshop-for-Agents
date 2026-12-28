@@ -117,7 +117,13 @@ class CLI:
         if b["settings"]:
             print(f"\n  {c['b']}settings{c['r']}")
             for name, rule in b["settings"].items():
-                bounds = f"{rule['minimum']}–{rule['maximum']}" if "minimum" in rule else ", ".join(map(str, rule.get("enum", [])))
+                bounds = ", ".join(map(str, rule.get("enum", [])))
+                if "minimum" in rule and "maximum" in rule:
+                    bounds = f"{rule['minimum']}–{rule['maximum']}"
+                elif "minimum" in rule:
+                    bounds = f"at least {rule['minimum']}"
+                elif "maximum" in rule:
+                    bounds = f"at most {rule['maximum']}"
                 default = f"default {rule['default']}" if "default" in rule else "optional"
                 print(f"    {name:<9} {c['cy']}{rule.get('type', ''):<8}{c['r']} {bounds:<24} {c['d']}{default:<14} {rule.get('description', '')}{c['r']}")
         providers = [i for i in b["implementations"] if i["kind"] == "provider"]

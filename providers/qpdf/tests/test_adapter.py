@@ -55,6 +55,18 @@ class QpdfTests(unittest.TestCase):
                              list(map(float, pdf.pages[0].MediaBox)))
             self.assertTrue(pdf.pages[1].obj.get("/Contents"))
 
+    def test_crop_is_repeatable(self):
+        def save():
+            response = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.crop@1", "settings": {"left": 12, "pages": "odd"},
+                "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}},
+                "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            }})[0]
+            with open(response["result"]["outputs"]["document"]["path"], "rb") as f:
+                return f.read()
+
+        self.assertEqual(save(), save())
+
     def test_crop_defaults_to_each_page_boundary(self):
         out = self.call({"method": "invoke", "params": {
             "capability": "document.pdf.crop@1", "settings": {},
@@ -82,7 +94,11 @@ class QpdfTests(unittest.TestCase):
                 Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Highlight, Rect=[10, 20, 30, 40],
                 Contents=pikepdf.String("Review this"), T=pikepdf.String("A reviewer"),
                 A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.test"))))
-            pdf.pages[1].obj.Annots = [annot]
+            link = pikepdf.Dictionary(Subtype=pikepdf.Name.Link, Rect=[0, 0, 30, 30],
+                                      A=pikepdf.Dictionary(S=pikepdf.Name.GoTo, D=[pdf.pages[0].obj, pikepdf.Name.Fit]))
+            named = pikepdf.Dictionary(Subtype=pikepdf.Name.Link, Dest=pikepdf.String("Summary"))
+            pdf.pages[1].obj.Annots = [annot, link, named]
+            pdf.pages[0].obj.Annots = [annot]
             pdf.save(source)
         response = self.call({"method": "invoke", "params": {
             "capability": "document.extract.annotations@1", "settings": {"pages": "2"},
@@ -90,7 +106,9 @@ class QpdfTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["annotations"]
         with open(response["path"], encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["annotation_count"], 1)
+        self.assertEqual(data["annotation_count"], 3)
+        self.assertEqual(data["annotations"][1]["destination"], {"page": 1})
+        self.assertEqual(data["annotations"][2]["destination"], {"name": "Summary"})
         self.assertEqual(data["annotations"][0], {"page": 2, "type": "Highlight", "rect": [10, 20, 30, 40],
                                                    "contents": "Review this", "title": "A reviewer",
                                                    "uri": "https://example.test"})

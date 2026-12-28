@@ -228,6 +228,8 @@ class LibrosaTests(unittest.TestCase):
 
     def test_pitch_range_can_be_narrow_or_reach_past_the_recording(self):
         path = self.recording("note.wav", self.note(220))
+        edge = self.report("audio.analyze.pitch@1", path, {"min_hz": 215, "max_hz": 215 * 2 ** (1 / 12)})
+        self.assertAlmostEqual(edge["median_hz"], 220, delta=3)
         narrow = self.report("audio.analyze.pitch@1", path, {"min_hz": 200, "max_hz": 240})
         self.assertAlmostEqual(narrow["median_hz"], 220, delta=3)
         phone = self.recording("phone.wav", self.note(220, rate=8000), rate=8000)

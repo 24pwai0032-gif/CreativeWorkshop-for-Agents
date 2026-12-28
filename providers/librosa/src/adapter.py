@@ -91,13 +91,14 @@ def analyze_pitch(inp, s, out_dir):
     fmax = float(s.get("max_hz", 2093))
     y, sr = _load(inp, out_dir)
     fmax = min(fmax, sr / 2)        # a recording holds nothing above half its sample rate
-    if fmax < fmin * 1.06:
+    semitones = 12 * np.log2(fmax / fmin)
+    if semitones < 1 - 1e-12:
         raise Stop(f"the pitch range from {fmin:g} to {fmax:g} Hz is empty or narrower than a semitone",
                    f"choose a max_hz clearly above min_hz, and both below {sr / 2:g} Hz for this recording")
     # pyin needs one period of fmin to fit in a frame; 2048 is too short at 192 kHz.
     frame_length = max(2048, 2 ** int(np.ceil(np.log2(sr / fmin + 2))))
     # How many semitones a second the pitch may move. Between two frames it cannot cross more than the whole range.
-    semitones = int(12 * np.log2(fmax / fmin))
+    semitones = max(1, int(semitones))
     speed = min(35.92, semitones * sr / (12 * (frame_length // 4)))
     f0, voiced_flag, _ = librosa.pyin(y, fmin=fmin, fmax=fmax, sr=sr, frame_length=frame_length,
                                       max_transition_rate=speed)
@@ -227,7 +228,7 @@ def main():
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"librosa does not implement {exc}", "check machine.yaml bindings")
         except Stop as exc:
-            resp = _error(rid, "settings.invalid", str(exc), exc.fix)
+            resp = _error(rid, "setting.invalid", str(exc), exc.fix)
         except Exception as exc:
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid audio file")
         sys.stdout.write(json.dumps(resp) + "\n")

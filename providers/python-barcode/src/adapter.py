@@ -8,6 +8,7 @@ import sys
 import unicodedata
 
 import barcode
+from PIL import ImageColor
 from barcode.writer import SVGWriter
 
 PROVIDER = "python-barcode"
@@ -20,18 +21,14 @@ def _color(value, name):
         return "none"
     if re.fullmatch(r"(?:[0-9a-fA-F]{3}){1,2}", color):     # typed without its #
         color = "#" + color
-    # names such as navy are left to the viewer
-    if not re.fullmatch(r"#(?:[0-9a-fA-F]{3}){1,2}|[a-zA-Z]+", color) or color.lower() in ("transparent", "none"):
+    if not re.fullmatch(r"#(?:[0-9a-fA-F]{3}){1,2}|[a-zA-Z]+", color) or (not color.startswith("#") and color.lower() not in ImageColor.colormap):
         raise ValueError(f"{name} must be a hex colour such as #224488, got {value!r}")
     return color
 
 
 def _same_color(first, second):
     """Whether two colours are equal, however they are written: #fff is #ffffff."""
-    def full(color):
-        return "#" + "".join(c * 2 for c in color[1:]) if len(color) == 4 and color[0] == "#" else color
-
-    return full(first.lower()) == full(second.lower())
+    return second != "none" and ImageColor.getrgb(first) == ImageColor.getrgb(second)
 
 
 PRODUCT_CODES = ("ean13", "ean8", "upca")

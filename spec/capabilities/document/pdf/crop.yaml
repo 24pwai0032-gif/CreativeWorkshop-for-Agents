@@ -1,6 +1,6 @@
 capability: document.pdf.crop
 version: 1.0.0
-summary: Crop selected PDF pages to a rectangular region while retaining page content.
+summary: Crop the view of selected PDF pages. All pages and their underlying content stay in the file.
 inputs:
   document:
     type: Document
@@ -12,22 +12,22 @@ outputs:
 settings:
   left:
     type: number
-    min: 0
+    minimum: 0
     default: 0
     description: left edge of the crop rectangle in PDF points from the page's left edge
   bottom:
     type: number
-    min: 0
+    minimum: 0
     default: 0
     description: bottom edge of the crop rectangle in PDF points from the page's bottom edge
   right:
     type: number
-    min: 0
+    minimum: 0
     default: 0
     description: right edge in PDF points from the page's left edge; 0 uses the page edge
   top:
     type: number
-    min: 0
+    minimum: 0
     default: 0
     description: top edge in PDF points from the page's bottom edge; 0 uses the page edge
   pages:

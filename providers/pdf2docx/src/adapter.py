@@ -5,7 +5,9 @@ import io
 import json
 import math
 import os
+import shutil
 import sys
+import tempfile
 import zipfile
 from collections import Counter
 
@@ -253,9 +255,6 @@ def _add_hyperlink(paragraph, url, text):
     return run
 
 
-library_docx.add_hyperlink = _add_hyperlink
-
-
 def convert_pdf_to_docx(inp, s, out_dir):
     start_page = int(s.get("start_page", 0))
     end_page = int(s.get("end_page", 0))
@@ -275,7 +274,12 @@ def convert_pdf_to_docx(inp, s, out_dir):
             for number in range(pages)[start_page:end]:
                 _turn_upright(cv.fitz_doc[number])
             # by default a page that fails is left out without a word
-            cv.convert(out, start=start_page, end=end, ignore_page_error=False)
+            original = library_docx.add_hyperlink
+            try:
+                library_docx.add_hyperlink = _add_hyperlink
+                cv.convert(out, start=start_page, end=end, ignore_page_error=False)
+            finally:
+                library_docx.add_hyperlink = original
             _undate_parts(out)
         except (ConversionException, MakedocxException) as exc:
             raise ValueError(f"{exc}. Use start_page and end_page to convert the other pages") from exc
@@ -287,13 +291,15 @@ def convert_pdf_to_docx(inp, s, out_dir):
 
 def _undate_parts(path):
     """Word files are ZIP archives, and every part was stamped with the time it was written."""
-    with zipfile.ZipFile(path) as src:
-        parts = [(info, src.read(info)) for info in src.infolist()]
-    with zipfile.ZipFile(path, "w") as dst:
-        for info, data in parts:
-            part = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
-            part.compress_type, part.external_attr = info.compress_type, info.external_attr
-            dst.writestr(part, data)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as tmp:
+        dest = os.path.join(tmp, "document.docx")
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(dest, "w") as dst:
+            for info in src.infolist():
+                part = zipfile.ZipInfo(info.filename)
+                part.compress_type, part.external_attr = info.compress_type, info.external_attr
+                with src.open(info) as source, dst.open(part, "w") as target:
+                    shutil.copyfileobj(source, target)
+        os.replace(dest, path)
 
 
 def invoke(params):

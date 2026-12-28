@@ -128,6 +128,8 @@ class BarcodeTests(unittest.TestCase):
                                 ({"foreground": "rgb(1,2"}, "foreground must be a hex colour"),
                                 ({"foreground": "transparent"}, "foreground must be a hex colour"),
                                 ({"foreground": "#FFF"}, "both #FFF"),
+                                ({"foreground": "black", "background": "#000"}, "both black"),
+                                ({"foreground": "blurple"}, "foreground must be a hex colour"),
                                 ({"foreground": "navy", "background": "Navy"}, "both navy")):
             with self.subTest(colors=colors):
                 self.assertIn(message, self.colored(**colors))

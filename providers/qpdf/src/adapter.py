@@ -138,41 +138,34 @@ def decrypt(inp, s, out_dir):
                                    "was_encrypted": locked}}}
 
 
-def _crop_pages(spec, total):
-    if not spec:
+def _selected_pages(spec, total):
+    raw = str(spec or "").strip()
+    if not raw:
         return list(range(total))
-    selected = set()
-    for part in str(spec).split(","):
+    picked = set()
+    for part in raw.split(","):
         part = part.strip().lower()
-        if part == "odd":
-            selected.update(range(0, total, 2))
-        elif part == "even":
-            selected.update(range(1, total, 2))
-        elif re.fullmatch(r"\d+", part):
+        if part in ("odd", "even"):
+            picked.update(range(0 if part == "odd" else 1, total, 2))
+            continue
+        if re.fullmatch(r"\d+", part):
             start = end = int(part)
-            if start < 1 or end > total:
-                raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
-            selected.update(range(start - 1, end))
         elif re.fullmatch(r"\d+-\d+", part):
             start, end = map(int, part.split("-"))
-            if start < 1 or end < start or end > total:
-                raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
-            selected.update(range(start - 1, end))
         else:
             raise ValueError(f"invalid page selection {part!r}")
-    return sorted(selected)
+        if start < 1 or end < start or end > total:
+            raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
+        picked.update(range(start - 1, end))
+    return sorted(picked)
 
 
 def crop(inp, s, out_dir):
     out = os.path.join(out_dir, "cropped.pdf")
     left, bottom = float(s.get("left", 0)), float(s.get("bottom", 0))
     right, top = float(s.get("right", 0)), float(s.get("top", 0))
-    if not all(map(lambda n: n == n and abs(n) != float("inf"), (left, bottom, right, top))):
-        raise ValueError("crop coordinates must be finite numbers")
-    if left < 0 or bottom < 0 or right < 0 or top < 0:
-        raise ValueError("crop coordinates must be non-negative")
     with _open(inp) as pdf:
-        selected = _crop_pages(s.get("pages", ""), len(pdf.pages))
+        selected = _selected_pages(s.get("pages", ""), len(pdf.pages))
         if not selected:
             raise ValueError("page selection does not match any pages")
         for index in selected:
@@ -186,7 +179,7 @@ def crop(inp, s, out_dir):
             if page_right > x1 - x0 or page_top > y1 - y0:
                 raise ValueError(f"crop rectangle exceeds page {index + 1}")
             page.CropBox = [x0 + left, y0 + bottom, x0 + page_right, y0 + page_top]
-        pdf.save(out)
+        pdf.save(out, deterministic_id=True)
         count = len(pdf.pages)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"pages": count, "cropped_pages": len(selected), "bytes": os.path.getsize(out)}}}
@@ -196,7 +189,8 @@ def extract_annotations(inp, s, out_dir):
     out = os.path.join(out_dir, "annotations.json")
     annotations = []
     with _open(inp) as pdf:
-        pages = _annotation_pages(s.get("pages", ""), len(pdf.pages))
+        pages = _selected_pages(s.get("pages", ""), len(pdf.pages))
+        page_numbers = {page.obj.objgen: i for i, page in enumerate(pdf.pages, 1)}
         for page_index in pages:
             page = pdf.pages[page_index]
             for annot in page.obj.get("/Annots", []):
@@ -210,32 +204,20 @@ def extract_annotations(inp, s, out_dir):
                 action = annot.get("/A")
                 if action and str(action.get("/S", "")) == "/URI":
                     item["uri"] = str(action.get("/URI", ""))
-                if "/Dest" in annot:
-                    item["destination"] = str(annot["/Dest"])
+                destination = annot.get("/Dest")
+                if action and str(action.get("/S", "")) == "/GoTo":
+                    destination = action.get("/D")
+                if isinstance(destination, (pikepdf.Name, pikepdf.String)):
+                    item["destination"] = {"name": str(destination)}
+                elif isinstance(destination, pikepdf.Array) and len(destination):
+                    target = page_numbers.get(getattr(destination[0], "objgen", None))
+                    if target:
+                        item["destination"] = {"page": target}
                 annotations.append(item)
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"annotation_count": len(annotations), "annotations": annotations}, f, ensure_ascii=False, indent=2)
     return {"annotations": {"path": out, "format": "json",
                             "props": {"annotation_count": len(annotations), "bytes": os.path.getsize(out)}}}
-
-
-def _annotation_pages(spec, total):
-    raw = str(spec or "").strip()
-    if not raw:
-        return list(range(total))
-    picked = set()
-    for part in raw.split(","):
-        part = part.strip()
-        if re.fullmatch(r"\d+", part):
-            start = end = int(part)
-        elif re.fullmatch(r"\d+-\d+", part):
-            start, end = map(int, part.split("-"))
-        else:
-            raise ValueError(f"invalid page selection {part!r}")
-        if start < 1 or end < start or end > total:
-            raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
-        picked.update(range(start - 1, end))
-    return sorted(picked)
 
 
 HANDLERS = {

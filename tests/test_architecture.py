@@ -474,6 +474,15 @@ class Errors(unittest.TestCase):
                 self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 0)
                 self.assertIn(shown, out.getvalue())
 
+    def test_cli_checks_single_and_double_bounds_before_rendering(self):
+        cli = self.s["interface"]
+        for tool, flag, value, message in (("document.pdf.crop", "left", "-1", "at least 0"),
+                                           ("video.timeline.split-scenes", "min_seconds", "-1", "between 0 and 3600"),
+                                           ("video.timeline.split-scenes", "threshold", "101", "between 1 and 100")):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["plan", tool, FIXTURE, f"--{flag}={value}"]), 1)
+                self.assertIn(message, err.getvalue())
+
     def test_cli_rejects_non_decimal_and_non_finite_numbers(self):
         for text in ("0x10", "1_0", ".inf", "1e999", "nan"):
             with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as err:
