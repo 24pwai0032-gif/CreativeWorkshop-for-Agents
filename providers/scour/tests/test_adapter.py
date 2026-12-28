@@ -408,6 +408,16 @@ class TestScourAdapter(unittest.TestCase):
         with open(self.svg, encoding="utf-8") as f:
             self.assertEqual(adapter._properties(f.read())["colors"], 2)
 
+    def test_colors_count_css_values_and_leave_comments_and_strings_alone(self):
+        body = ('<style>/* fill:magenta */ .a{fill:red;stroke:blue;color:yellow}'
+                '.b{fill:rgb(255 0 0);stroke:green} .d{content:"fill:orange"}</style>'
+                '<path class="a" style="--label:&apos;fill:pink;stroke:yellow&apos;;fill:red"/>')
+        self.assertEqual(adapter._properties(f'<svg>{body}</svg>')["colors"], 3)
+        count, svg = self.recolor(body, {"to_color": "#0000ff"})
+        self.assertEqual(count, 5)
+        for written in ('/* fill:magenta */', 'color:yellow', 'fill:orange', 'fill:pink;stroke:yellow'):
+            self.assertIn(written, svg)
+
     def recolor(self, body, settings):
         src = os.path.join(self.tmp.name, "spelled.svg")
         with open(src, "w", encoding="utf-8") as f:
@@ -499,13 +509,17 @@ class TestScourAdapter(unittest.TestCase):
         root = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"'
         for body in ('<path d="M0 0h9"/>', '<g><text>Hi</text></g>', '<path stroke="none" fill-rule="evenodd"/>',
                      '<style>.a{fill:none}.b{fill-opacity:1}</style><path class="b"/>', '<style>path.a, #x .b{fill:none}/* .c{fill:blue} */</style><path class="c"/>',
+                     "<style>g .x{fill:none;stroke:none}</style><g class='x'><path/></g>",
+                     "<style>g > .x{fill:none}</style><g><a><path class='x'/></a></g>",
+                     "<style>.a + .x{fill:none}</style><path class='x'/>",
                      '<defs><path id="p"/></defs><use href="#p"/>', '<symbol id="s"><path/></symbol><use href="#s"/>'):
             for source in ("", "#000", "black"):
                 with self.subTest(body=body, source=source):
                     self.assertTrue(self.recolor(body, {"from_color": source, "to_color": "#0000ff"})[1].startswith(f'{root} fill="#0000ff">'))
             self.assertEqual(self.recolor(body, {"from_color": "#f00", "to_color": "#0000ff"})[0], 0)
         for body in ('<path fill="none"/>', '<g style="fill: none"><path/></g>', "<style>.a{fill:none}</style><path class='x a'/>", "<g/>",
-                     "<style>g .x{fill:none;stroke:none}</style><g class='x'><path/></g>", "<style>svg{fill:none}</style><path/>",
+                     "<style>g .x{fill:none;stroke:none}</style><g><path class='x'/></g>", "<style>svg{fill:none}</style><path/>",
+                     "<style>.a + .x{fill:none}</style><g class='a'/><path class='x'/>",
                      '<text><tspan fill="none">x</tspan></text>', '<defs><path id="p"/></defs><use href="#p" fill="none"/>', '<use id="u" href="#u"/>',
                      '<clipPath id="c"><path/></clipPath>', '<path fill="url(#a)"/>'):
             with self.subTest(body=body):

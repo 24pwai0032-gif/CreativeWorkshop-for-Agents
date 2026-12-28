@@ -12,6 +12,8 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 
+import cssselect2
+import tinycss2
 from scour import scour as scour_mod
 
 _SVG_NS = "http://www.w3.org/2000/svg"
@@ -80,17 +82,16 @@ def _norm_hex(val):
 
 def _recolor_value(val, src_norm, dst_hex):
     cur = _norm_hex(val)
-    if not cur or cur in ("none", "transparent") or cur == "currentcolor" and src_norm or cur.startswith("url("):
+    if (not cur or cur in ("none", "transparent", "inherit", "initial", "unset", "revert", "revert-layer", "context-fill", "context-stroke")
+            or cur == "currentcolor" and src_norm or cur.startswith(("url(", "var("))):
         return val, False
     if not src_norm or cur == src_norm:
         return dst_hex, True
     return val, False
 
 
-# A colour set by a rule in a <style> block, as Illustrator and Figma write them: .cls-1{fill:#f00}
-_CSS_COLOR = re.compile(r"(?<![\w-])((fill|stroke|stop-color|color)\s*:\s*)([^;{}!]*[^;{}!\s])", re.IGNORECASE)
-_FILL = re.compile(r"(?<![\w-])fill\s*:([^;]*)", re.IGNORECASE)
-_SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
+_PAINT = ("fill", "stroke", "stop-color")
+_FILLABLE_SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
 _TEXTS = {"text", "tspan", "textPath"}
 
 
@@ -102,30 +103,59 @@ def _name(elem):
     return elem.tag.split("}")[-1] if isinstance(elem.tag, str) else ""
 
 
-def _fill_rules(root):
-    """What the <style> blocks fill: the last part of each selector, such as {path, .a} for g path.a, and the colour."""
-    rules = []
-    sheet = "".join(elem.text or "" for elem in root.iter() if _is_style(elem))
-    for block in re.sub(r"/\*.*?(?:\*/|\Z)", "", sheet, flags=re.DOTALL).split("}"):
-        selectors, _, rule = block.rpartition("{")
-        fill = _FILL.search(rule)
-        for selector in selectors.rpartition("{")[2].rpartition(";")[2].split(",") if fill else ():
-            last = re.split(r"[\s>+~]+", selector.strip())[-1].partition(":")[0]
-            wanted = set(re.findall(r"[.#]?[\w-]+|\*", last))
-            if wanted:
-                plain = re.fullmatch(r"[.#]?[\w-]+", selector.strip()) and "@" not in sheet
-                rules.append((wanted, fill.group(1).strip(), bool(plain)))
-    return rules
+def _css_rules(tokens):
+    """Find declaration blocks, including rules inside conditional and animation blocks."""
+    stack = [(iter(tinycss2.parse_stylesheet(tokens)), True)]
+    while stack:
+        rules, unconditional = stack[-1]
+        rule = next(rules, None)
+        if rule is None:
+            stack.pop()
+        elif rule.type == "qualified-rule":
+            yield rule, unconditional
+        elif rule.type == "at-rule" and rule.content and (
+                rule.lower_at_keyword in ("media", "supports", "layer", "container", "scope", "starting-style")
+                or rule.lower_at_keyword.endswith("keyframes")):
+            stack.append((iter(tinycss2.parse_rule_list(rule.content)), False))
 
 
-def _rules_for(elem, rules):
-    names = {"*", _name(elem), f"#{elem.get('id')}", *("." + name for name in elem.get("class", "").split())}
-    return [(fill, plain) for wanted, fill, plain in rules if wanted <= names]
+def _css_values(tokens, names):
+    for declaration in tinycss2.parse_declaration_list(tokens, skip_comments=True, skip_whitespace=True):
+        if declaration.type != "declaration" or declaration.lower_name not in names:
+            continue
+        value = [token for token in declaration.value if token.type not in ("comment", "whitespace")]
+        if value:
+            yield declaration, tinycss2.serialize([token for token in declaration.value if token.type != "comment"]).strip(), value
 
 
-def _has_fill(elem, rules):
+def _fill_rules(root, sheets):
+    """Match complete selectors against the SVG before deciding whether a fill is implicit."""
+    matcher = cssselect2.Matcher()
+    for elem, (_, rules) in sheets.items():
+        if elem.get("media", "all") not in ("all", ""):
+            continue
+        for rule, unconditional in rules:
+            fills = list(_css_values(rule.content, ("fill",)))
+            if unconditional and fills:
+                plain = re.fullmatch(r"[.#]?[\w-]+", tinycss2.serialize(rule.prelude).strip()) is not None
+                try:
+                    selectors = cssselect2.compile_selector_list(rule.prelude)
+                except cssselect2.SelectorError:
+                    continue
+                for selector in selectors:
+                    for declaration, fill, _ in fills:
+                        matcher.add_selector(selector, (fill, declaration.important, plain))
+    return {wrapped.etree_element: [payload for _, _, pseudo, payload in matcher.match(wrapped) if pseudo is None]
+            for wrapped in cssselect2.ElementWrapper.from_xml_root(root).iter_subtree()}
+
+
+def _has_inline(elem, property_name):
+    return any(_css_values(elem.get("style", ""), (property_name,)))
+
+
+def _has_fill(elem, fills):
     """Whether an element gets a fill itself, not from a parent."""
-    return "fill" in elem.attrib or bool(_FILL.search(elem.get("style", ""))) or bool(_rules_for(elem, rules))
+    return "fill" in elem.attrib or _has_inline(elem, "fill") or bool(fills[elem])
 
 
 def _paints_default_black(root, rules):
@@ -138,7 +168,7 @@ def _paints_default_black(root, rules):
         if elem in seen or name in ("mask", "clipPath") or _has_fill(elem, rules):
             continue
         seen.add(elem)
-        if name in _SHAPES or name in _TEXTS and "".join([elem.text or "", *(child.tail or "" for child in elem)]).strip():
+        if name in _FILLABLE_SHAPES or name in _TEXTS and "".join([elem.text or "", *(child.tail or "" for child in elem)]).strip():
             return True
         if name == "use":       # what it draws takes the fill from here
             link = (elem.get("href") or elem.get(f"{{{_XLINK_NS}}}href") or "").strip()
@@ -146,10 +176,25 @@ def _paints_default_black(root, rules):
             if target is not None:
                 todo.extend(target if _name(target) == "symbol" else [target])
         elif name == "defs":
-            todo.extend(child for child in elem if _name(child) not in _SHAPES | _TEXTS | {"g", "use"})
+            todo.extend(child for child in elem if _name(child) not in _FILLABLE_SHAPES | _TEXTS | {"g", "use"})
         elif name != "symbol":
             todo.extend(elem)
     return False
+
+
+def _replace_css(tokens, names, src_color, dst_color):
+    """Change declaration values while retaining the surrounding CSS tokens, including !important."""
+    edits = {}
+    changed = 0
+    for _, value, value_tokens in _css_values(tokens, names):
+        replacement, did = _recolor_value(value, src_color, dst_color)
+        if did:
+            changed += 1
+            edits.update({id(token): [] for token in value_tokens})
+            edits[id(value_tokens[0])] = tinycss2.parse_component_value_list(replacement)
+    if edits:
+        tokens[:] = [item for token in tokens for item in edits.get(id(token), [token])]
+    return changed
 
 
 def _recolor_svg(svg_text, from_color, to_color):
@@ -157,26 +202,33 @@ def _recolor_svg(svg_text, from_color, to_color):
     src_norm = _norm_hex(from_color) if from_color else ""
     dst_hex = _norm_hex(to_color) or "#111111"
     changed = 0
-    # `color` is what currentColor stands for. It paints nothing itself, so it only counts when it is the colour to replace.
-    follows_color = src_norm and "currentcolor" in svg_text.lower()
-    names = ("fill", "stroke", "stop-color", *(("color",) if follows_color else ()))
+    sheets, inline = {}, {}
+    for elem in root.iter():
+        if _is_style(elem):
+            tokens = tinycss2.parse_component_value_list(elem.text or "")
+            sheets[elem] = tokens, list(_css_rules(tokens))
+        if elem.get("style"):
+            inline[elem] = tinycss2.parse_component_value_list(elem.get("style"))
+    # `color` paints through currentColor. Comments and unrelated declarations do not use it.
+    follows_color = src_norm and (
+        any((elem.get(name) or "").strip().lower() == "currentcolor" for elem in root.iter() for name in _PAINT)
+        or any(value.lower() == "currentcolor" for tokens in inline.values() for _, value, _ in _css_values(tokens, _PAINT))
+        or any(value.lower() == "currentcolor" for _, rules in sheets.values() for rule, _ in rules
+               for _, value, _ in _css_values(rule.content, _PAINT)))
+    names = (*_PAINT, "color") if follows_color else _PAINT
     # The shades of a mask say how much shows through. They are not colours of the picture.
     masks = [elem for elem in root.iter() if _name(elem) == "mask"]
     shades = {elem for mask in masks for elem in mask.iter()}
-    rules = _fill_rules(root)
+    rules = _fill_rules(root, sheets)
+    conditional = any(elem.get("media", "all") not in ("all", "") or any(not unconditional for _, unconditional in rules)
+                      for elem, (_, rules) in sheets.items())
     for elem in shades:
-        found = _rules_for(elem, rules)
+        found = rules[elem]
         # Write the shade on the element when its rule is about to change, and it is clear that this rule decides.
-        if len(found) == 1 and found[0][1] and not _FILL.search(elem.get("style", "")) and _recolor_value(found[0][0], src_norm, dst_hex)[1]:
-            elem.set("style", f"{elem.get('style', '')};fill:{found[0][0]}".lstrip(";"))
-
-    def recolor_rule(match):
-        nonlocal changed
-        if match.group(2).lower() not in names:
-            return match.group(0)
-        value, did = _recolor_value(match.group(3), src_norm, dst_hex)
-        changed += did
-        return match.group(1) + value
+        if len(found) == 1 and not conditional:
+            fill, important, plain = found[0]
+            if plain and not _has_inline(elem, "fill") and _recolor_value(fill, src_norm, dst_hex)[1]:
+                elem.set("style", f"{elem.get('style', '')};fill:{fill}{'!important' if important else ''}".lstrip(";"))
 
     # Write the black that is there by default on the root, where it can be replaced like any other colour.
     if src_norm in ("", "#000000") and _paints_default_black(root, rules):
@@ -188,12 +240,16 @@ def _recolor_svg(svg_text, from_color, to_color):
             if above is None:
                 mask.set("fill", "#000000")
         root.attrib["fill"] = "#000000"
-    if src_norm == "#000000" and follows_color and not re.search(r"(?<![\w-])color\s*:", root.get("style", "")):
+    if src_norm == "#000000" and follows_color and not _has_inline(root, "color"):
         root.attrib.setdefault("color", "#000000")
 
     for elem in root.iter():
-        if _is_style(elem):
-            elem.text = _CSS_COLOR.sub(recolor_rule, elem.text or "")
+        if elem in sheets:
+            tokens, sheet_rules = sheets[elem]
+            edits = sum(_replace_css(rule.content, names, src_norm, dst_hex) for rule, _ in sheet_rules)
+            if edits:
+                elem.text = tinycss2.serialize(tokens)
+                changed += edits
         if elem in shades:
             continue
         for attr in names:
@@ -202,25 +258,12 @@ def _recolor_svg(svg_text, from_color, to_color):
                 if did:
                     elem.attrib[attr] = new_val
                     changed += 1
-        style = elem.attrib.get("style")
-        if style:
-            parts = []
-            style_changed = False
-            for item in style.split(";"):
-                if ":" not in item:
-                    if item.strip():
-                        parts.append(item)
-                    continue
-                k, v = item.split(":", 1)
-                if k.strip().lower() in names:
-                    new_v, did = _recolor_value(v, src_norm, dst_hex)
-                    if did:
-                        v = new_v
-                        changed += 1
-                        style_changed = True
-                parts.append(f"{k.strip()}:{v.strip()}")
-            if style_changed:
-                elem.attrib["style"] = ";".join(parts)
+        if elem in inline:
+            tokens = inline[elem]
+            edits = _replace_css(tokens, names, src_norm, dst_hex)
+            if edits:
+                elem.set("style", tinycss2.serialize(tokens))
+                changed += edits
     return ET.tostring(root, encoding="unicode", xml_declaration=False), changed
 
 
@@ -1135,13 +1178,11 @@ def _properties(svg_text):
     elements, colors = 0, set()
     for elem in root.iter():
         elements += 1
-        values = [elem.get(k) for k in ("fill", "stroke", "stop-color")]
-        for item in (elem.get("style") or "").split(";"):
-            key, _, value = item.partition(":")
-            if key.strip().lower() in ("fill", "stroke", "stop-color"):
-                values.append(value)
+        values = [elem.get(attr) for attr in _PAINT]
+        values.extend(value for _, value, _ in _css_values(elem.get("style", ""), _PAINT))
         if _is_style(elem):
-            values += [match[1] for match in _CSS_COLOR.findall(elem.text or "")]
+            tokens = tinycss2.parse_component_value_list(elem.text or "")
+            values.extend(value for rule, _ in _css_rules(tokens) for _, value, _ in _css_values(rule.content, _PAINT))
         for value in values:
             color = _norm_hex(value)
             if color and color not in ("none", "transparent", "currentcolor", "inherit") and not color.startswith("url("):
