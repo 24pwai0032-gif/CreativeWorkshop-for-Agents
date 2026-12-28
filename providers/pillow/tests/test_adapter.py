@@ -999,7 +999,8 @@ class Adapter(unittest.TestCase):
                 self.assertIn("error", self.unpack_sprites(atlas))
         for change in ({"x": -1}, {"y": 16}, {"w": 41}, {"h": 0}, {"h": True}, {"x": 1.5},
                        {"name": "../outside"}, {"name": "/absolute"}, {"name": "C:\\frame"},
-                       {"name": "CON.png"}, {"name": "WALK.PNG"}, {"name": "walk.png/child"}):
+                       {"name": "CON.png"}, {"name": "WALK.PNG"}, {"name": "walk.png/child"},
+                       {"name": "manifest.json/idle.png"}, {"name": "MANIFEST.Json/walk/1.png"}):
             with self.subTest(change=change):
                 bad = {"name": "run", **change}
                 response = self.unpack_sprites([good, {**good, **bad}])

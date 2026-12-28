@@ -1313,7 +1313,7 @@ def _sprite_frames(atlas_path, size):
         raise ValueError("expected a non-empty JSON atlas list")
     width, height = size
     frames = []
-    files, folders = set(), set()
+    files, folders = {"manifest.json"}, set()
     pixels = 0
     for index, entry in enumerate(atlas, 1):
         if not isinstance(entry, dict):
