@@ -80,13 +80,28 @@ class CliOutputPathTest(unittest.TestCase):
                 self.assertEqual(self.run_block(output, "png", choices=choices), ({"format": format}, b"new"))
         self.assertEqual(self.run_block("a.opus", "mp3", choices=["mp3", "ogg", "opus"], kind="Audio")[0], {"format": "opus"})
 
+    def test_plan_and_run_pick_the_same_format(self):
+        registry, pipeline = mock.Mock(), mock.Mock()
+        registry.block.return_value = {"settings": {"to": {"enum": ["csv", "md"]}}}
+        pipeline.plan.return_value = {"recipe": "a.block", "input": "Document", "output": "Document",
+                                      "files": 1, "steps": []}
+        with redirect_stdout(StringIO()):
+            CLI.CLI(pipeline, registry, None).cmd_plan(["a.block", "book.docx"], {"output": "notes.markdown"})
+        self.assertEqual(pipeline.plan.call_args.args[2], {"to": "md"})
+
+    def test_audio_extension_only_promises_opus_when_available(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_block("a.opus", "ogg", choices=["wav", "ogg"], kind="Audio")
+        self.assertEqual(caught.exception.error["code"], "output.wrong-format")
+        self.assertEqual(self.last, ({}, b"old"))
+
     def test_a_name_without_a_known_format_changes_nothing(self):
         for output in ("result", "a.backup", "folder/"):
             with self.subTest(output):
                 self.assertEqual(self.run_block(output, "png", choices=["png", "webp"])[0], {})
 
     def test_a_wrong_ending_is_refused_and_the_old_file_stays(self):
-        for output, made, options in (("a.jpg", "png", {}), ("a.png", "svg", {}), ("a.mp3", "wav", {}), ("a.png", "zip", {}),
+        for output, made, options in (("a.txt", "png", {}), ("a.jpg", "png", {}), ("a.png", "svg", {}), ("a.mp3", "wav", {}), ("a.png", "zip", {}),
                                       ("a.png", "png", {"settings": {"format": "webp"}, "choices": ["png", "webp"]})):
             with self.subTest(output, made=made), self.assertRaises(RuntimeError) as caught:
                 self.run_block(output, made, **options)

@@ -159,10 +159,18 @@ class CLI:
         example.update({n: r["default"] for n, r in b["settings"].items() if "default" in r})
         print(f"\n  {c['d']}in a chain:{c['r']}  - {short}{': ' + json.dumps(example) if example else ''}")
 
+    def _output_settings(self, target, options):
+        settings, output = options.get("settings"), options.get("output")
+        if output and not _is_folder(output):
+            block = self.registry.block(target)
+            if block:
+                return _format_from_name(block, settings, output)
+        return settings
+
     def cmd_plan(self, words, options):
         target, files = self._target(words)
         explain = options.get("explain")
-        plan = self.pipeline.plan(target, files, options.get("settings"), _constraints(options))
+        plan = self.pipeline.plan(target, files, self._output_settings(target, options), _constraints(options))
         c = self.c
         print(f"{c['b']}{plan['recipe']}{c['r']}  {c['cy']}{plan['input']} → {plan['output']}{c['r']}"
               f"  {c['d']}{_plural(plan['files'], 'file')}{c['r']}")
@@ -198,10 +206,8 @@ class CLI:
             for warning in step.get("warnings", []):
                 print(f"    {c['y']}Warning{c['r']}: {warning}")
 
-        output, settings = options.get("output"), options.get("settings")
-        block = self.registry.block(target)
-        if output and block and not _is_folder(output):
-            settings = _format_from_name(block, settings, output)
+        output = options.get("output")
+        settings = self._output_settings(target, options)
         if output and self.registry.type_for_file(output) and not os.path.isdir(output):
             made = self.pipeline.plan(target, files, settings, _constraints(options))["outputs"]
             count = len(made) * len(files)
@@ -275,9 +281,11 @@ class CLI:
         """A PNG saved as photo.webp opens in some programs and fails in others, so refuse before writing."""
         ending, made = _ending(output), ref["format"]
         kind = self.registry.type_for_file(output)
-        if not kind or ending == "txt" or _same_format(ending, made):
+        if not kind or _same_format(ending, made):
             return
-        if made == "json" and kind == ref["type"]:      # a palette is JSON whatever its ending
+        if ending == "txt" and made in {"json", "csv", "md", "srt", "vtt", "ass", "html", "xml", "yaml", "text"}:
+            return
+        if made == "json" and ending in {"palette", "rig", "lottie"} and kind == ref["type"]:
             return
         ext = "jpg" if made == "jpeg" else made
         raise _error("output.wrong-format", f"{target} made a {made} file, but {output} is named as {ending}",
@@ -412,7 +420,7 @@ def _parse(args, registry):
 
 
 # Endings that name the same format as another one.
-SAME_FORMAT = {"jpg": "jpeg", "tif": "tiff", "apng": "png", "m4v": "mp4", "opus": "ogg", "aif": "aiff",
+SAME_FORMAT = {"jpg": "jpeg", "tif": "tiff", "apng": "png", "m4v": "mp4", "aif": "aiff",
                "htm": "html", "markdown": "md", "ssa": "ass", "icm": "icc"}
 
 
@@ -425,7 +433,8 @@ def _ending(path):
 
 
 def _same_format(a, b):
-    return SAME_FORMAT.get(a, a) == SAME_FORMAT.get(b, b)
+    # An Ogg container can hold Opus or Vorbis. A .opus filename specifically promises Opus.
+    return (a == "ogg" and b == "opus") or SAME_FORMAT.get(a, a) == SAME_FORMAT.get(b, b)
 
 
 def _format_from_name(block, settings, output):
