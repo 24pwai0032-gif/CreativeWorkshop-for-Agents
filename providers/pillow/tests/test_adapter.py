@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageEnhance
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -493,6 +493,23 @@ class Adapter(unittest.TestCase):
         px2 = _open_copy(desat["result"]["outputs"]["image"]["path"]).getpixel((1, 1))
         self.assertEqual(px2[0], px2[1])
         self.assertEqual(px2[1], px2[2])
+
+    def test_contrast_ignores_hidden_pixels(self):
+        def edited(image):
+            out = self.invoke("image.adjust.brightness-contrast@1", {"contrast": 1.8}, self.png("logo.png", image))
+            return _open_copy(out["result"]["outputs"]["image"]["path"])
+        logo = Image.new("RGB", (20, 20), (150, 110, 90))
+        logo.paste((40, 60, 80), (0, 0, 10, 20))
+        expected = ImageEnhance.Contrast(logo).enhance(1.8)
+        self.assertEqual(edited(logo).tobytes(), expected.tobytes())
+        for hidden in ((0, 0, 0, 0), (255, 255, 255, 0)):
+            with self.subTest(hidden=hidden):
+                image = Image.new("RGBA", (60, 60), hidden)
+                image.paste(logo, (20, 20))
+                result = edited(image)
+                self.assertEqual(result.crop((20, 20, 40, 40)).convert("RGB").tobytes(), expected.tobytes())
+                self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertEqual(edited(Image.new("RGBA", (4, 4), (0, 0, 0, 0))).getchannel("A").getextrema(), (0, 0))
 
     def test_levels_curves_threshold_tint_wb_and_auto_enhance(self):
         for cap, settings in (
