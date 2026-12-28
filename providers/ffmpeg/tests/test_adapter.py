@@ -4575,5 +4575,75 @@ class AutoClipTests(unittest.TestCase):
         self.assertFalse(self.probe(kept["path"])["has_audio"])
 
 
+class SlowMotionTests(unittest.TestCase):
+    """A bright box that moves by the same step in every picture, so its place tells the time."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def moving(self, name="move.mp4", rate=10, step=6):
+        return self.clip(name, "-f", "lavfi", "-i", f"color=0x202020:s=160x64:d=2:r={rate}", "-f", "lavfi", "-i",
+                         f"testsrc2=s=32x32:r={rate},trim=end_frame=1,loop=-1:1,trim=duration=2,lutyuv=y=clipval/2+110", "-f", "lavfi", "-i", "sine=f=440:d=2", "-filter_complex",
+                         f"[0][1]overlay=x=4+n*{step}:y=16:eval=frame,format=yuv420p", "-map", "2:a", "-crf", "10")
+
+    def slow(self, path, **settings):
+        return adapter.video_timeline_slow_motion(path, settings, tempfile.mkdtemp(dir=self.dir))["video"]
+
+    def places(self, path):
+        """The middle of the box in every picture."""
+        found = []
+        for picture in self.pixels(path, 160, 1):
+            light = [max(0, pixel[1] - 45) for pixel in picture]
+            found.append(sum(x * v for x, v in enumerate(light)) / max(1, sum(light)))
+        return found
+
+    def test_half_speed_moves_evenly_and_repeating_does_not(self):
+        path = self.moving()
+        smooth, repeat = (self.places(self.slow(path, method=method)["path"]) for method in ("smooth", "repeat"))
+        self.assertEqual((len(smooth), len(repeat)), (40, 40))
+
+        def uneven(places):
+            steps = [b - a for a, b in zip(places[4:32], places[5:33])]
+            return max(steps) - min(steps)
+        self.assertGreater(uneven(repeat), 5)
+        self.assertLess(uneven(smooth), 3)
+        self.assertAlmostEqual(smooth[30] - smooth[10], 60, delta=3)
+
+    def test_length_sound_and_picture_rate(self):
+        path = self.moving()
+        made = self.slow(path, method="blend", speed=0.25, fps=20)
+        self.assertAlmostEqual(made["props"]["duration"], 8, delta=0.15)
+        self.assertEqual((made["props"]["fps"], made["props"]["has_audio"], made["props"]["new_pictures"]), (20, True, True))
+        self.assertFalse(self.slow(path, method="repeat", sound="mute")["props"]["has_audio"])
+
+    def test_a_fast_camera_needs_no_drawn_pictures(self):
+        path = self.moving("fast.mp4", rate=100, step=0.5)
+        made = self.slow(path, speed=0.25, fps=25)
+        self.assertFalse(made["props"]["new_pictures"])
+        places = self.places(made["path"])
+        self.assertEqual(len(places), 200)
+        self.assertAlmostEqual(places[150] - places[50], 50, delta=2)
+
+    def test_a_long_video_is_refused_only_when_it_would_take_hours(self):
+        path = self.clip("long.mp4", "-f", "lavfi", "-i", "color=red:s=32x32:d=70:r=2", "-pix_fmt", "yuv420p")
+        with self.assertRaisesRegex(adapter.Stop, "would last 140 s"):
+            self.slow(path)
+        self.assertAlmostEqual(self.slow(path, method="repeat")["props"]["duration"], 140, delta=1)
+
+
 if __name__ == "__main__":
     unittest.main()
