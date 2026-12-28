@@ -496,6 +496,7 @@ def merge_combine(inp, s, out_dir, other):
         modified = max(main["head"].modified, added["head"].modified)
         for part in (main, added):
             combine_layout.kerning_to_gpos(part)
+        rights = combine_layout.rights(main, added)
         _prepare_part(main, "main")
         _prepare_part(added, "second", extra)
         for part in (main, added):
@@ -517,7 +518,8 @@ def merge_combine(inp, s, out_dir, other):
         options.drop_tables = ["DSIG", "BASE", "MATH", "FFTM", "PCLT", "meta"]
         merged = Merger(options=options).merge([main, added])
         combine_layout.sort_features(merged)
-        combine_layout.join_rights(merged, added)
+        for key, texts in rights.items():
+            merged["name"].setName("\n".join(texts), *key)
     # The merger normally stamps the result with the wall clock.
     merged["head"].created = created
     merged["head"].modified = modified

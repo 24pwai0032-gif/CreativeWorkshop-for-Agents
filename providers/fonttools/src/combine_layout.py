@@ -211,11 +211,17 @@ def sort_features(font):
                 system.FeatureIndex = sorted(place[i] for i in system.FeatureIndex)
 
 
-def join_rights(merged, added):
-    """Keep the copyright and licence of the second font beside those of the first."""
-    table = merged["name"]
-    for name_id in RIGHTS:
-        texts = [t.strip() for t in (table.getDebugName(name_id), added["name"].getDebugName(name_id)) if t and t.strip()]
-        if texts:
-            table.removeNames(nameID=name_id)
-            table.setName("\n".join(dict.fromkeys(texts)), name_id, 3, 1, 0x409)
+def rights(*fonts):
+    """Collect each language before subsetting drops non-English names."""
+    notices = {}
+    for font in fonts:
+        for record in font["name"].names:
+            if record.nameID not in RIGHTS:
+                continue
+            text = record.toUnicode(errors="replace").strip()
+            if text:
+                key = record.nameID, record.platformID, record.platEncID, record.langID
+                texts = notices.setdefault(key, [])
+                if text not in texts:
+                    texts.append(text)
+    return notices

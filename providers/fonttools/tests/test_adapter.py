@@ -657,6 +657,22 @@ class FontToolsTests(unittest.TestCase):
         with TTFont(self.combine(*paths)["path"]) as font:
             self.assertEqual(font["name"].getDebugName(13), "Licence of Latin\nLicence of Greek")
 
+    def test_combine_preserves_localized_rights_when_subsetting(self):
+        latin = self.drawn("Latin", {"A": 500})
+        greek = self.drawn("Greek", {"α": 500})
+        for path, name in ((latin, "Latin"), (greek, "Greek")):
+            with TTFont(path) as font:
+                font["name"].setName(f"Licence of {name}", 13, 3, 1, 0x409)
+                font["name"].setName(f"Licence de {name}", 13, 3, 1, 0x40C)
+                if path == greek:
+                    font["name"].setName("Άδεια", 13, 3, 1, 0x408)
+                font.save(path)
+        with TTFont(self.combine(latin, greek, unicodes="U+03B1")["path"]) as font:
+            names = font["name"]
+            self.assertEqual(str(names.getName(13, 3, 1, 0x409)), "Licence of Latin\nLicence of Greek")
+            self.assertEqual(str(names.getName(13, 3, 1, 0x40C)), "Licence de Latin\nLicence de Greek")
+            self.assertEqual(str(names.getName(13, 3, 1, 0x408)), "Άδεια")
+
     def test_combine_is_repeatable(self):
         latin = self.drawn("Latin", {"A": 600})
         greek = self.drawn("Greek", {"α": 500})
