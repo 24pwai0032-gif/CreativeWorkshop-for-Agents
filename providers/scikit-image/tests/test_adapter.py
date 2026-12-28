@@ -541,6 +541,19 @@ class ColorMatchTests(AdapterTestCase):
         plain = self.picture("plain.png", (128, 128, 128), (1.2, 1.2, 1.2), (120, 120))
         self.assertLess(max(self.look(self.match(plain, self.evening)["path"])[3:]), 12)
 
+    def test_single_pixel_and_single_visible_pixel_are_valid_references(self):
+        dot = os.path.join(self.tmp, "dot.png")
+        Image.new("RGB", (1, 1), (182, 121, 13)).save(dot)
+        cutout = Image.new("RGBA", (7, 5), (21, 13, 216, 0))
+        cutout.putpixel((1, 2), (182, 121, 13, 255))
+        path = os.path.join(self.tmp, "dot-alpha.png")
+        cutout.save(path)
+        for source, reference in [(dot, path), (path, dot), (self.noon, dot), (dot, self.evening)]:
+            with self.subTest(source=source, reference=reference):
+                result = self.match(source, reference)
+                self.assertIsInstance(result, dict)
+                self.assertLess(result["props"]["difference_after"], 1)
+
     def test_the_colour_profile_stays(self):
         icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
         tagged = self.picture("tagged.png", (120, 140, 160), (30, 28, 34), (60, 40), icc_profile=icc)

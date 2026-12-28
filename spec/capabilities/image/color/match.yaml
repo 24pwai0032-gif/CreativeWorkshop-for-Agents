@@ -5,7 +5,7 @@ inputs:
   image: { type: Image, primary: true, description: "the photo to change" }
   reference: { type: Image, description: "the picture whose colours you like, of any size and subject" }
 outputs:
-  image: { type: Image, primary: true, description: "the photo in its own size, with the colours of the reference" }
+  image: { type: Image, primary: true, description: "8-bit PNG at the original size, with the colours of the reference" }
 settings:
   method:
     type: string

@@ -257,7 +257,10 @@ def _place(quad, middles, wrap):
 
 def _in_colours_of(rgb, path, icc):
     """The design in the colour space of the photo, so that the photo can keep its profile."""
-    own, icc = _profile(path) or SRGB, icc or SRGB
+    return _convert_profile(rgb, _profile(path) or SRGB, icc or SRGB)
+
+
+def _convert_profile(rgb, own, icc):
     if own == icc:
         return rgb
     picture = Image.fromarray(util.img_as_ubyte(np.clip(rgb, 0, 1)))
@@ -349,21 +352,30 @@ def color_match(inp, s, out_dir, reference):
     rgb, alpha = _load_rgb(inp)
     icc = _profile(inp)
     wanted, cover = _load_rgb(reference)
-    wanted = _in_colours_of(wanted, reference, icc)
+    # rgb2lab and lab2rgb work in sRGB, independently of the input profiles.
+    original = rgb
+    rgb = _convert_profile(original, icc or SRGB, SRGB)
+    wanted = _in_colours_of(wanted, reference, SRGB)
     # Colours under fully transparent pixels are never seen, so they must not sway the match.
     visible = np.ones(rgb.shape[:2], bool) if alpha is None else alpha > 0
     shown = np.ones(wanted.shape[:2], bool) if cover is None else cover > 0
     if not visible.any() or not shown.any():
         raise ValueError("one of the pictures is completely transparent, so it has no colours to match")
     lab = color.rgb2lab(np.clip(rgb[visible], 0, 1))
-    step = max(1, int(shown.sum()) // 2_000_000)            # two million pixels describe the colours of any photo
-    goal = color.rgb2lab(np.clip(wanted[shown][::step], 0, 1))
-    if s.get("method", "balanced") == "exact":
-        near = exposure.match_histograms(np.clip(rgb[visible], 0, 1), np.clip(wanted[shown][::step], 0, 1), channel_axis=-1)
+    samples = wanted[shown]
+    exact = s.get("method", "balanced") == "exact"
+    if not exact and len(samples) > 2_000_000:
+        # A fixed stride can skip a whole colour in a striped or dithered reference.
+        indices = np.random.default_rng(0).integers(len(samples), size=2_000_000)
+        samples = samples[indices]
+    samples = np.clip(samples, 0, 1)
+    goal = color.rgb2lab(samples)
+    if exact:
+        near = exposure.match_histograms(np.clip(rgb[visible], 0, 1), samples, channel_axis=-1)
         moved = color.rgb2lab(near)
     else:
         # The straight change of colour that gives both pictures one average and one spread (Monge-Kantorovich).
-        here, there = np.cov(lab.T), np.cov(goal.T)
+        here, there = np.cov(lab.T, ddof=0), np.cov(goal.T, ddof=0)
         half, back = _root(here, 0.5), _root(here, -0.5)
         turn = back @ _root(half @ there @ half, 0.5) @ back
         # A nearly plain picture would turn its noise into loud colour, so its spread grows at most threefold.
@@ -376,10 +388,15 @@ def color_match(inp, s, out_dir, reference):
     moved = lab + (moved - lab) * strength
     result = rgb.copy()
     result[visible] = np.clip(color.lab2rgb(np.clip(moved, (0, -128, -128), (100, 127, 127))), 0, 1)
+    result = _convert_profile(result, SRGB, icc or SRGB) if strength else original
+    result[~visible] = original[~visible]
     made = _save_png(result, alpha, out_dir, icc=icc, dpi=_resolution(inp))
+    # Compare the rounded, in-gamut pixels a reader actually sees.
+    saved = util.img_as_float(util.img_as_ubyte(np.clip(result, 0, 1)))
+    after = color.rgb2lab(_convert_profile(saved, icc or SRGB, SRGB)[visible])
     # How far apart the average colours are, in steps that people can just about see.
     made["image"]["props"]["difference_before"] = round(float(np.linalg.norm(lab.mean(axis=0) - goal.mean(axis=0))), 2)
-    made["image"]["props"]["difference_after"] = round(float(np.linalg.norm(moved.mean(axis=0) - goal.mean(axis=0))), 2)
+    made["image"]["props"]["difference_after"] = round(float(np.linalg.norm(after.mean(axis=0) - goal.mean(axis=0))), 2)
     return made
 
 

@@ -477,7 +477,10 @@ class Adapter(unittest.TestCase):
         self.assertEqual(report["colors"][0]["before"], "#bfbfbf")
         self.assertNotIn("alpha", fixed[0])
         self.assertEqual((fixed[1]["hex"], report["colors"][1]["changed"]), ("#000000", False))
-        self.assertAlmostEqual(fixed[1]["alpha"], 224 / 255, places=2)
+        self.assertAlmostEqual(fixed[1]["alpha"], 224 / 255, places=6)
+        kept = report["colors"][1]
+        self.assertEqual(kept["before"], kept["after"])
+        self.assertEqual(kept["ratio_before"], kept["ratio_after"])
 
 
 class Patterns(unittest.TestCase):

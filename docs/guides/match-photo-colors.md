@@ -19,7 +19,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 - `keep_brightness`: change only the colours, and leave light and shadow alone.
 
 Transparent areas stay transparent, and their hidden colours do not count. The
-photo keeps its size and colour profile. For video, use `video.color.match-look`.
+result is an 8-bit PNG with the photo’s size and RGB colour profile. For video, use `video.color.match-look`.
 
 The whole picture is matched at once. If the reference shows a large blue sky
 and your photo has none, some of that blue moves into it: crop the reference to

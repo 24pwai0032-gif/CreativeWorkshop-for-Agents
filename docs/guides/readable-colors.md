@@ -21,8 +21,8 @@ a file like this:
 | Level | Contrast | Use it for |
 | --- | --- | --- |
 | `large-text` | 3:1 | Headings from 24 px, icons, borders of buttons and fields |
-| `text` | 4.5:1 | Ordinary text. Accessibility laws usually ask for this one (WCAG AA). |
-| `strict` | 7:1 | Text for people with weak eyesight (WCAG AAA) |
+| `text` | 4.5:1 | Ordinary text (WCAG AA) |
+| `strict` | 7:1 | Higher contrast for ordinary text (WCAG AAA) |
 
 Colours that already pass stay exactly as they are. A see-through colour is
 judged as it looks on the background, and becomes solid when it has to change.

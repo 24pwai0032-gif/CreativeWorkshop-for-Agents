@@ -410,20 +410,26 @@ def accessibility_fix_contrast(params):
     back = Color(_hex(_rgb8(_to_srgb(back))))
     swatches, changes = [], []
     for color, item in entries:
-        seen = Color.layer([color, back])           # a see-through colour is judged as it looks on the background
-        before, fixed = _swatch(seen), _readable(seen, back, wanted)
-        if fixed is None:
-            most = max(Color(end).contrast(back) for end in ("black", "white"))
-            raise ValueError(f"no colour reaches {wanted:g}:1 on {back.to_string(hex=True)}: black or white gives at most "
-                             f"{math.floor(most * 100) / 100:g}:1. Choose a lighter or darker background, or a lower level")
-        old = Color(before["hex"]).contrast(back)
+        # Compare displayed colours on both sides, including saved transparency.
+        swatch = _swatch(color, source=item)
+        if "alpha" in swatch:
+            swatch["alpha"] = float(color.alpha())
+        seen = Color.layer([_swatch_color(swatch)[0], back])
+        before = Color(_swatch(seen)["hex"])
+        old = before.contrast(back)
         changed = old < wanted
-        # A colour that already works stays exactly as it was, its transparency included.
-        swatch = _swatch(fixed if changed else color, source=item)
+        if changed:
+            fixed = _readable(before, back, wanted)
+            if fixed is None:
+                most = max(Color(end).contrast(back) for end in ("black", "white"))
+                raise ValueError(f"no colour reaches {wanted:g}:1 on {back.to_string(hex=True)}: black or white gives at most "
+                                 f"{math.floor(most * 100) / 100:g}:1. Choose a lighter or darker background, or a lower level")
+            swatch = _swatch(fixed, source=item)
+        after = Color(swatch["hex"]) if changed else before
         swatches.append(swatch)
-        changes.append({**({"name": swatch["name"]} if "name" in swatch else {}), "before": before["hex"],
-                        "after": swatch["hex"], "changed": changed, "ratio_before": math.floor(old * 100 + 1e-9) / 100,
-                        "ratio_after": math.floor(max(old, fixed.contrast(back)) * 100 + 1e-9) / 100})
+        changes.append({**({"name": swatch["name"]} if "name" in swatch else {}), "before": _swatch(before)["hex"],
+                        "after": _swatch(after)["hex"], "changed": changed, "ratio_before": math.floor(old * 100 + 1e-9) / 100,
+                        "ratio_after": math.floor(after.contrast(back) * 100 + 1e-9) / 100})
     count = sum(change["changed"] for change in changes)
     report = {"background": back.to_string(hex=True), "wanted_ratio": wanted, "changed": count, "colors": changes}
     return {"outputs": {
