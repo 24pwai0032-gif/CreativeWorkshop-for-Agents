@@ -232,11 +232,28 @@ class SvglibTests(unittest.TestCase):
             svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">{artwork}</svg>'
             message = self.convert_text(svg).get("error", {}).get("message", "")
             self.assertIn(f"cannot show this SVG's {name} correctly", message, artwork)
-        for artwork in (blur.format("") + box.format(""), blur.format('in="BackgroundImageFix" ') + box.format('filter="url(#f)"'),
+        identity = ('<filter id="f"><feFlood flood-opacity="0" result="BackgroundImageFix"/>'
+                    '<feBlend in="SourceGraphic" in2="BackgroundImageFix" mode="normal"/></filter>')
+        for artwork in (blur.format("") + box.format(""), identity + box.format('filter="url(#f)"'),
                         box.format('style="filter:none;mix-blend-mode:normal"'), box.format('aria-label="css filter: blur(3px)"'),
                         "<style>/* filter:blur(2px) */ .a{mix-blend-mode:multiply}</style>" + box.format('class="b"'),
                         '<g display="none">' + box.format('style="filter:blur(2px)"') + "</g>"):
             self.drawn(artwork)
+
+    def test_rejects_filters_that_can_change_or_remove_artwork(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" {}>'
+               '<defs><filter id="f">{}</filter></defs><rect width="50" height="50" fill="red" {}/></svg>')
+        for steps in ('<feComposite in="SourceGraphic" in2="SourceGraphic" operator="out"/>',
+                      '<feBlend in="SourceGraphic" in2="SourceGraphic" mode="multiply"/>',
+                      '<feGaussianBlur in="BackgroundImageFix" stdDeviation="3"/>',
+                      '<feFlood flood-opacity="0"/>'):
+            with self.subTest(steps=steps):
+                result = self.convert_text(svg.format("", steps, 'filter="url(#f)"'))
+                self.assertIn("vector.render.raster", result["error"]["message"])
+        for attr in ('filter="url(#f)"', 'style="filter:blur(2px)"', 'style="mix-blend-mode:multiply"'):
+            with self.subTest(root=attr):
+                result = self.convert_text(svg.format(attr, '<feGaussianBlur stdDeviation="3"/>', ""))
+                self.assertIn("vector.render.raster", result["error"]["message"])
 
     def test_import_does_not_change_reportlab(self):
         self.assertIs(textobject.PDFTextObject._formatText, ORIGINAL_FORMAT)

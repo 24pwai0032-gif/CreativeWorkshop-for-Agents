@@ -248,25 +248,37 @@ def _leaves(item, matrix=UNCHANGED):
             yield item.contents, i, child, matrix
 
 
-EFFECTS = {
-    "filter": r"(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia)\(",
-    "mix-blend-mode": r"(?:multiply|screen|overlay|darken|lighten|color|hard-light|soft-light|difference|exclusion|hue|saturation|luminosity|plus-)",
-}
-
-
 def _reference(value):
     found = re.match(r"""\s*url\(\s*["']?#([^)"']+)""", value or "")
     return found and found[1].strip()
 
 
-def _shows_nothing(effect):
-    """Design tools write a filter for a blurred background, which no viewer draws."""
-    def idle(step):
-        name = step.tag.rpartition("}")[2]
-        return (name in ("feBlend", "feComposite") or name == "feFlood" and step.get("flood-opacity") == "0"
-                or name == "feGaussianBlur" and step.get("in", "").startswith("BackgroundImage"))
+def _identity_filter(node, value):
+    """Only allow SourceGraphic blended normally over a transparent flood.
 
-    return all(idle(step) for step in effect if isinstance(step.tag, str))
+    The same primitives with different inputs can remove or recolor the
+    drawing. Restrict attributes too, since filter regions can clip it.
+    """
+    ref = re.fullmatch(r"""url\(\s*(["']?)#([^)"']+)\1\s*\)""", value, re.I)
+    if not ref:
+        return False
+    tree = node.etree_element.getroottree()
+    filters = tree.xpath("//*[@id=$id]", id=ref[2].strip())
+    if len(filters) != 1 or tree.xpath("//*[local-name()='style']"):
+        return False
+    effect = filters[0]
+    steps = [step for step in effect if isinstance(step.tag, str)]
+    # svglib marks nodes after applying the stylesheet.
+    if effect.tag.rpartition("}")[2] != "filter" or set(effect.attrib) - {"id", "__rules_applied"} or len(steps) != 2:
+        return False
+    flood, blend = steps
+    name = flood.get("result")
+    return (flood.tag.rpartition("}")[2] == "feFlood" and not len(flood)
+            and name and name not in {"SourceGraphic", "SourceAlpha", "BackgroundImage", "BackgroundAlpha", "FillPaint", "StrokePaint"}
+            and dict(flood.attrib) == {"flood-opacity": "0", "result": name}
+            and blend.tag.rpartition("}")[2] == "feBlend" and not len(blend)
+            and set(blend.attrib) <= {"in", "in2", "mode", "result"}
+            and blend.get("in") == "SourceGraphic" and blend.get("in2") == name and blend.get("mode", "normal") == "normal")
 
 
 class Renderer(SvgRenderer):
@@ -286,13 +298,25 @@ class Renderer(SvgRenderer):
 
         self.shape_converter.applyStyleOnShape = remember_node
 
-    def renderNode(self, node, parent=None):
+    def _check_effects(self, node):
         self.attrConverter.findAttr(node, "display")    # applies the style sheet to the node
-        for name, effect in EFFECTS.items():
-            value = node.attrib.get(name, "")
-            steps = _reference(value) and node.etree_element.getroottree().xpath("//*[@id=$id]", id=_reference(value))
-            if (re.match(rf"\s*{effect}", value) or steps and not _shows_nothing(steps[0])) and not self._is_hidden(node):
-                raise ValueError(f"the PDF cannot show this SVG's {name} correctly. Use vector.render.raster for a picture instead")
+        if self._is_hidden(node):
+            return
+        for name, default in (("filter", "none"), ("mix-blend-mode", "normal")):
+            value = node.attrib.get(name, "").strip()
+            if value.lower() in ("", default, "initial", "unset", "inherit"):
+                continue
+            if name == "filter" and _identity_filter(node, value):
+                continue
+            raise ValueError(f"the PDF cannot show this SVG's {name} correctly. Use vector.render.raster for a picture instead")
+
+    def renderSvg(self, node, outermost=False):
+        if outermost:    # svglib bypasses renderNode for the root
+            self._check_effects(node)
+        return super().renderSvg(node, outermost)
+
+    def renderNode(self, node, parent=None):
+        self._check_effects(node)
         super().renderNode(node, parent)
 
     def _is_hidden(self, node):
