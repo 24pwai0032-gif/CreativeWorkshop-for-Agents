@@ -255,6 +255,28 @@ class TrimeshTests(unittest.TestCase):
         result = self.invoke("3d.mesh.repair@1", mesh_path=broken)
         self.assertTrue(result["result"]["outputs"]["mesh"]["props"]["watertight"])
 
+    def test_repair_fills_holes_whatever_the_file_notes_for_each_face(self):
+        broken = trimesh.creation.box()
+        broken.update_faces(np.arange(len(broken.faces)) > 0)
+        binary, text, noted = (os.path.join(self.tmp, name) for name in ("binary.stl", "text.stl", "noted.ply"))
+        broken.export(binary)
+        with open(text, "w", encoding="ascii") as f:
+            f.write(trimesh.exchange.stl.export_stl_ascii(broken))
+        marked = broken.copy()
+        marked.face_attributes["quality"] = np.arange(len(marked.faces), dtype=np.float32)
+        marked.export(noted)
+        for path in (binary, text, noted):
+            for fmt in ("ply", "stl", "obj", "glb"):
+                with self.subTest(source=os.path.basename(path), fmt=fmt):
+                    response = self.invoke("3d.mesh.repair@1", {"format": fmt}, path)
+                    self.assertIn("result", response, response)
+                    out = response["result"]["outputs"]["mesh"]
+                    self.assertTrue(out["props"]["watertight"])
+                    again = trimesh.load_mesh(out["path"])
+                    again.merge_vertices()
+                    self.assertEqual(len(again.faces), 12)
+                    self.assertAlmostEqual(again.volume, 1, places=5)
+
     def test_repair_turns_an_inside_out_body_outward(self):
         with open(CUBE, encoding="utf-8") as f:
             lines = f.read().splitlines()
