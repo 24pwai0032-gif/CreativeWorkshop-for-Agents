@@ -342,5 +342,65 @@ class LetterheadTests(unittest.TestCase):
         self.assertIn(b"https://example.com", files[0])
 
 
+class AttachTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def saved(self, name, data=b"month,sales\n1,20\n"):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def attach(self, file, *more, document=SAMPLE_PDF, **settings):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "document.pdf.attach@1", "settings": {"extra_files": ",".join(more), **settings},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            "inputs": {"document": {"path": document}, "file": {"path": file}}}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8").stdout)
+        return reply["result"]["outputs"]["document"] if "result" in reply else reply["error"]["message"]
+
+    def test_files_come_back_byte_for_byte_with_name_type_and_note(self):
+        table, picture = self.saved("Umsätze 2026.csv"), self.saved("logo.png", bytes(range(256)))
+        made = self.attach(table, picture, description="Behind chart 2", role="data")
+        self.assertEqual((made["props"]["attached"], made["props"]["pages"]), (["Umsätze 2026.csv", "logo.png"], 2))
+        with pikepdf.open(made["path"]) as pdf:
+            self.assertEqual(set(pdf.attachments), {"Umsätze 2026.csv", "logo.png"})
+            spec = pdf.attachments["Umsätze 2026.csv"]
+            self.assertEqual((spec.get_file().read_bytes(), spec.get_file().mime_type, spec.description),
+                             (b"month,sales\n1,20\n", "text/csv", "Behind chart 2"))
+            self.assertEqual(pdf.attachments["logo.png"].get_file().read_bytes(), bytes(range(256)))
+            self.assertEqual([(str(item.UF), str(item.AFRelationship)) for item in pdf.Root.AF],
+                             [("Umsätze 2026.csv", "/Data"), ("logo.png", "/Data")])
+            self.assertGreaterEqual(pdf.pdf_version, "1.7")
+
+    def test_two_files_with_one_name_are_both_kept_and_copies_are_not_repeated(self):
+        first, second = self.saved("jan/report.csv", b"1"), self.saved("feb/Report.csv", b"2")
+        made = self.attach(first, second)
+        self.assertEqual(made["props"]["attached"], ["report.csv", "Report (2).csv"])
+        again = self.attach(first, self.saved("notes.md", b"# Notes"), document=made["path"])
+        self.assertEqual((again["props"]["attached"], again["props"]["already_attached"], again["props"]["attachments"]),
+                         (["notes.md"], ["report.csv"], 3))
+
+    def test_the_panel_opens_only_on_request_and_runs_repeat(self):
+        table = self.saved("table.csv")
+        with pikepdf.open(self.attach(table)["path"]) as pdf:
+            self.assertNotIn("/PageMode", pdf.Root)
+        files = []
+        for _ in range(2):
+            made = self.attach(table, open_panel=True)
+            with open(made["path"], "rb") as f:
+                files.append(f.read())
+        self.assertEqual(*files)
+        with pikepdf.open(made["path"]) as pdf:
+            self.assertEqual(str(pdf.Root.PageMode), "/UseAttachments")
+
+    def test_a_missing_file_stops_the_run(self):
+        self.assertIn("gone.csv", self.attach(self.saved("table.csv"), os.path.join(self.tmp, "gone.csv")))
+
+
 if __name__ == "__main__":
     unittest.main()
