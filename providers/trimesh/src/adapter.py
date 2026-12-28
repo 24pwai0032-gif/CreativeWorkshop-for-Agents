@@ -427,7 +427,7 @@ def _offset(value):
     return place
 
 
-def _solid(path, name, scale=1.0, move=(0.0, 0.0, 0.0)):
+def _solid(path, name, filename, scale=1.0, move=(0.0, 0.0, 0.0)):
     """The model as a closed solid whose corners carry their colour, so that cut edges are coloured too."""
     mesh = _load_mesh(path)
     painted = mesh.visual.kind is not None
@@ -435,7 +435,7 @@ def _solid(path, name, scale=1.0, move=(0.0, 0.0, 0.0)):
         mesh.visual = mesh.visual.to_color()
     shape = _welded(mesh)
     if not (shape.is_watertight and shape.is_winding_consistent):
-        raise ValueError(f"the {name} model is not a closed solid, so it has no inside to join or cut. "
+        raise ValueError(f"{filename}: the {name} model is not a closed solid, so it has no inside to join or cut. "
                          "Run 3d.mesh.repair on it first")
     faces = np.asarray(mesh.faces)
     if shape.volume < 0:        # written inside out
@@ -446,13 +446,15 @@ def _solid(path, name, scale=1.0, move=(0.0, 0.0, 0.0)):
     data.merge()                # a texture or shading seam repeats corners; it is not a gap
     solid = manifold3d.Manifold(data)
     if solid.status() != manifold3d.Error.NoError or solid.is_empty():
-        raise ValueError(f"the {name} model is not a clean solid. Run 3d.mesh.repair on it first")
+        raise ValueError(f"{filename}: the {name} model is not a clean solid. Run 3d.mesh.repair on it first")
     return solid, painted
 
 
 def mesh_boolean(inp, s, out_dir, tool):
-    first, painted = _solid(inp, "first")
-    second, also = _solid(tool, "second", float(s.get("scale", 1)), _offset(s.get("move", "0,0,0")))
+    names = s.get("_input_names") or [os.path.basename(inp), os.path.basename(tool)]
+    first, first_has_color = _solid(inp, "first", names[0])
+    second, second_has_color = _solid(tool, "second", names[1], float(s.get("scale", 1)),
+                                     _offset(s.get("move", "0,0,0")))
     operation = str(s.get("operation", "join"))
     solid = {"join": first.__add__, "cut": first.__sub__, "overlap": first.__xor__}[operation](second)
     if solid.is_empty():
@@ -460,10 +462,12 @@ def mesh_boolean(inp, s, out_dir, tool):
                          if operation == "cut" else
                          "the two models do not overlap. Move the second one with 'move', and check that both use the "
                          "same units")
+    if operation == "join" and sum(part.volume() > 0 for part in solid.decompose()) > 1:
+        raise ValueError("the result has separate parts. Move the second model so it joins the first")
     data = solid.to_mesh64()
     corners = np.asarray(data.vert_properties)
     result = trimesh.Trimesh(corners[:, :3], np.asarray(data.tri_verts, np.int64), process=False)
-    if painted or also:
+    if first_has_color or second_has_color:
         result.visual.vertex_colors = np.rint(np.clip(corners[:, 3:7], 0, 1) * 255).astype(np.uint8)
     made = _export_mesh(result, out_dir, str(s.get("format", "glb")))
     made["mesh"]["props"]["volume"] = round(float(solid.volume()), 6)

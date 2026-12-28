@@ -30,6 +30,40 @@ def _kind(barcode):
     return re.sub(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Z])(?=[0-9])", "-", name).lower().replace("pdf-417", "pdf417")
 
 
+def _same_location(first, second):
+    # Compare horizontal and vertical spans independently. Stacked labels can be much wider than tall.
+    for axis in (0, 1):
+        a = [p[axis] for p in first]
+        b = [p[axis] for p in second]
+        span = max(max(a) - min(a), max(b) - min(b))
+        if abs(sum(a) - sum(b)) / 4 > max(2, span / 2):
+            return False
+    return True
+
+
+def _locations(image, barcode):
+    """A linear scan can span two identical labels. Recheck bands separated by blank rows."""
+    pos = barcode.position
+    corners = [(p.x, p.y) for p in (pos.top_left, pos.top_right, pos.bottom_right, pos.bottom_left)]
+    (left, top), (right, tr), (_, bottom), (_, bl) = corners
+    if top != tr or bottom != bl or right <= left or bottom <= top:
+        return [corners]
+    crop = image.crop((left, top, right + 1, bottom + 1))
+    rows = crop.point(lambda value: 255 if value < 128 else 0).getprojection()[1]
+    bands = list(re.finditer(b"\x01{3,}", bytes(rows)))
+    if not 2 <= len(bands) <= 64:
+        return [corners]
+    separate = []
+    for band in bands:
+        start, stop = top + band.start(), top + band.end()
+        label = image.crop((left, start, right + 1, stop))
+        matches = zxingcpp.read_barcodes(ImageOps.expand(label, 12, 255))
+        if not any(item.format == barcode.format and item.text == barcode.text for item in matches):
+            return [corners]
+        separate.append([(left, start), (right, start), (right, stop - 1), (left, stop - 1)])
+    return separate
+
+
 def read_codes(path, settings, out_dir):
     image = _open(path)
     width, height = image.size
@@ -38,18 +72,16 @@ def read_codes(path, settings, out_dir):
         # A code that fills the picture has no quiet zone, which readers need: give it a white rim.
         rim = max(12, max(image.size) * scale // 25)
         look = ImageOps.expand(image.resize((width * scale, height * scale), Image.Resampling.BICUBIC), rim, 255)
+        previous = found.copy()
         for barcode in zxingcpp.read_barcodes(look):
-            place = barcode.position
-            corners = [(max(0, min(width, round((point.x - rim) / scale))), max(0, min(height, round((point.y - rim) / scale))))
-                       for point in (place.top_left, place.top_right, place.bottom_right, place.bottom_left)]
-            middle = [sum(corner[axis] for corner in corners) / 4 for axis in (0, 1)]
-            reach = max(max(corner[axis] for corner in corners) - min(corner[axis] for corner in corners) for axis in (0, 1)) / 2
             kind = _kind(barcode)
-            if any(code["type"] == kind and code["text"] == barcode.text
-                   and all(abs(sum(corner[axis] for corner in code["corners"]) / 4 - middle[axis]) < reach for axis in (0, 1))
-                   for code in found):
-                continue        # the same code, seen at another size
-            found.append({"type": kind, "text": barcode.text, "corners": [list(corner) for corner in corners]})
+            for location in _locations(look, barcode):
+                corners = [[max(0, min(width, round((x - rim) / scale))),
+                            max(0, min(height, round((y - rim) / scale)))] for x, y in location]
+                if any(code["type"] == kind and code["text"] == barcode.text
+                       and _same_location(code["corners"], corners) for code in previous):
+                    continue
+                found.append({"type": kind, "text": barcode.text, "corners": corners})
     found.sort(key=lambda code: (min(y for _, y in code["corners"]), min(x for x, _ in code["corners"])))
     out = os.path.join(out_dir, "codes.json")
     with open(out, "w", encoding="utf-8", newline="\n") as f:
@@ -84,9 +116,13 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             continue
-        request = json.loads(line)
-        request_id, method = request.get("id"), METHODS.get(request.get("method"))
+        request_id = None
         try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or not isinstance(request.get("method"), str):
+                raise ValueError("expected a request object with a method")
+            request_id = request.get("id")
+            method = METHODS.get(request["method"])
             if method is None:
                 response = _error(request_id, "protocol.unknown-method",
                                   f"unknown method {request.get('method')!r}", "use describe or invoke")

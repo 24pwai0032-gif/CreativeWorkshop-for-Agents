@@ -580,6 +580,8 @@ class TrimeshTests(unittest.TestCase):
         big = self.solid("big.stl", trimesh.creation.box((2, 2, 2)))
         whole = trimesh.creation.box()
         torn = self.solid("torn.stl", trimesh.Trimesh(whole.vertices, whole.faces[:-1], process=False))
+        self.assertIn("separate", self.combine(box, box, move="5,0,0"))
+        self.assertIn(os.path.basename(torn), self.combine(box, torn))
         self.assertIn("second model is not a closed solid", self.combine(box, torn))
         self.assertIn("do not overlap", self.combine(box, box, operation="overlap", move="5,0,0"))
         self.assertIn("nothing is left", self.combine(box, big, operation="cut"))

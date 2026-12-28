@@ -761,6 +761,18 @@ class Panorama(unittest.TestCase):
         self.assertIn("other.png", self.join(self.left, self.middle, self.other)["message"])
         self.assertIn("do not share enough", self.join(self.left, self.other)["message"])
 
+    def test_crop_keeps_a_one_pixel_strip(self):
+        import panorama
+        picture = np.ones((4, 1400, 3), np.uint8)
+        mask = np.ones((4, 1400), bool)
+        mask[:, 0] = False
+        self.assertEqual(panorama._crop(picture, mask).shape, (4, 1399, 3))
+
+    def test_no_overlap_names_both_inputs(self):
+        message = self.join(self.left, self.other)["message"]
+        for path in (self.left, self.other):
+            self.assertIn(os.path.basename(path), message)
+
     def test_a_missing_photo_is_named(self):
         reply = self.join(self.left, self.middle, os.path.join(self.dir, "gone.png"))
         self.assertEqual(reply["code"], "input.unreadable")

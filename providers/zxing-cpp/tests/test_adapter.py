@@ -62,6 +62,14 @@ class ReadCodes(unittest.TestCase):
             for x, y in report["codes"][0]["corners"]:
                 self.assertTrue(500 <= x <= 1100 and 300 <= y <= 900, (x, y))
 
+    def test_two_identical_labels_close_together_are_both_read(self):
+        row = self.bars.resize((self.bars.width, 44), Image.Resampling.NEAREST)
+        page = Image.new("L", (row.width, 110), 255)
+        page.paste(row, (0, 0))
+        page.paste(row, (0, 60))
+        report, = self.read(page)
+        self.assertEqual([item["text"] for item in report["codes"]], ["5901234123457"] * 2)
+
     def test_many_kinds_of_codes(self):
         kinds = {"QRCode": "qr-code", "DataMatrix": "data-matrix", "Aztec": "aztec", "PDF417": "pdf417", "Code128": "code-128",
                  "Code39": "code-39"}
