@@ -1503,6 +1503,32 @@ class Adapter(unittest.TestCase):
         im.save(path, "PNG")
         return path
 
+    def test_brand_refuses_invisible_images_and_unsupported_glyphs(self):
+        blank = self.png("blank.png", Image.new("RGBA", (36, 36)))
+        logo = self._make_brand_logo()
+        for path, name, note in [(blank, "", "transparent"), (logo, "你好", "cannot draw")]:
+            reply = self.invoke("design.brand.extract-kit@1", {"brand_name": name}, path)
+            self.assertIn(note, reply["error"]["message"])
+
+    def test_brand_reports_when_text_cannot_fit_in_the_layout(self):
+        logo = self._make_brand_logo()
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit",
+            "settings": {"eyebrow": "W" * 180},
+            "inputs": {"source": {"path": logo}, "kit": {"path": logo}},
+            "output_dir": self.dir,
+        }})[0]
+        self.assertIn("does not fit", reply["error"]["message"])
+
+    def test_brand_contrast_uses_the_exact_ratio(self):
+        logo = self.png("threshold.png", Image.new("RGB", (50, 50), "#787864"))
+        reply = self.invoke("design.brand.extract-kit@1", {}, logo)
+        with zipfile.ZipFile(reply["result"]["outputs"]["kit"]["path"]) as zf:
+            kit = json.loads(zf.read("brand-kit.json"))
+        self.assertEqual(kit["colors"]["primary"]["hex"], "#787864")
+        self.assertEqual(kit["colors"]["on_primary"]["hex"], "#000000")
+        self.assertGreaterEqual(kit["contrast"]["on_primary"]["ratio"], 4.5)
+
     def test_brand_extract_kit_outputs_structured_archive_and_wcag_tokens(self):
         logo = self._make_brand_logo("acme_logo.png", dark_bg=False)
         reply = self.call({"method": "invoke", "params": {
@@ -1534,7 +1560,11 @@ class Adapter(unittest.TestCase):
 
             dtcg = json.loads(zf.read("tokens.json").decode("utf-8"))
             self.assertEqual(dtcg["color"]["brand"]["primary"]["$type"], "color")
-            self.assertTrue(dtcg["color"]["brand"]["primary"]["$value"].startswith("#"))
+            token = dtcg["color"]["brand"]["primary"]["$value"]
+            self.assertEqual(token["colorSpace"], "srgb")
+            self.assertEqual(token["hex"], kit_data["colors"]["primary"]["hex"])
+            self.assertEqual([round(v * 255) for v in token["components"]], kit_data["colors"]["primary"]["rgb"])
+            self.assertEqual(dtcg["radius"]["sm"]["$value"], {"value": 8, "unit": "px"})
 
             with Image.open(io.BytesIO(zf.read("brand-sheet.png"))) as sheet:
                 self.assertEqual(sheet.size, (1200, 800))
