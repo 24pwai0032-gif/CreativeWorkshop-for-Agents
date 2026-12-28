@@ -2365,7 +2365,9 @@ def _picture_format(name, data):
     for ext, start in ((".png", b"\x89PNG\r\n\x1a\n"), (".jpg", b"\xff\xd8\xff"), (".bmp", b"BM")):
         if data.startswith(start):
             return ext
-    return os.path.splitext(name)[1].lower().replace(".jpeg", ".jpg")
+    # Let the decoder diagnose a damaged picture with a known extension.
+    ext = os.path.splitext(name)[1].lower().replace(".jpeg", ".jpg")
+    return ext if ext in (".png", ".jpg", ".webp", ".bmp") else None
 
 
 def _frames_written(log):
@@ -2382,27 +2384,35 @@ def _readable(picture):
 def video_frames_assemble(zip_path, s, out_dir):
     fps = max(1.0, float(s.get("fps", 24.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
-    img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)
-                            and zf.open(n).read(4) != b"\0\5\x16\7"),  # Finder data that macOS zips beside each picture
-                           key=_natural_name_key)
-            if not names:
+            pictures = []
+            for entry in zf.infolist():
+                if entry.is_dir():
+                    continue
+                with zf.open(entry) as stream:
+                    header = stream.read(21)
+                if header.startswith(b"\0\5\x16\7"):  # Finder metadata
+                    continue
+                own = _picture_format(entry.filename, header)
+                if own:
+                    pictures.append((entry, own))
+            if not pictures:
                 raise ValueError("ZIP archive contains no image frames")
-            exts = [_picture_format(n, zf.open(n).read(21)) for n in names]
+            pictures.sort(key=lambda item: _natural_name_key(item[0].filename))
             # FFmpeg reads a numbered sequence in one format only and skips the rest
-            ext = exts[0] if len(set(exts)) == 1 and exts[0] != ".animated.webp" else ".png"
-            for idx, (name, own) in enumerate(zip(names, exts), start=1):
+            formats = {own for _, own in pictures}
+            ext = pictures[0][1] if len(formats) == 1 and ".animated.webp" not in formats else ".png"
+            for idx, (entry, own) in enumerate(pictures, start=1):
                 dst = os.path.join(stage, f"frame_{idx:06d}{ext}")
                 src = dst if own == ext else os.path.join(stage, f"source{own}")
                 with open(src, "wb") as f:
-                    f.write(zf.read(name))
+                    f.write(zf.read(entry))
                 if src != dst:
                     try:
                         _run(["-i", src, "-frames:v", "1", dst])
                     except RuntimeError:
-                        raise ValueError(UNREADABLE.format(name)) from None
+                        raise ValueError(UNREADABLE.format(entry.filename)) from None
         pattern = os.path.join(stage, f"frame_%06d{ext}")
         out = os.path.join(out_dir, "assembled.mp4")
         # The first frame sets the size. Frames of another shape are fitted inside it, not stretched.
@@ -2413,14 +2423,14 @@ def video_frames_assemble(zip_path, s, out_dir):
                f"h='if({same},{h},max(1,min({h},round(ih*{w}/iw))))',pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
         try:
             written = _frames_written(_run(["-framerate", f"{fps:.3f}", "-i", pattern,
-                                            "-vf", fit] + _video_encode_args("mp4") + [out]))
+                                            "-vf", fit, "-fps_mode", "passthrough"] + _video_encode_args("mp4") + [out]))
         except RuntimeError:
             written = 0
-        if written < len(names):        # FFmpeg goes on without a picture that it cannot read
-            for idx, name in enumerate(names, start=1):
+        if written != len(pictures):  # Never fill a missing frame with a duplicate.
+            for idx, (entry, _) in enumerate(pictures, start=1):
                 if not _readable(pattern % idx):
-                    raise ValueError(UNREADABLE.format(name))
-            raise RuntimeError(f"only {written} of the {len(names)} pictures are in the video")
+                    raise ValueError(UNREADABLE.format(entry.filename))
+            raise RuntimeError(f"expected {len(pictures)} pictures in the video, got {written}")
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return {"video": _video_out(out, "mp4")}

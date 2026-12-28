@@ -256,16 +256,19 @@ class FFmpegAdapterTests(unittest.TestCase):
         png, jpg, webp, bmp = picture("png", 50), picture("jpg", 100), picture("webp", 150), picture("bmp", 200)
         # the extension says png or jpg, whatever the picture is
         for pictures, shades in (({"1_png": png, "2_png": webp, "3_png": jpg, "4_png": bmp}, [50, 150, 100, 200]),
+                                 ({"1_png": png, "2_gif": picture("png", 150), "3_png": png}, [50, 150, 50]),
+                                 ({"1": jpg, "2_dat": bmp, "info_txt": b"metadata", "finder_png": b"\0\5\x16\7" + png},
+                                  [100, 200]),
                                  ({"1_jpg": webp, "2_jpg": png}, [150, 50]), ({"1_png": jpg, "2_png": jpg}, [100, 100]),
                                  ({"1_jpg": jpg, "2_jpg": b"\r\n" + jpg}, [100, 100])):
             video = assemble(**pictures)["result"]["outputs"]["video"]["path"]
-            self.assertEqual(self.levels(video), shades)
+            self.assertEqual(self.assembled_levels(video), shades)
         for bad in (png[:60], png[:20], b"", b"<html>not found</html>"):
             for pictures in ({"1_png": png, "bad_png": bad}, {"0bad_png": bad, "1_png": png}, {"1_jpg": jpg, "bad_png": bad}):
                 with self.subTest(bad=bad[:8], first=next(iter(pictures))):
                     self.assertIn("bad.png' in the ZIP is damaged", assemble(**pictures)["error"]["message"])
 
-    def levels(self, video):
+    def assembled_levels(self, video):
         """The brightness in the middle of each frame, to the nearest 10."""
         pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", video, "-vf", "crop=2:2", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
         return [round(value, -1) for value in pixels[::4]]
