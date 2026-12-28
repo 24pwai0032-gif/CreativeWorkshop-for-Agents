@@ -22,27 +22,39 @@ def _model_dir():
 def _load_estimator():
     """Load the pinned model once, strictly from the runtime-installed local files."""
     global _PROCESSOR, _MODEL
+
     if _PROCESSOR is None or _MODEL is None:
-        # Keep the provider importable for lightweight unit tests without ML packages.
         import torch
-        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+
+        from transformers import AutoModelForDepthEstimation
+        from transformers.models.dpt.image_processing_pil_dpt import (
+            DPTImageProcessorPil,
+        )
 
         model_dir = _model_dir()
+
         if not os.path.isfile(os.path.join(model_dir, "model.safetensors")):
             raise FileNotFoundError(
                 f"Depth Anything V2 Small weights were not found in {model_dir}; "
                 "run `bin/cw add transformers` while connected to the internet"
             )
-        _PROCESSOR = AutoImageProcessor.from_pretrained(
-            model_dir, local_files_only=True
+
+        # Use the explicit PIL backend instead of AutoImageProcessor.
+        _PROCESSOR = DPTImageProcessorPil.from_pretrained(
+            model_dir,
+            local_files_only=True,
         )
+
         _MODEL = AutoModelForDepthEstimation.from_pretrained(
-            model_dir, local_files_only=True, use_safetensors=True
+            model_dir,
+            local_files_only=True,
+            use_safetensors=True,
         )
+
         _MODEL.to("cpu")
         _MODEL.eval()
-    return _PROCESSOR, _MODEL
 
+    return _PROCESSOR, _MODEL
 
 def _normalise_depth(prediction):
     """Convert a 2-D prediction to an 8-bit grayscale image."""
