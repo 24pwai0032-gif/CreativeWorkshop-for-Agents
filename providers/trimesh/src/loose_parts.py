@@ -29,38 +29,62 @@ def _inside(point, triangles):
 
 def find(shape):
     """The pieces as lists of faces. A cavity is a loose surface as well, but belongs to the piece around it."""
-    pieces = graph.connected_components(shape.face_adjacency, nodes=np.arange(len(shape.faces)), min_len=1)
-    # A flap can touch along a corner only, so neighbours also count when they share a point.
-    group = np.empty(len(shape.faces), int)
-    for number, faces in enumerate(pieces):
-        group[faces] = number
-    first = np.full(len(shape.vertices), -1)
-    first[shape.faces.ravel()] = np.repeat(group, 3)
-    links = np.column_stack([np.repeat(group, 3), first[shape.faces.ravel()]])
-    joined = graph.connected_components(links, nodes=np.arange(len(pieces)), min_len=1)
-    pieces = [np.sort(np.concatenate([pieces[n] for n in numbers])) for numbers in joined]
+    # Welded vertices join faces across texture seams, even at a single shared corner.
+    labels = np.empty(len(shape.vertices), dtype=int)
+    for number, vertices in enumerate(graph.connected_components(shape.edges_unique)):
+        labels[vertices] = number
+    groups = labels[shape.faces[:, 0]]
+    order = np.argsort(groups, kind="stable")
+    pieces = np.split(order, np.flatnonzero(np.diff(groups[order])) + 1)
+    if len(pieces) == 1:
+        return pieces
+
+    # Only closed, consistently oriented surfaces can enclose a void. Compute
+    # signed volumes relative to a local origin for models far from the origin.
     triangles = shape.triangles
-    volume = [float(np.einsum("ij,ij->", triangles[f][:, 0], np.cross(triangles[f][:, 1], triangles[f][:, 2]))) / 6
-              for f in pieces]
-    facing = np.sign(sum(volume)) or 1
-    solids = [n for n in range(len(pieces)) if volume[n] * facing >= 0]
-    whole = {n: [pieces[n]] for n in solids}
-    for n in set(range(len(pieces))) - set(solids):
-        point = triangles[pieces[n][0]].mean(axis=0)
-        around = [m for m in solids if abs(volume[m]) > abs(volume[n]) and _inside(point, triangles[pieces[m]])]
-        if around:
-            whole[min(around, key=lambda m: abs(volume[m]))].append(pieces[n])
+    edges = shape.edges.reshape(-1, 3, 2)
+    volume = np.zeros(len(pieces))
+    bounds = np.empty((len(pieces), 2, 3))
+    for n, faces in enumerate(pieces):
+        points = triangles[faces]
+        bounds[n] = points.min(axis=(0, 1)), points.max(axis=(0, 1))
+        if len(faces) >= 4 and all(graph.is_watertight(edges[faces].reshape(-1, 2))):
+            a, b, c = (points - points[0, 0]).transpose(1, 0, 2)
+            volume[n] = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+
+    # Work from the outside in. Winding is relative to the nearest enclosing
+    # shell, so an unrelated, inverted part cannot change which surfaces join.
+    whole = {}
+    different = np.any(volume > 0) and np.any(volume < 0)
+    for n in np.argsort(-np.abs(volume), kind="stable"):
+        parent = None
+        if different and volume[n]:
+            inside = ((np.abs(volume) > abs(volume[n]))
+                      & (bounds[:, 0] < bounds[n, 0]).all(axis=1)
+                      & (bounds[:, 1] > bounds[n, 1]).all(axis=1))
+            point = triangles[pieces[n][0]].mean(axis=0)
+            candidates = sorted(np.flatnonzero(inside), key=lambda m: abs(volume[m]))
+            parent = next((m for m in candidates if _inside(point, triangles[pieces[m]])), None)
+        if parent in whole and volume[parent] * volume[n] < 0:
+            whole[parent].append(pieces[n])
         else:
-            whole[n] = [pieces[n]]           # a piece that is only written inside out
+            whole[n] = [pieces[n]]
     return [np.sort(np.concatenate(faces)) for faces in whole.values()]
 
 
 def write(mesh, shape, s, out, export):
     fmt, smallest, place = str(s.get("format", "stl")), float(s.get("smallest", 1)), str(s.get("place", "keep"))
+    if fmt not in ("stl", "3mf", "glb", "obj", "ply"):
+        raise ValueError("format must be stl, 3mf, glb, obj or ply")
+    if place not in ("keep", "ground"):
+        raise ValueError("place must be keep or ground")
+    if not 0 <= smallest <= 100:
+        raise ValueError("smallest must be a percentage from 0 to 100")
     pieces = find(shape)
     sizes = np.array([np.linalg.norm(np.ptp(shape.triangles[faces].reshape(-1, 3), axis=0)) for faces in pieces])
-    order = sorted(range(len(pieces)), key=lambda n: (-round(float(sizes[n]), 6), int(pieces[n][0])))
-    kept = [n for n in order if sizes[n] >= sizes.max() * smallest / 100]
+    order = sorted(range(len(pieces)), key=lambda n: (-sizes[n], pieces[n][0]))
+    cutoff = sizes.max() * (smallest / 100)
+    kept = [n for n in order if sizes[n] >= cutoff]
     if len(kept) > MOST:
         raise ValueError(f"the model falls into {len(kept)} pieces, and {MOST} is the most. Raise smallest to leave out "
                          "the crumbs, or run 3d.mesh.repair first if its triangles are not joined")
@@ -73,7 +97,7 @@ def write(mesh, shape, s, out, export):
                 move = -(low + high) / 2
                 move[up] = -low[up]
                 part.apply_translation(move)
-            made = export(part, work, fmt)["mesh"]
+            made = export(part, work, fmt, stable_plate=True)["mesh"]
             name = f"part-{number:02d}.{fmt}"
             with open(made["path"], "rb") as f:
                 archive.writestr(zipfile.ZipInfo(name, date_time=STAMP), f.read(), zipfile.ZIP_DEFLATED)

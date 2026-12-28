@@ -12,7 +12,8 @@ bin/cw run 3d.mesh.split-parts chair.glb --format glb -o chair.zip
 On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
 - `part-01` is the largest piece. `manifest.json` lists the size and the place
-  of each one.
+  of each one in the original model. Size is measured along the diagonal
+  of the box around each part. A single archive can hold up to 500 pieces.
 - By default a piece stays where it was, so that all of them still fit together.
   `--place ground` centres each piece and stands it on the floor, ready for a
   printing program.
@@ -22,6 +23,8 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 - The hollow inside a part stays with that part. It does not become a piece.
 - STL stores no colours. Choose `glb` for painted or textured models.
 
-Pieces that touch or overlap a little but were never joined count as separate.
+Pieces that share a vertex after matching corners by position stay together.
+For a hollow, the inner and outer surfaces need to be closed and face
+opposite directions.
 If a solid object falls into hundreds of pieces, its triangles are not joined:
 run `3d.mesh.repair` first.

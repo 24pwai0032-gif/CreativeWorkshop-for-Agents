@@ -661,6 +661,44 @@ class TrimeshTests(unittest.TestCase):
         self.assertEqual(picture.convert("RGB").getpixel((4, 4)), (255, 0, 0))
 
 
+    def test_split_keeps_the_shell_with_its_own_hollow_even_beside_a_larger_inverted_part(self):
+        shell = trimesh.creation.box((4, 4, 4))
+        inner = trimesh.creation.box((3, 3, 3))
+        inner.invert()
+        other = trimesh.creation.box((10, 10, 10))
+        other.invert()
+        kit = self.kit((shell, (0, 0, 0)), (inner, (0, 0, 0)), (other, (12, 0, 0)))
+        parts, listed, _ = self.pieces(kit)
+        self.assertEqual([row["faces"] for row in listed["parts"]], [12, 24])
+        self.assertAlmostEqual(parts["part-02.stl"].volume, 37)
+
+    def test_split_does_not_swallow_an_overlapping_or_open_part(self):
+        shell = trimesh.creation.box((4, 4, 4))
+        overlap = trimesh.creation.box()
+        overlap.invert()
+        flap = trimesh.Trimesh(vertices=[[0, 0, 1], [0, 1, 1], [1, 0, 1]], faces=[[0, 1, 2]])
+        for extra, at in [(overlap, (1.75, 0, 0)), (flap, (0, 0, 0))]:
+            with self.subTest(at=at):
+                kit = self.kit((shell, (0, 0, 0)), (extra, at))
+                _, _, props = self.pieces(kit)
+                self.assertEqual(props["count"], 2)
+
+    def test_split_3mf_archive_is_reproducible(self):
+        def archive():
+            info = self.invoke("3d.mesh.split-parts@1", {"format": "3mf"})["result"]["outputs"]["archive"]
+            with open(info["path"], "rb") as stream:
+                return stream.read()
+        self.assertEqual(archive(), archive())
+
+    def test_split_validates_settings_and_limits_outputs(self):
+        for key, value in [("format", "off"), ("place", "side"), ("smallest", 101), ("smallest", -1)]:
+            with self.subTest(key=key):
+                reply = self.invoke("3d.mesh.split-parts@1", {key: value})
+                self.assertIn(key, reply["error"]["message"])
+        parts = [(trimesh.creation.box(), (2 * n, 0, 0)) for n in range(501)]
+        self.assertIn("500", self.pieces(self.kit(*parts))[0])
+
+
 class SlicesTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
