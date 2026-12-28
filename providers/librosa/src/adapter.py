@@ -1,9 +1,10 @@
-"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, and pitch analysis."""
+"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis."""
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import warnings
 
 os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(sys.prefix, "numba-cache"))
 
@@ -93,10 +94,70 @@ def analyze_pitch(inp, s, out_dir):
                       "props": {"median_hz": median_hz, "voiced_frames": len(voiced)}}}
 
 
+# How often each of the 12 notes occurs in a key, from the tonic up (Albrecht and Shanahan, 2013). They name the
+# key of real recordings more often than Krumhansl and Kessler's ratings, which favour the key a fifth higher.
+MAJOR_PROFILE = np.array([0.238, 0.006, 0.111, 0.006, 0.137, 0.094, 0.016, 0.214, 0.009, 0.080, 0.008, 0.081])
+MINOR_PROFILE = np.array([0.220, 0.006, 0.104, 0.123, 0.019, 0.103, 0.012, 0.214, 0.062, 0.022, 0.061, 0.052])
+# Spelled the way key signatures usually are: E flat major and F sharp minor, not D sharp major or G flat minor.
+MAJOR_NAMES = ["C", "D\u266d", "D", "E\u266d", "E", "F", "F\u266f", "G", "A\u266d", "A", "B\u266d", "B"]
+MINOR_NAMES = ["C", "C\u266f", "D", "E\u266d", "E", "F", "F\u266f", "G", "G\u266f", "A", "B\u266d", "B"]
+KEY_RATE = 22050  # seven octaves of chroma from C1 fit below its Nyquist frequency
+
+
+def _camelot(tonic, scale):
+    """The DJ wheel: C major is 8B and A minor, its relative minor, is 8A; each fifth up adds one."""
+    major_tonic = tonic if scale == "major" else (tonic + 3) % 12
+    return f"{(7 * major_tonic + 7) % 12 + 1}{'B' if scale == 'major' else 'A'}"
+
+
+def analyze_key(inp, s, out_dir):
+    y, sr = _load(inp, out_dir)
+    if not len(y) or float(np.max(np.abs(y))) < 1e-4:
+        raise ValueError("no notes to analyse: the recording is silent")
+    if len(y) < sr:
+        raise ValueError(f"too short to tell the key: {len(y) / sr:.2f} s, it needs at least 1 second of music")
+    if sr != KEY_RATE:
+        y = librosa.resample(y, orig_sr=sr, target_sr=KEY_RATE)
+    # Drums carry no key and blur the notes. Separating them on the 36-bins-per-octave spectrum that chroma
+    # needs anyway is several times faster than on a full Fourier spectrum.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # under 1.6 s the lowest octave's filters are padded, which is fine
+        spectrum = np.abs(librosa.cqt(y, sr=KEY_RATE, fmin=librosa.note_to_hz("C1"), n_bins=7 * 36, bins_per_octave=36))
+    harmonic, _ = librosa.decompose.hpss(spectrum)
+    chroma = librosa.feature.chroma_cqt(C=harmonic, sr=KEY_RATE, bins_per_octave=36).mean(axis=1)
+    if not chroma.any() or np.ptp(chroma) < 1e-6:
+        raise ValueError("no notes to analyse: the recording has no clear pitch")
+    scores = []
+    for scale, profile, names in (("major", MAJOR_PROFILE, MAJOR_NAMES), ("minor", MINOR_PROFILE, MINOR_NAMES)):
+        for tonic in range(12):
+            r = float(np.corrcoef(chroma, np.roll(profile, tonic))[0, 1])
+            scores.append({"name": f"{names[tonic]} {scale}", "key": names[tonic], "scale": scale,
+                           "camelot": _camelot(tonic, scale), "score": round(r, 3)})
+    scores.sort(key=lambda k: -k["score"])  # stable: equal scores keep major before minor, C upwards
+    best = scores[0]
+    report = {
+        "key": best["key"],
+        "scale": best["scale"],
+        "name": best["name"],
+        "camelot": best["camelot"],
+        "confidence": round(max(0.0, best["score"]), 3),
+        "scores": [{k: v for k, v in entry.items() if k in ("name", "camelot", "score")} for entry in scores],
+        "duration_sec": round(float(len(y) / KEY_RATE), 3),
+        "sample_rate": int(sr),
+    }
+    out = os.path.join(out_dir, "key.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    return {"key": {"path": out, "format": "json",
+                    "props": {"name": report["name"], "camelot": report["camelot"],
+                              "confidence": report["confidence"]}}}
+
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
+    "audio.analyze.key": analyze_key,
 }
 
 
