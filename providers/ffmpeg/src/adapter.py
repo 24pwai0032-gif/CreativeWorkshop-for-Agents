@@ -1303,8 +1303,9 @@ def video_stabilize_deshake(inp, s, out_dir):
 # keeps it from being a command.
 _CAPTION_TEXT = {"srt": {}, "vtt": {"&": "&amp;", "<": "&lt;", ">": "&gt;"}, "ass": {"\\": "\\\u2060", "{": "\\{", "}": "\\}"}}
 _ASS_COMMANDS = r"\{[^{}]*\}|\\[Nn]"
+_CHARACTER_REFERENCE = r"(?:\w+|#\w+);"
 _CAPTION_COMMANDS = {
-    ".srt": (r"\{\\[^{}]*\}|\{[YyFfSsCcPp]:[^{}]*\}|&(?:\w+|#\w+);"
+    ".srt": (r"\{\\[^{}]*\}|\{[YyFfSsCcPp]:[^{}]*\}"
              r"|</?(?:[abiu]|br|big|center|code|div|em|font|lang|rb|rt|ruby|s|small|span|strike|strong|sub|sup|tt)(?:\s*/?>|\s+[a-z-]+\s*=[^<>]*>)"),
     ".vtt": r"</?[a-z][^<>]*>|<[\d:.]+>", ".ass": _ASS_COMMANDS, ".ssa": _ASS_COMMANDS}
 
@@ -1324,9 +1325,9 @@ def _shield_captions(text, ext, shields):
         return " " if char in "\r\n" else char.translate(hidden)
 
     def shield(caption):
-        if ext == ".vtt":
-            caption = re.sub(r"&(?:\w+|#\w+);", character, caption)
-        elif ext != ".srt":     # undo what is written for ASS above, and \h is a space that does not break
+        if ext in (".srt", ".vtt"):
+            caption = re.sub("&" + _CHARACTER_REFERENCE, character, caption)
+        else:     # undo what is written for ASS above, and \h is a space that does not break
             for written, char in ("\\\u2060", "\\"), ("\\{", "{"), ("\\}", "}"):
                 caption = caption.replace(written, shields[char])
             caption = caption.replace("\\h", "\u00a0")
@@ -1344,6 +1345,8 @@ def _shield_captions(text, ext, shields):
         elif not CUE_TIMES.match(line.strip()):
             lines[n] = shield(line)
     return "\n".join(lines)
+
+
 def video_subtitle_convert(inp, s, out_dir):
     fmt = s.get("format", "vtt")
     codec = {"srt": "srt", "vtt": "webvtt", "ass": "ass"}[fmt]
@@ -1358,6 +1361,11 @@ def video_subtitle_convert(inp, s, out_dir):
         _run(["-i", source, "-c:s", codec, out])
     with open(out, encoding="utf-8", newline="") as f:
         text = f.read()
+    if fmt == "srt" and shields:
+        # Escape shielded text that looks like markup. Actual styling tags from FFmpeg are already literal.
+        amp, left, right = (shields[char] for char in "&<>")
+        text = re.sub(rf"{amp}(?={_CHARACTER_REFERENCE})", "&amp;", text)
+        text = re.sub(rf"{left}(/?[A-Za-z][^{left}{right}\r\n]*){right}", r"&lt;\1&gt;", text)
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write(text.translate({ord(shield): _CAPTION_TEXT[fmt].get(char, char) for char, shield in shields.items()}))
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
@@ -1379,6 +1387,7 @@ def _track_subtitles(path, folder):
     text = _read_subtitles(path)
     shields = _free_characters(text)
     text = _shield_captions(text, ext, shields)
+    text = re.sub(rf"{shields['&']}(?={_CHARACTER_REFERENCE})", "&\u2060", text)
     copy = os.path.join(folder, f"track{ext}")
     with open(copy, "w", encoding="utf-8", newline="\n") as f:
         f.write(text.translate({ord(shield): char + "\u2060" * (char in "\\{<") for char, shield in shields.items()}))

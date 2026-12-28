@@ -2078,6 +2078,10 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertIn("\none\ntwo\nthree s\n", converted(srt.format("one<br>two<br/>three <strong>s</strong>{Y:i}"), "srt", "vtt"))
         self.assertIn("\nq hi\n", converted(vtt.format("<x>q</x> <v\nAli>hi</v>"), "vtt", "srt"))
         self.assertIn("\na  b \U0010ff00\n", converted(vtt.format("a&#10;&#10;b \U0010ff00"), "vtt", "srt"))
+        literal = "Click &lt;b&gt;Bold&lt;/b&gt; and &lt;br&gt; &amp;lt; <i>styled</i>"
+        subrip = converted(vtt.format(literal), "vtt", "srt")
+        self.assertIn(literal, subrip)
+        self.assertIn(literal, converted(subrip, "srt", "vtt"))
 
     def test_an_added_track_keeps_every_character(self):
         srt = "1\n00:00:00,000 --> 00:00:01,000\n{\\an8}C:\\new {x} a < b and c > d <i>it</i>\nR&D <3\n"
