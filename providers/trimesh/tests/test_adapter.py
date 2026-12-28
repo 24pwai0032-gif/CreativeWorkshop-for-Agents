@@ -530,6 +530,62 @@ class TrimeshTests(unittest.TestCase):
         self.assertGreaterEqual(total, 8)  # at least 4 per part
         self.assertLessEqual(total, 400)
 
+    def combine(self, first, second, **settings):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "3d.mesh.boolean@1", "settings": settings, "output_dir": out_dir,
+            "inputs": {"mesh": {"path": first}, "tool": {"path": second}}}})[0]
+        return reply["result"]["outputs"]["mesh"] if "result" in reply else reply["error"]["message"]
+
+    def solid(self, name, mesh, color=None):
+        path = os.path.join(self.tmp, name)
+        if color:
+            mesh.visual.vertex_colors = color
+        mesh.export(path)
+        return path
+
+    def test_boolean_volumes(self):
+        box = self.solid("box.stl", trimesh.creation.box((2, 2, 2)))
+        half = {"move": "1,0,0"}
+        for operation, volume in (("join", 12), ("cut", 4), ("overlap", 4)):
+            for fmt in ("glb", "obj", "stl", "ply", "3mf"):
+                made = self.combine(box, box, operation=operation, format=fmt, **half)
+                self.assertAlmostEqual(made["props"]["volume"], volume, places=4)
+                self.assertTrue(made["props"]["watertight"] and made["props"]["models_touch"], (operation, fmt))
+                self.assertAlmostEqual(abs(trimesh.load(made["path"], force="mesh").volume), volume, places=3)
+
+    def test_boolean_keeps_the_colours_on_both_sides_of_a_cut(self):
+        box = self.solid("red.glb", trimesh.creation.box((2, 2, 2)), [255, 0, 0, 255])
+        rod = self.solid("blue.glb", trimesh.creation.cylinder(0.5, 4), [0, 0, 255, 255])
+        mesh = trimesh.load(self.combine(box, rod, operation="cut")["path"], force="mesh")
+        self.assertEqual({tuple(color) for color in mesh.visual.vertex_colors.tolist()},
+                         {(255, 0, 0, 255), (0, 0, 255, 255)})
+        inside = np.hypot(*mesh.vertices[:, :2].T) < 0.6
+        walls = inside[mesh.faces].all(axis=1)
+        self.assertTrue((mesh.visual.vertex_colors[mesh.faces[walls]] == [0, 0, 255, 255]).all())
+
+    def test_boolean_scale_leaves_play_for_a_fitting_part(self):
+        box = self.solid("box.stl", trimesh.creation.box((4, 4, 4)))
+        peg = self.solid("peg.stl", trimesh.creation.box((1, 1, 1)))
+        self.assertAlmostEqual(self.combine(box, peg, operation="cut", scale=1.1)["props"]["volume"], 64 - 1.331, places=4)
+
+    def test_boolean_reads_a_model_written_inside_out(self):
+        wrong = trimesh.creation.box((2, 2, 2))
+        wrong.invert()
+        small = self.solid("small.stl", trimesh.creation.box((1, 1, 1)))
+        self.assertAlmostEqual(self.combine(self.solid("wrong.stl", wrong), small, operation="cut")["props"]["volume"], 7)
+
+    def test_boolean_says_why_it_cannot_work(self):
+        box = self.solid("box.stl", trimesh.creation.box((1, 1, 1)))
+        big = self.solid("big.stl", trimesh.creation.box((2, 2, 2)))
+        whole = trimesh.creation.box()
+        torn = self.solid("torn.stl", trimesh.Trimesh(whole.vertices, whole.faces[:-1], process=False))
+        self.assertIn("second model is not a closed solid", self.combine(box, torn))
+        self.assertIn("do not overlap", self.combine(box, box, operation="overlap", move="5,0,0"))
+        self.assertIn("nothing is left", self.combine(box, big, operation="cut"))
+        self.assertIn("three numbers", self.combine(box, big, move="1,2"))
+        self.assertFalse(self.combine(box, box, operation="cut", move="5,0,0")["props"]["models_touch"])
+
 
 if __name__ == "__main__":
     unittest.main()
