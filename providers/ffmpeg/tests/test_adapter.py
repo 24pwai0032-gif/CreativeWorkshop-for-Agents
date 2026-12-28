@@ -1888,6 +1888,31 @@ class FFmpegAdapterTests(unittest.TestCase):
         props = res["result"]["outputs"]["image"]["props"]
         self.assertEqual((props["width"], props["height"]), (320, 120))
 
+    def test_goes_to_the_right_picture_in_files_without_a_list_of_pictures(self):
+        clip = os.path.join(self.tmp, "brighter.mp4")       # every picture is a little brighter than the one before
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=black:size=64x48:rate=10:duration=40,geq=lum='20+N/2':cb=128:cr=128",
+                        "-f", "lavfi", "-i", "sine=duration=40:sample_rate=16000", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-qp", "4", "-g", "40", "-pix_fmt", "yuv420p", "-c:a", "aac", clip], check=True, capture_output=True)
+
+        def picture_numbers(path):
+            grays = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-an", "-vf", "scale=1:1,format=gray16le",
+                                             "-f", "rawvideo", "-"])
+            return [(int.from_bytes(grays[n:n + 2], "little") / 65535 * 219 + 16 - 20) * 2 for n in range(0, len(grays), 2)]
+
+        for ext in ("mp4", "ts", "m2ts", "flv", "mkv"):
+            path = os.path.join(self.tmp, f"brighter.{ext}")
+            if ext != "mp4":
+                subprocess.run([FFMPEG, "-y", "-i", clip, "-c", "copy", path], check=True, capture_output=True)
+            for at in (0, 1.5, 6, 36.5):
+                with self.subTest(ext=ext, at=at):
+                    trimmed = self.invoke("video.timeline.trim@1", "video", path, {"start": at, "end": at + 2})
+                    numbers = picture_numbers(trimmed["result"]["outputs"]["video"]["path"])
+                    self.assertAlmostEqual(len(numbers), 20, delta=1)
+                    self.assertAlmostEqual(numbers[0], at * 10, delta=3)
+                    still = self.invoke("video.frames.thumbnail@1", "video", path, {"time": at})
+                    self.assertAlmostEqual(picture_numbers(still["result"]["outputs"]["image"]["path"])[0], at * 10, delta=3)
+                    self.assertIn("result", self.invoke("video.analyze.color-scopes@1", "video", path, {"time": at}))
+
     def test_trim_rejects_reversed_times_but_zero_keeps_remainder(self):
         for cap, port, path in (("audio.edit.trim@1", "audio", self.audio), ("video.timeline.trim@1", "video", self.video)):
             bad = self.invoke(cap, port, path, {"start": 1, "end": 0.5})
