@@ -656,7 +656,9 @@ def audio_restore_dehum(inp, s, out_dir):
 def audio_restore_denoise(inp, s, out_dir):
     nr = float(s.get("reduction_db", 12))
     nf = float(s.get("noise_floor_db", -50))
-    return {"audio": _audio_filter(inp, f"afftdn=nr={nr}:nf={nf}", out_dir)}
+    late = 2 * (_probe(inp)["sample_rate"] // 80)  # samples: afftdn works in windows and lets the sound out this much later
+    af = f"apad=pad_len={late},afftdn=nr={nr}:nf={nf},atrim=start_sample={late},asetpts=PTS-STARTPTS"
+    return {"audio": _audio_filter(inp, af, out_dir)}
 
 
 def audio_synthesize_tone(spec_path, s, out_dir):

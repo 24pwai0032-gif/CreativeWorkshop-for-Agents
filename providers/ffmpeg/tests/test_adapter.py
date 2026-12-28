@@ -2492,6 +2492,20 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertEqual(props["sample_rate"], 16000)
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
 
+    def test_denoise_keeps_the_sound_in_time(self):
+        for rate in (8000, 44100, 48000):
+            with self.subTest(rate=rate):
+                beep = os.path.join(self.tmp, "beep.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"sine=500:r={rate}:d=0.5,volume=6,adelay=500,apad=whole_dur=1.5", "-c:a", "pcm_s16le", beep],
+                               check=True)
+                out = self.invoke("audio.restore.denoise@1", "audio", beep)["result"]["outputs"]["audio"]["path"]
+                with wave.open(out) as f:
+                    self.assertEqual(f.getnframes(), rate * 3 // 2)
+                    sound = array.array("h", f.readframes(f.getnframes()))
+                start = next(i for i, value in enumerate(sound) if abs(value) > 1600)
+                self.assertAlmostEqual(start / rate, 0.5, delta=0.002)
+
     def test_opus_from_mono_audio_at_a_high_bitrate(self):
         mono = os.path.join(self.tmp, "mono.wav")
         subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-ac", "1", mono],
