@@ -30,7 +30,7 @@ from PIL import (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
+from image_inputs import _float_to_16bit, _open, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 
 PROVIDER = "pillow"
@@ -1658,6 +1658,8 @@ def invoke(params):
         raise ValueError("Cannot preserve 16-bit color PNG samples. Convert to 8-bit explicitly before editing.")
     if not keeps_depth:
         image = _to_8bit(image)
+    elif image.mode == "F" and settings.get("format") != "tiff":    # only a TIFF can keep these as they are
+        image = _float_to_16bit(image)
     if capability in NEEDS_PIXELS and image.mode in ("RGB", "L") and _has_alpha(image):
         image = image.convert("RGBA" if image.mode == "RGB" else "LA")
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
