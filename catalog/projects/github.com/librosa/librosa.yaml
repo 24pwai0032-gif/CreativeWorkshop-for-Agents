@@ -20,4 +20,5 @@ selected_for:
 - audio.analyze.key
 - audio.analyze.pitch
 - audio.analyze.tempo
-notes: 'audio: Standard permissive music-analysis library for tempo, beats, onsets, pitch tracking and musical key.'
+- video.audio.sync
+notes: 'audio: Standard permissive music-analysis library for tempo, beats, onsets, pitch tracking, musical key and microphone synchronization.'

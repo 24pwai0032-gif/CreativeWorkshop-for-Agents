@@ -23,13 +23,17 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
+import color_look  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import subtitle_sync  # noqa: E402
+import sound_mix  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
 import camera_move as moves  # noqa: E402
+import auto_clip as clipping  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2592,6 +2596,26 @@ def _ass_script(cues, s, width, height):
     return "\n".join(lines) + "\n"
 
 
+
+def video_subtitle_sync(inp, s, out_dir, video=None):
+    if not video:
+        raise ValueError("give the video whose soundtrack the captions should follow")
+    subtitle = inp
+    inp = video
+    info = _probe(inp)
+    if not info["has_audio"]:
+        raise ValueError("the video has no sound, so the captions cannot be matched to speech")
+    text = _read_subtitles(subtitle)
+    synced, _scale, _offset, _changed = subtitle_sync.sync_subtitles(
+        FFMPEG, inp, text, float(s.get("max_offset", 30.0)), bool(s.get("correct_speed", True)))
+    name = subtitle_sync.output_name(subtitle)
+    out = os.path.join(out_dir, name)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(synced if synced.endswith("\n") else synced + "\n")
+    fmt = os.path.splitext(name)[1].lstrip(".")
+    return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
 def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     sub_path = subtitle or str(s.get("subtitles_path") or "").strip()
     info = _probe(inp)
@@ -3171,6 +3195,126 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
+
+def _color_look_samples(path, info, frames):
+    """Sample evenly spaced SDR frames as small rgb24 pictures."""
+    duration = max(float(info.get("duration") or 0), 0.04)
+    rate = frames / duration
+    filters = _sdr(info) + f"fps={rate:.6f},scale=64:64:flags=area,format=rgb24"
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+         "-i", path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(frames),
+         "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "-"],
+        capture_output=True,
+    )
+    if result.returncode or not result.stdout:
+        raise Stop("video.color-look-unreadable", "The video colors could not be sampled",
+                   "Check that the video decodes correctly")
+    return result.stdout, len(result.stdout) // (64 * 64 * 3)
+
+
+def _color_look_profile(path, frames):
+    info = _probe(path)
+    pixels, sampled = _color_look_samples(path, info, frames)
+    try:
+        return color_look.measure(pixels, sampled)
+    except ValueError as exc:
+        raise Stop("video.color-look-unreadable", str(exc), "Use a video with at least one picture") from exc
+
+
+def video_analyze_color_look_blueprint(inp, s, out_dir):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    profile = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(profile)
+    stage = os.path.join(out_dir, "color-look")
+    os.makedirs(stage, exist_ok=True)
+    blueprint = {
+        "version": 1,
+        "kind": "color-look-blueprint",
+        "look": color_look.public(profile),
+        "neutral_grade": {
+            "description": "the grade that gives neutral footage this look, baked into color-look.cube",
+            "contrast_curve": color_look.curve_report(transform),
+            "saturation_scale": round(transform["saturation"], 6),
+            "zone_casts_rgb": {k: [round(v, 6) for v in c] for k, c in transform["casts"].items()},
+        },
+        "lut": {"file": "color-look.cube", "size": size},
+    }
+    with open(os.path.join(stage, "color-look.json"), "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    color_look.write_cube(os.path.join(stage, "color-look.cube"), transform, size, "Color look")
+    out = os.path.join(out_dir, "color-look-blueprint.zip")
+    _pack_zip(stage, out)
+    return {"blueprint": {"path": out, "format": "zip",
+                          "props": {"format": "zip", "files": ["color-look.cube", "color-look.json"],
+                                    "lut_size": size}}}
+
+
+def _read_look_blueprint(path):
+    """Read a color look blueprint from its ZIP or from the JSON inside it."""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            names = [n for n in zf.namelist() if n.endswith("color-look.json")]
+            if not names:
+                raise ValueError("the ZIP has no color-look.json")
+            data = json.loads(zf.read(names[0]).decode("utf-8"))
+    else:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    if not isinstance(data, dict) or data.get("kind") != "color-look-blueprint":
+        raise ValueError("not a color look blueprint")
+    look = data["look"]
+    pct = {int(k): float(v) for k, v in look["luma"]["percentiles"].items()}
+    if any(p not in pct for p in color_look.CURVE_POINTS):
+        raise ValueError("missing luma percentiles")
+    zones = {}
+    for name in ("shadows", "midtones", "highlights"):
+        zone = look["zones"][name]
+        cast = [float(v) for v in zone.get("content_cast_rgb", zone["cast_rgb"])]
+        if len(cast) != 3:
+            raise ValueError("bad zone cast")
+        zones[name] = {"content_cast_rgb": cast, "cast_rgb": cast}
+    return {"_percentiles": pct, "saturation": float(look["saturation"]), "zones": zones}
+
+
+def video_color_match_look(inp, s, out_dir, reference):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    strength = max(0.0, min(1.0, float(s.get("strength", 1.0))))
+    if not os.path.isfile(reference):
+        raise Stop("video.color-look-missing", "The reference video or color look blueprint does not exist",
+                   "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint")
+    ref = None
+    try:
+        ref = _read_look_blueprint(reference)
+    except Exception:
+        ref = None
+    if ref is None:
+        try:
+            ref = _color_look_profile(reference, frames)
+        except Stop:
+            raise Stop("video.color-look-reference",
+                       "The reference is neither a readable video nor a color look blueprint",
+                       "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint") from None
+    source = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(ref, source, strength)
+    lut = os.path.join(out_dir, "matched-look.cube")
+    color_look.write_cube(lut, transform, size, "Matched color look")
+    ff_lut = re.sub(r"([\\':])", r"\\\1", lut.replace("\\", "/"))
+    ff_lut = re.sub(r"([\\'\[\],;])", r"\\\1", ff_lut)
+    out = os.path.join(out_dir, "matched-look.mp4")
+    info = _probe(inp, exclude_cover_art=True)
+    args = ["-i", inp, "-vf", _sdr(info) + f"lut3d=file={ff_lut}:interp=tetrahedral", "-map", "0:V:0"]
+    if info["has_audio"]:
+        args += ["-map", "0:a?", "-c:a", "copy"]
+    args += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", "-map_metadata", "-1", out]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 def _check_hls(stage, count):
     """Short clips can produce a master with no renditions even when encoding succeeds."""
     fix = "Try a longer video or use DASH"
@@ -3472,6 +3616,226 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+
+def _flag(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def video_analyze_find_clips(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video with a soundtrack")
+    if not info["has_audio"]:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so its speech and pauses cannot be found",
+                   "choose a video with a soundtrack, such as a podcast, interview or stream")
+    duration = float(info["duration"] or 0.0)
+    clips, summary = clipping.find_clips(FFMPEG, inp, duration, s)
+    if clips is None:
+        raise Stop("video.clip-silent", "the whole soundtrack is silent, so there is no speech to clip",
+                   "choose a video where someone is speaking, or lower silence_threshold_db")
+    report = {
+        "version": 1,
+        "kind": "clips",
+        "source_duration": round(duration, 3),
+        "speech": {
+            "speech_seconds": summary["speech_seconds"],
+            "speech_ratio": summary["speech_ratio"],
+        },
+        "silence": {
+            "pause_count": summary["pause_count"],
+            "silence_seconds": summary["silence_seconds"],
+            "silence_ratio": summary["silence_ratio"],
+            "pauses": summary["pauses"],
+        },
+        "clips": clips,
+    }
+    path = os.path.join(out_dir, "clips.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+    return {"clips": {"path": path, "format": "json", "props": {"count": len(clips),
+                                                                  "source_duration": round(duration, 3)}}}
+
+
+def video_timeline_auto_clip(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video to edit")
+    duration = float(info["duration"] or 0.0)
+    start = float(s.get("start", 0.0) or 0.0)
+    end_setting = float(s.get("end", 0.0) or 0.0)
+    end = duration if end_setting <= 0 else min(end_setting, duration)
+    if start < 0 or (end_setting > 0 and start >= end_setting) or start >= end:
+        raise Stop("video.invalid-range", "start must be earlier than end, and inside the video",
+                   "set start before end, or leave end at 0 to keep through the end")
+    remove_silence = _flag(s.get("remove_silence"), True)
+    punch_in = _flag(s.get("punch_in"), True)
+    normalize = _flag(s.get("normalize_audio"), True)
+    aspect = str(s.get("aspect_ratio", "keep"))
+    if not info["has_audio"] and remove_silence:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so pauses cannot be found and removed",
+                   "choose a video with a soundtrack, or set remove_silence to false")
+    window = end - start
+    segments = [(0.0, window)]
+    removed = 0.0
+    if info["has_audio"]:
+        levels, peak_db = clipping.envelope(FFMPEG, inp, start, window)
+        threshold = float(s.get("silence_threshold_db", -35.0))
+        if peak_db < threshold or not levels or max(levels) < threshold:
+            raise Stop("video.clip-silent", "the soundtrack of this window is silent, so there is no speech to edit",
+                       "choose a window where someone is speaking, or lower silence_threshold_db")
+        if remove_silence:
+            segments, _pauses, removed = clipping.kept_segments(
+                levels, threshold, float(s.get("min_silence", 0.5)), float(s.get("padding", 0.12)), window)
+            if not segments:
+                raise Stop("video.clip-silent", "removing pauses would leave nothing, because this window is silent",
+                           "choose a window where someone is speaking")
+    width, height = info["width"], info["height"]
+    filters = []
+    for index, (seg_start, seg_end) in enumerate(segments):
+        a, b = start + seg_start, start + seg_end
+        zoom = clipping.PUNCH_ZOOM if punch_in and index % 2 == 1 else 1.0
+        picture = f"[0:v]trim=start={a:.4f}:end={b:.4f},setpts=PTS-STARTPTS"
+        if zoom > 1.0:
+            picture += (f",scale=trunc(iw*{zoom}/2)*2:trunc(ih*{zoom}/2)*2:flags=lanczos,"
+                        f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2")
+        picture += ",setsar=1,format=yuv420p[v%d]" % index
+        filters.append(picture)
+        if info["has_audio"]:
+            filters.append(f"[0:a:0]aresample=async=1:first_pts=0,atrim=start={a:.4f}:end={b:.4f},asetpts=PTS-STARTPTS[a%d]" % index)
+    count = len(segments)
+    if info["has_audio"]:
+        joined = "".join(f"[v{i}][a{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=1[vc][ac]")
+    else:
+        joined = "".join(f"[v{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=0[vc]")
+    shape, _ow, _oh = clipping.aspect_filter(aspect, width, height)
+    filters.append(f"[vc]{shape}[vout]" if shape else "[vc]null[vout]")
+    out = os.path.join(out_dir, "auto-clip.mp4")
+    if info["has_audio"]:
+        filters.append("[ac]anull[aout]")
+    args = ["-i", inp, "-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if info["has_audio"]:
+        args += ["-map", "[aout]"]
+    staged = os.path.join(out_dir, "auto-clip-edit.mp4") if normalize and info["has_audio"] else out
+    args += _video_encode_args() + [staged]
+    _run(args)
+    if staged != out:
+        measured = clipping.loudness_measure(FFMPEG, staged) or {}
+        try:
+            current = float(measured.get("input_i"))
+        except (TypeError, ValueError):
+            current = None
+        if current is None or not math.isfinite(current) or current <= -70:
+            os.replace(staged, out)
+        else:
+            gain = clipping.TARGET_LUFS - current
+            ceiling = 10 ** (clipping.TARGET_PEAK_DB / 20)
+            level = (f"volume={gain:.2f}dB,aresample=192000,"
+                     f"alimiter=limit={ceiling:.4f}:level=false:attack=1:release=50,"
+                     f"aresample={info['sample_rate']}")
+            _run(["-i", staged, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", level,
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out], even_frame=False)
+            os.remove(staged)
+    result = _video_out(out, "mp4")
+    result["props"].update({
+        "segments": count,
+        "removed_seconds": round(removed, 3),
+        "window_start": round(start, 3),
+        "window_end": round(end, 3),
+        "aspect_ratio": aspect,
+    })
+    return {"video": result}
+
+
+def _sound_video_info(path, role):
+    if not os.path.isfile(path):
+        raise Stop("video.sound-missing", f"The {role} file does not exist", "Choose an existing video file")
+    info = _probe(path)
+    if not info["has_audio"]:
+        raise Stop("video.sound-no-audio", f"The {role} video has no audio stream",
+                   "Choose a video that has sound, or add sound to it first")
+    return info
+
+
+def video_analyze_sound_blueprint(inp, s, out_dir):
+    info = _sound_video_info(inp, "input")
+    blueprint = sound_mix.analyze(FFMPEG, inp, info)
+    path = os.path.join(out_dir, "sound-blueprint.json")
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    props = {
+        "lufs": blueprint["loudness"]["lufs"],
+        "true_peak_db": blueprint["loudness"]["true_peak_db"],
+        "tone": blueprint["profile"]["tone"],
+        "loudness_class": blueprint["profile"]["loudness_class"],
+        "pacing": blueprint["pacing"]["style"],
+    }
+    return {"blueprint": {"path": path, "format": "json", "props": props}}
+
+
+def _sound_reference(reference, blueprint):
+    """Pick the reference profile: a saved blueprint wins when it is one, otherwise the reference video."""
+    if blueprint:
+        try:
+            return sound_mix.read_blueprint(blueprint)
+        except Exception:
+            if not reference:
+                raise Stop("video.sound-blueprint-invalid", "The blueprint is not a sound blueprint",
+                           "Supply the JSON written by video.analyze.sound-blueprint") from None
+    if not reference:
+        raise Stop("video.sound-reference-missing", "No reference video or sound blueprint was given",
+                   "Supply a reference video, or a sound blueprint from video.analyze.sound-blueprint")
+    try:
+        return sound_mix.read_blueprint(reference)
+    except Exception:
+        pass
+    info = _sound_video_info(reference, "reference")
+    return sound_mix.analyze(FFMPEG, reference, info)
+
+
+def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
+    strength = max(0.0, min(1.0, float(s.get("strength", 0.85))))
+    info = _sound_video_info(inp, "source")
+    if not info["has_video"]:
+        raise Stop("video.missing-picture", "No picture found in the source", "Choose a video")
+    target = _sound_reference(reference, blueprint)
+    source = sound_mix.analyze(FFMPEG, inp, info)
+    move = sound_mix.plan(source, target, strength)
+    codec = info["video_codec"]
+    fmt = "webm" if codec in ("vp8", "vp9") else "mp4" if codec in ("h264", "hevc", "mpeg4", "av1") else "mov"
+    out = os.path.join(out_dir, f"matched-mix.{fmt}")
+    picture = ["-c:v", "copy"]
+    flags = ["-movflags", "+faststart"] if fmt != "webm" else []
+    audio_codec = ["-c:a", "libopus", "-b:a", "192k"] if fmt == "webm" else ["-c:a", "aac", "-b:a", "192k"]
+    if strength == 0.0:
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0"] + picture + ["-c:a", "copy"] + flags + [out]
+    else:
+        # Tone shaping changes loudness too, so measure the shaped sound before setting the final gain.
+        shaped = os.path.join(out_dir, "shaped.wav")
+        tone = sound_mix.eq_filters(move["eq_db"])
+        _run(["-i", inp, "-map", "0:a:0"] + (["-af", ",".join(tone)] if tone else [])
+             + ["-c:a", "pcm_f32le", shaped], even_frame=False)
+        shaped_lufs = sound_mix.loudness(FFMPEG, shaped)["lufs"]
+        move = sound_mix.plan(source, target, strength, shaped_lufs)
+        chain = "aresample=async=1:first_pts=0," + sound_mix.process_filters(move, float(info["duration"] or 0.0))
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0", "-af", chain] + picture + audio_codec + \
+            flags + [out]
+    _run(args, even_frame=False)
+    result = _video_out(out, fmt)
+    result["props"].update({
+        "strength": strength,
+        "gain_db": move["gain_db"],
+        "eq_db": move["eq_db"],
+    })
+    return {"video": result}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3506,16 +3870,21 @@ HANDLERS = {
     "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
+    "video.analyze.color-look-blueprint": ("video", video_analyze_color_look_blueprint),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.find-clips": ("video", video_analyze_find_clips),
     "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
+    "video.analyze.sound-blueprint": ("video", video_analyze_sound_blueprint),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
     "video.audio.mix-in": ("video", video_audio_mix_in),
     "video.audio.mute": ("video", video_audio_mute),
     "video.audio.replace": ("video", video_audio_replace),
+    "video.audio.match-mix": ("video", video_audio_match_mix),
     "video.color.adjust": ("video", video_color_adjust),
+    "video.color.match-look": ("video", video_color_match_look),
     "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
@@ -3539,7 +3908,9 @@ HANDLERS = {
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
+    "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
+    "video.timeline.auto-clip": ("video", video_timeline_auto_clip),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),

@@ -1,4 +1,4 @@
-"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, and SVG export."""
+"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, SVG export and icon fonts."""
 import io
 import json
 import os
@@ -15,6 +15,9 @@ from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import icon_font  # noqa: E402
 
 PROVIDER = "fonttools"
 
@@ -429,8 +432,14 @@ HANDLERS = {
 }
 
 
+def convert_icon_font(inputs, s, out_dir):
+    return icon_font.convert(inputs["icons"]["path"], (inputs.get("codes") or {}).get("path"), s, out_dir, _set_names)
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap == "vector.convert.icon-font":
+        return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     _require_single(params["inputs"]["font"]["path"])
@@ -440,7 +449,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": fontTools.__version__,
-            "bindings": [f"{k}@1" for k in HANDLERS]}
+            "bindings": [f"{k}@1" for k in [*HANDLERS, "vector.convert.icon-font"]]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -467,7 +476,7 @@ def main():
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"fonttools does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
-            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid font file")
+            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid font file, or a ZIP of SVG icons for an icon font")
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
 

@@ -77,6 +77,7 @@ selected_for:
 - video.subtitle.add-track
 - video.subtitle.burn-in
 - video.subtitle.convert
+- video.subtitle.sync
 - video.timeline.apply-edit-blueprint
 - video.timeline.change-speed
 - video.timeline.loop
