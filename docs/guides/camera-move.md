@@ -16,4 +16,4 @@ A still picture is held for `duration` seconds (default 3) and written as an MP4
 - `custom-path` needs 2 to 64 keyframes with increasing `t` in seconds. Each keyframe may set `x` and `y` (where the camera looks, 0 to 1, default 0.5), `zoom` (1 to 8) and `rotation` (degrees clockwise, -45 to 45). The camera glides between them and holds before the first and after the last.
 - Sound from a video is kept by default. Set `--preserve_audio false` to drop it. Images and silent videos produce silent clips.
 
-The picture must be at least 32 pixels on each side. Whip pans add a short motion blur. Rotation and fisheye zoom in slightly so the corners stay filled.
+The picture must be at least 32 pixels on each side. Whip pans add a short motion blur. Rotation and fisheye zoom in slightly so the corners stay filled. Fisheye starts with straight lines and gradually increases the lens distortion. Use `ease-in` to delay the bend or `ease-out` to bring it in early.

@@ -2562,6 +2562,35 @@ class CameraMoveTests(unittest.TestCase):
                 frame = self.frames(self.render(bright, preset="fisheye", strength=1)["path"], width, height)[-1]
                 self.assertGreater(min(frame), 240)
 
+    def test_fisheye_easing_changes_when_the_picture_bends(self):
+        # An off-centre marker moves inward as the lens distortion increases.
+        still = os.path.join(self.tmp, "off-centre.png")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=320x240,drawbox=x=245:y=110:w=16:h=20:color=white:t=fill",
+                        "-frames:v", "1", still], check=True)
+        centres = {}
+        for easing in ("ease-in", "ease-out"):
+            video = self.render(still, port="image", preset="fisheye", strength=0.8, duration=1, fps=10, easing=easing)
+            centres[easing] = [self.blob(frame)["cx"] for frame in self.frames(video["path"])]
+        self.assertAlmostEqual(centres["ease-in"][0], centres["ease-out"][0], delta=1)
+        self.assertGreater(centres["ease-in"][5], centres["ease-out"][5] + 2)
+        self.assertGreater(centres["ease-in"][0], centres["ease-in"][-1] + 4)
+
+    def test_full_camera_path_fits_the_windows_command_line(self):
+        from unittest.mock import patch
+        import adapter
+
+        keys = [{"t": 2 * i / 63, "x": 0.48 + i / 1400, "y": 0.46 + i / 1100,
+                 "zoom": 1.1 + i / 100, "rotation": 7 * i / 63} for i in range(64)]
+        settings = {"preset": "custom-path", "keyframes": keys, "fps": 10}
+        with patch.object(adapter, "_run", wraps=adapter._run) as run:
+            video = adapter.video_effects_camera_move(self.silent, settings, self.tmp)["video"]
+        command = subprocess.list2cmdline([FFMPEG, "-hide_banner", "-y", "-nostdin", *run.call_args.args[0]])
+        self.assertLess(len(command), 32767)
+        frames = self.frames(video["path"])
+        self.assertEqual(len(frames), 20)
+        self.assertGreater(self.blob(frames[-1])["w"], self.blob(frames[0])["w"] + 12)
+
     def test_custom_path_follows_zoom_and_look_at_keyframes(self):
         keys = [{"t": 0, "zoom": 1, "x": 0.5}, {"t": 2, "zoom": 2, "x": 0.7}]
         frames = self.frames(self.render(preset="custom-path", keyframes=keys, easing="linear")["path"])

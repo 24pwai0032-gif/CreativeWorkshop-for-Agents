@@ -1054,21 +1054,6 @@ def video_color_spotlight(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
-
-def _camera_number(settings, key, default, low, high):
-    value = settings.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise Stop("video.camera-setting", f"{key} must be a number", f"Give {key} a number from {low:g} to {high:g}")
-    if not low <= value <= high:
-        raise Stop("video.camera-setting", f"{key} must be from {low:g} to {high:g}, got {value!r}",
-                   f"Give {key} a number from {low:g} to {high:g}")
-    return float(value)
-
-
-def _escape_expr(expr):
-    return expr.replace(",", "\\,")
-
-
 def _camera_picture_frames(source):
     """Distinguish a still image from an animation by decoding up to two frames."""
     result = subprocess.run(
@@ -1086,18 +1071,10 @@ def image_effects_camera_move(inp, s, out_dir):
 
 def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     preset = s.get("preset", "crash-zoom-in")
-    if preset not in moves.PRESETS:
-        raise Stop("video.camera-preset", f"Unknown camera move {preset!r}",
-                   "Use one of: " + ", ".join(moves.PRESETS))
     easing = s.get("easing")
-    if easing is not None and easing not in moves.EASINGS:
-        raise Stop("video.camera-easing", f"Unknown easing {easing!r}",
-                   "Use one of: " + ", ".join(moves.EASINGS))
-    strength = _camera_number(s, "strength", 0.5, 0, 1)
-    fps = _camera_number(s, "fps", 30, 1, 120)
+    strength = s.get("strength", 0.5)
+    fps = s.get("fps", 30)
     preserve_audio = s.get("preserve_audio", True)
-    if not isinstance(preserve_audio, bool):
-        raise Stop("video.camera-setting", "preserve_audio must be true or false", "Use true or false")
 
     keyframes = None
     given_keys = s.get("keyframes", [])
@@ -1130,7 +1107,7 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
             raise Stop("video.missing-picture", "No picture could be read from the input", "Choose another picture")
         still = frames == 1
     if still:
-        length = _camera_number(s, "duration", 3, 0.2, 60)
+        length = s.get("duration", 3)
     else:
         length = info["duration"]
         if not length or length <= 0:
@@ -1188,10 +1165,13 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     ]
     if move.rotation != "0":
         chain.append(f"rotate=a='({move.rotation})*PI/180':ow=iw:oh=ih:c=black")
-    if preset == "fisheye" and strength > 0:
-        chain.append(
-            f"lenscorrection=k1={moves.FISHEYE_K1 * strength:.6f}:k2={moves.FISHEYE_K2 * strength:.6f}:i=bilinear"
-        )
+    if move.fisheye and strength > 0:
+        # sendcmd evaluates each coefficient at the frame time T. Escape
+        # expression commas for both the filter and command parsers.
+        amount = re.sub(r"\bt\b", "T", move.fisheye).replace(",", r"\\,")
+        chain += [f"sendcmd=c='0 [expr] lenscorrection k1 {moves.FISHEYE_K1}*{amount},"
+                  f"[expr] lenscorrection k2 {moves.FISHEYE_K2}*{amount}'",
+                  "lenscorrection=i=bilinear"]
     if (canvas_w, canvas_h) != (work_w, work_h):
         chain.append(f"crop={work_w}:{work_h}:(iw-{work_w})/2:(ih-{work_h})/2")
     chain.append(f"scale={width}:{height}:flags=lanczos")
@@ -1205,15 +1185,21 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     keep_audio = not image_input and preserve_audio and info["has_audio"]
     if keep_audio:
         args += ["-map", "0:a:0?"]
-    args += ["-vf", filters, "-t", f"{length:.6f}",
+    args += ["-t", f"{length:.6f}",
              "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
              "-movflags", "+faststart"]
     if keep_audio:
         args += ["-c:a", "aac", "-b:a", "192k"]
     else:
         args += ["-an"]
-    _run(args + [out])
+    # A 64-key path can exceed the entire Windows command line limit.
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        graph = os.path.join(work, "camera.ffgraph")
+        with open(graph, "w", encoding="utf-8") as stream:
+            stream.write(filters)
+        _run(args + ["-/filter:v", graph, out], even_frame=False)
     return {"video": _video_out(out, "mp4")}
+
 
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))

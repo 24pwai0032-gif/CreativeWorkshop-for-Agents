@@ -13,7 +13,6 @@ PRESETS = (
     "whip-pan-left", "whip-pan-right", "pan-left", "pan-right", "tilt-up", "tilt-down",
     "handheld", "dutch-angle", "fisheye", "custom-path",
 )
-EASINGS = ("linear", "ease-in", "ease-out", "ease-in-out", "expo-in", "expo-out")
 DEFAULT_EASING = {
     "crash-zoom-in": "expo-in",
     "crash-zoom-out": "expo-out",
@@ -34,26 +33,8 @@ def _num(value):
     return "0" if text in ("-0", "") else text
 
 
-def ease(name, p):
-    """Ease a progress p from 0 to 1."""
-    p = min(1.0, max(0.0, p))
-    if name == "linear":
-        return p
-    if name == "ease-in":
-        return p * p
-    if name == "ease-out":
-        return 1 - (1 - p) * (1 - p)
-    if name == "ease-in-out":
-        return p * p * (3 - 2 * p)
-    if name == "expo-in":
-        return 0.0 if p <= 0 else 2 ** (10 * (p - 1))
-    if name == "expo-out":
-        return 1.0 if p >= 1 else 1 - 2 ** (-10 * p)
-    raise ValueError(f"unknown easing {name!r}")
-
-
 def ease_expr(name, p):
-    """The same easing as an FFmpeg expression, with p an expression clamped to 0..1."""
+    """Ease the FFmpeg progress expression p, clamped to 0..1."""
     if name == "linear":
         return f"({p})"
     if name == "ease-in":
@@ -85,15 +66,10 @@ def _lerp(a, b, e):
 class Move:
     """Expressions for zoom, look-at point and rotation, plus extras such as blur or fisheye."""
 
-    def __init__(self, zoom="1", x="0.5", y="0.5", rotation="0", blur=False, fisheye=None, reach=None):
+    def __init__(self, zoom="1", x="0.5", y="0.5", rotation="0", blur=False, fisheye=None):
         self.zoom, self.x, self.y, self.rotation = zoom, x, y, rotation
         self.blur = blur
         self.fisheye = fisheye      # expression for the fisheye amount, 0..1
-        self.reach = reach          # how far the look-at point travels, for checking the path stays inside
-
-
-def _pan(axis_from, axis_to, e):
-    return _lerp(axis_from, axis_to, e)
 
 
 def build(preset, strength, easing, duration, keyframes=None):
@@ -127,9 +103,9 @@ def build(preset, strength, easing, duration, keyframes=None):
         left_to_right = preset in ("whip-pan-right", "pan-right")
         if preset in ("whip-pan-left", "whip-pan-right", "pan-left", "pan-right"):
             a, b = (0.5 - travel, 0.5 + travel) if left_to_right else (0.5 + travel, 0.5 - travel)
-            return Move(zoom=_num(zoom), x=_pan(a, b, e), blur=whip)
+            return Move(zoom=_num(zoom), x=_lerp(a, b, e), blur=whip)
         a, b = (0.5 + travel, 0.5 - travel) if preset == "tilt-up" else (0.5 - travel, 0.5 + travel)
-        return Move(zoom=_num(zoom), y=_pan(a, b, e))
+        return Move(zoom=_num(zoom), y=_lerp(a, b, e))
 
     if preset == "handheld":
         zoom = 1 + 0.12 * s
