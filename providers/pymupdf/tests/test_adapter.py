@@ -1086,6 +1086,79 @@ class InterleaveTests(AdapterTestCase):
                 self.assertIn(message, self.interleave(*inputs)["error"]["message"])
 
 
+class ChapterTests(AdapterTestCase):
+    def split(self, source, depth=1):
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-bookmarks@1", "settings": {"depth": depth},
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+        }})[0]
+
+    def book(self, outline):
+        path = os.path.join(self.tmp, "book.pdf")
+        with fitz.open() as doc:
+            for number in range(1, 7):
+                page = doc.new_page(width=300 + number, height=400)
+                page.insert_text((40, 70), f"Sheet {number}")
+                if number == 3:
+                    page.set_rotation(90)
+            doc.set_toc(outline)
+            doc.save(path)
+        return path
+
+    def test_chapters_keep_front_matter_order_and_nested_destinations(self):
+        path = self.book([[1, "../Start", 2], [2, "Tools", 3], [1, "Finish", 5], [1, "Index", 5]])
+        for depth, ranges in [(1, [(1, 1), (2, 4), (5, 6)]), (2, [(1, 1), (2, 2), (3, 4), (5, 6)])]:
+            reply = self.split(path, depth)
+            self.assertNotIn("error", reply)
+            archive = reply["result"]["outputs"]["archive"]
+            with zipfile.ZipFile(archive["path"]) as bundle, fitz.open(path) as original:
+                chapters = json.loads(bundle.read("manifest.json"))["chapters"]
+                self.assertEqual([(c["first_page"], c["last_page"]) for c in chapters], ranges)
+                self.assertEqual(chapters[-1]["titles"], ["Finish", "Index"])
+                for i, chapter in enumerate(chapters, 1):
+                    label = (chapter["titles"] or ["Front matter"])[0].lstrip("./")
+                    self.assertEqual(chapter["file"], f"{i:04d} - {label}.pdf")
+                    with fitz.open(stream=bundle.read(chapter["file"]), filetype="pdf") as part:
+                        self.assertEqual(len(part), chapter["last_page"] - chapter["first_page"] + 1)
+                        for page in part:
+                            before = original[chapter["first_page"] - 1 + page.number]
+                            self.assertEqual(page.get_text(), before.get_text())
+                            self.assertEqual(page.rect, before.rect)
+                            self.assertEqual(page.get_pixmap().samples, before.get_pixmap().samples)
+                        if depth == 1 and i == 2:
+                            self.assertEqual(part.get_toc(), [[1, "../Start", 1], [2, "Tools", 2]])
+
+    def test_chapter_links_keep_rotated_targets_and_omit_other_chapters(self):
+        path = os.path.join(self.tmp, "linked.pdf")
+        with fitz.open(self.book([[1, "Chapter", 2], [1, "End", 5]])) as doc:
+            for page, top in ((2, 40), (5, 100)):
+                doc[1].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(10, top, 100, top + 20),
+                                    "page": page, "to": fitz.Point(30, 75)})
+            doc.save(path)
+        with fitz.open(path) as doc:
+            expected = doc[1].get_links()[0]
+        result = self.split(path)["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(result["path"]) as bundle:
+            with fitz.open(stream=bundle.read("0002 - Chapter.pdf"), filetype="pdf") as part:
+                link, = part[0].get_links()
+                self.assertEqual((link["page"], link["from"], link["to"]), (1, expected["from"], expected["to"]))
+
+    def test_repeated_titles_and_out_of_order_bookmarks(self):
+        path = self.book([[1, "Café", 4], [1, "Café", 1], [1, "///", 6]])
+        result = self.split(path)["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(result["path"]) as bundle:
+            self.assertEqual(bundle.namelist(), ["0001 - Café.pdf", "0002 - Café.pdf",
+                                                "0003 - Chapter.pdf", "manifest.json"])
+            chapters = json.loads(bundle.read("manifest.json"))["chapters"]
+            self.assertEqual([c["first_page"] for c in chapters], [1, 4, 6])
+
+    def test_no_useful_break_and_invalid_depth_leave_no_archive(self):
+        for outline, depth in [([], 1), ([[1, "Only", 1]], 1), ([[1, "First", 1]], 0)]:
+            reply = self.split(self.book(outline), depth)
+            self.assertIn("error", reply)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "chapters.zip")))
+
+
 class BookmarkTests(AdapterTestCase):
     def bookmarks(self, source, **settings):
         return self.call({"method": "invoke", "params": {

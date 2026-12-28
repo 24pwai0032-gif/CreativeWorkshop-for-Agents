@@ -10,11 +10,14 @@ import time
 import unittest
 import zipfile
 
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.areaPen import AreaPen
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib import TTCollection, TTFont, newTable
+from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -509,6 +512,211 @@ class FontToolsTests(unittest.TestCase):
                 out = self.invoke(cap)["result"]["outputs"]["font"]["path"]
                 with TTFont(out) as font:
                     self.assertEqual(font["head"].modified, modified)
+
+    def drawn(self, name, letters, grid=1000, curves="ttf", fea="", axes=None):
+        """A small font: every character is a box as wide as the number given for it."""
+        names = {char: f"g{ord(char):04X}" for char in letters}
+        order = [".notdef", *names.values()]
+        builder = FontBuilder(grid, isTTF=curves == "ttf")
+        builder.setupGlyphOrder(order)
+        builder.setupCharacterMap({ord(char): glyph for char, glyph in names.items()})
+        widths = {".notdef": grid // 2, **{names[char]: width for char, width in letters.items()}}
+        shapes = {}
+        for glyph, width in widths.items():
+            pen = TTGlyphPen(None) if curves == "ttf" else T2CharStringPen(width, None)
+            pen.moveTo((0, 0))
+            for point in ((0, grid // 2), (width, grid // 2), (width, 0)):
+                pen.lineTo(point)
+            pen.closePath()
+            shapes[glyph] = pen.glyph() if curves == "ttf" else pen.getCharString()
+        if curves == "ttf":
+            builder.setupGlyf(shapes)
+        else:
+            builder.setupCFF("Boxes", {}, shapes, {})
+        builder.setupHorizontalMetrics({glyph: (width, 0) for glyph, width in widths.items()})
+        builder.setupHorizontalHeader(ascent=grid * 8 // 10, descent=-grid // 5)
+        builder.setupOS2(sTypoAscender=grid * 8 // 10, usWinAscent=grid, usWinDescent=grid // 5)
+        builder.setupNameTable({"familyName": name, "styleName": "Regular"})
+        builder.setupPost()
+        if fea:
+            addOpenTypeFeaturesFromString(builder.font, fea)
+        if axes:
+            builder.setupFvar(axes, [])
+        path = os.path.join(self.tmp, f"{name}.{curves}")
+        builder.save(path)
+        return path
+
+    def combine(self, font, other, **settings):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "font.merge.combine@1", "settings": settings, "output_dir": out_dir,
+            "inputs": {"font": {"path": font}, "other": {"path": other}}}})[0]
+        return reply["result"]["outputs"]["font"] if "result" in reply else reply["error"]["message"]
+
+    def widths(self, path):
+        with TTFont(path) as font:
+            return {chr(code): font["hmtx"][glyph][0] * 1000 / font["head"].unitsPerEm
+                    for code, glyph in font.getBestCmap().items()}
+
+    def test_combine_adds_only_what_the_main_font_lacks(self):
+        latin = self.drawn("Latin", {"A": 600, "1": 500})
+        urdu = self.drawn("Urdu", {"A": 111, "1": 222, "\u067e": 700, "\u06cc": 800})
+        made = self.combine(latin, urdu)
+        self.assertEqual(made["props"]["added_characters"], 2)
+        self.assertEqual(self.widths(made["path"]), {"A": 600, "1": 500, "\u067e": 700, "\u06cc": 800})
+        with TTFont(made["path"]) as font:
+            self.assertEqual(font["name"].getDebugName(1), "Latin")
+
+    def test_combine_joins_different_grids_and_curves(self):
+        latin = self.drawn("Latin", {"A": 600})
+        greek = self.drawn("Greek", {"\u03b1": 1024}, grid=2048, curves="otf")
+        for scale, width in ((1, 500), (1.5, 750)):
+            made = self.combine(latin, greek, scale=scale)
+            self.assertAlmostEqual(self.widths(made["path"])["\u03b1"], width, delta=1)
+            self.assertEqual(self.widths(made["path"])["A"], 600)
+        widths = self.widths(self.combine(greek, latin)["path"])
+        self.assertEqual({char: round(width) for char, width in widths.items()}, {"A": 600, "\u03b1": 500})
+
+    def test_combine_keeps_joining_letters_of_both_scripts(self):
+        latin = self.drawn("Latin", {"f": 300, "i": 200, "\ufb01": 450}, fea="feature liga { sub g0066 g0069 by gFB01; } liga;")
+        arabic = self.drawn("Arabic", {"\u0628": 700, "\ufe91": 300}, fea="languagesystem arab dflt;\n"
+                            "feature init { script arab; sub g0628 by gFE91; } init;")
+        with TTFont(self.combine(latin, arabic)["path"]) as font:
+            features = {record.FeatureTag for record in font["GSUB"].table.FeatureList.FeatureRecord}
+            scripts = {record.ScriptTag for record in font["GSUB"].table.ScriptList.ScriptRecord}
+        self.assertLessEqual({"liga", "init"}, features)
+        self.assertIn("arab", scripts)
+
+    @staticmethod
+    def rules(font, tag, script, language=None):
+        """The characters that each feature starts from, for text in this script and language."""
+        table = font[tag].table
+        script = next(r.Script for r in table.ScriptList.ScriptRecord if r.ScriptTag == script)
+        system = next((r.LangSys for r in script.LangSysRecord if r.LangSysTag == language), script.DefaultLangSys)
+        chars, found = {glyph: chr(code) for code, glyph in font.getBestCmap().items()}, {}
+        for record in (table.FeatureList.FeatureRecord[i] for i in system.FeatureIndex):
+            for lookup in (table.LookupList.Lookup[i] for i in record.Feature.LookupListIndex):
+                for rule in lookup.SubTable:
+                    glyphs = getattr(rule, "ligatures", None) or getattr(rule, "mapping", None) or rule.Coverage.glyphs
+                    found.setdefault(record.FeatureTag, set()).update(chars[glyph] for glyph in glyphs)
+        return found
+
+    def test_combine_keeps_kerning_and_ligatures_in_every_script_and_language(self):
+        fea = "languagesystem DFLT dflt; {} feature kern {{ pos g0041 g0054 -80; }} kern; feature liga {{ sub g0066 g0069 by gFB01; }} liga;"
+        letters = {"A": 600, "T": 500, "f": 300, "i": 200, "\ufb01": 450}
+        # The second font brings rules for Latin, or for Latin in Japanese text, that the first has none for.
+        japanese = self.drawn("Japanese", {"\u4e00": 1000, "\u4e8c": 1000}, fea="languagesystem DFLT dflt; languagesystem latn dflt; "
+                              "languagesystem latn JAN; languagesystem kana dflt; feature kern { pos g4E00 g4E8C -40; } kern; "
+                              "feature liga { sub g4E00 g4E8C by g4E8C; } liga;")
+        for own in ("", "languagesystem latn dflt;"):
+            latin = self.drawn("Latin", letters, fea=fea.format(own))
+            for order in ((latin, japanese), (japanese, latin)):
+                with self.subTest(own=own, order=order), TTFont(self.combine(*order)["path"]) as font:
+                    for script, language in (("DFLT", None), ("latn", None), ("latn", "JAN "), ("kana", None)):
+                        self.assertEqual(self.rules(font, "GPOS", script, language)["kern"], {"A", "\u4e00"})
+                        self.assertEqual(self.rules(font, "GSUB", script, language)["liga"], {"f", "\u4e00"})
+
+    def test_combine_keeps_the_kerning_of_old_fonts(self):
+        paths = []
+        for name, pair in (("Latin", "AT"), ("Greek", "\u0391\u03a4")):
+            paths.append(self.drawn(name, dict.fromkeys(pair, 600)))
+            with TTFont(paths[-1]) as font:
+                table = KernTable_format_0(apple=False)
+                table.coverage, table.version, table.tupleIndex = 1, 0, None
+                table.kernTable = {tuple(font.getBestCmap()[ord(char)] for char in pair): -80}
+                font["kern"] = newTable("kern")
+                font["kern"].version, font["kern"].kernTables = 0, [table]
+                font.save(paths[-1])
+        with TTFont(self.combine(*paths)["path"]) as font:
+            self.assertNotIn("kern", font)
+            self.assertEqual(self.rules(font, "GPOS", "DFLT")["kern"], {"A", "\u0391"})
+
+    def test_combine_keeps_vertical_text(self):
+        latin = self.drawn("Latin", {"A": 600})
+        for curves in ("ttf", "otf"):
+            japanese = self.drawn("Japanese", {"\u4e00": 1000}, curves=curves)
+            with TTFont(japanese) as font:
+                builder = FontBuilder(font=font)
+                builder.setupVerticalMetrics(dict.fromkeys(font.getGlyphOrder(), (1000, 80)))
+                builder.setupVerticalHeader(ascent=500, descent=-500)
+                font.save(japanese)
+            with self.subTest(curves=curves), TTFont(self.combine(latin, japanese)["path"]) as font:
+                self.assertEqual(set(font["vmtx"].metrics), set(font.getGlyphOrder()))
+                latin_glyph, japanese_glyph = (font.getBestCmap()[ord(char)] for char in "A\u4e00")
+                self.assertEqual(font["vmtx"][latin_glyph][0], 1000)
+                # Both boxes are 500 high. One hangs from the 580 its font gives it, the other from the usual 800.
+                self.assertEqual(font["vmtx"][japanese_glyph], (1000, 80 if curves == "ttf" else 300))
+
+    def test_combine_keeps_the_licences_of_both(self):
+        paths = []
+        for name in ("Latin", "Greek"):
+            paths.append(self.drawn(name, {name[0] if name == "Latin" else "\u03b1": 500}))
+            with TTFont(paths[-1]) as font:
+                font["name"].setName(f"Licence of {name}", 13, 3, 1, 0x409)
+                font.save(paths[-1])
+        with TTFont(self.combine(*paths)["path"]) as font:
+            self.assertEqual(font["name"].getDebugName(13), "Licence of Latin\nLicence of Greek")
+
+    def test_combine_preserves_localized_rights_when_subsetting(self):
+        latin = self.drawn("Latin", {"A": 500})
+        greek = self.drawn("Greek", {"α": 500})
+        for path, name in ((latin, "Latin"), (greek, "Greek")):
+            with TTFont(path) as font:
+                font["name"].setName(f"Licence of {name}", 13, 3, 1, 0x409)
+                font["name"].setName(f"Licence de {name}", 13, 3, 1, 0x40C)
+                if path == greek:
+                    font["name"].setName("Άδεια", 13, 3, 1, 0x408)
+                font.save(path)
+        with TTFont(self.combine(latin, greek, unicodes="U+03B1")["path"]) as font:
+            names = font["name"]
+            self.assertEqual(str(names.getName(13, 3, 1, 0x409)), "Licence of Latin\nLicence of Greek")
+            self.assertEqual(str(names.getName(13, 3, 1, 0x40C)), "Licence de Latin\nLicence de Greek")
+            self.assertEqual(str(names.getName(13, 3, 1, 0x408)), "Άδεια")
+
+    def test_combine_is_repeatable(self):
+        latin = self.drawn("Latin", {"A": 600})
+        greek = self.drawn("Greek", {"α": 500})
+        for index, path in enumerate((latin, greek)):
+            with TTFont(path, recalcTimestamp=False) as font:
+                font["head"].created = 3700000000 + index
+                font["head"].modified = 3800000000 + index
+                font.save(path)
+        for fmt in ("ttf", "woff", "woff2"):
+            with self.subTest(fmt=fmt):
+                paths = [self.combine(latin, greek, format=fmt)["path"] for _ in range(2)]
+                with TTFont(paths[0]) as merged:
+                    self.assertEqual(merged["head"].created, 3700000000)
+                    self.assertEqual(merged["head"].modified, 3800000001)
+                with open(paths[0], "rb") as first, open(paths[1], "rb") as second:
+                    self.assertEqual(first.read(), second.read())
+
+    def test_combine_limits_ranges_and_rejects_collections(self):
+        latin = self.drawn("Latin", {"A": 600})
+        greek = self.drawn("Greek", {"α": 500})
+        for codes in ("U+10FFFF-110000", "U+06FF-0600"):
+            self.assertIn("must look like", self.combine(latin, greek, unicodes=codes))
+        mixed = self.combine(latin, greek, unicodes="U+0000-10FFFF")
+        self.assertEqual(self.widths(mixed["path"]), {"A": 600, "α": 500})
+        path = os.path.join(self.tmp, "pair.ttc")
+        with TTCollection() as collection:
+            collection.fonts = [TTFont(latin), TTFont(greek)]
+            collection.save(path)
+        self.assertIn("collection of 2 fonts", self.combine(latin, path))
+
+    def test_combine_settings(self):
+        latin = self.drawn("Latin", {"A": 600})
+        mixed = self.drawn("Mixed", {"\u0628": 700, "\u03b1": 400})
+        made = self.combine(latin, mixed, unicodes="U+0600-06FF", family="House Font", format="woff2")
+        self.assertEqual(set(self.widths(made["path"])), {"A", "\u0628"})
+        with TTFont(made["path"]) as font:
+            self.assertEqual((font.flavor, font["name"].getDebugName(1)), ("woff2", "House Font"))
+
+    def test_combine_says_why_it_cannot_work(self):
+        latin = self.drawn("Latin", {"A": 600})
+        self.assertIn("nothing to add", self.combine(latin, latin))
+        self.assertIn("must look like", self.combine(latin, self.drawn("More", {"B": 5}), unicodes="arabic"))
+        variable = self.drawn("Flex", {"B": 500}, axes=[("wght", 100, 400, 900, "Weight")])
+        self.assertIn("font.instance.static", self.combine(latin, variable))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import sys
 import unicodedata
 import zlib
@@ -9,14 +10,17 @@ import zlib
 import fontTools
 from fontTools import subset as ft_subset
 from fontTools.fontBuilder import FontBuilder
+from fontTools.merge import Merger, Options as MergeOptions
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.qu2cuPen import Qu2CuPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import combine_layout  # noqa: E402
 import icon_font  # noqa: E402
 
 PROVIDER = "fonttools"
@@ -419,6 +423,121 @@ def instance_static(inp, s, out_dir):
                                "bytes": os.path.getsize(out)}}}
 
 
+def _prepare_part(font, name, characters=None):
+    """A static font with curves that TrueType can hold, reduced to the characters when given."""
+    if "fvar" in font:
+        raise ValueError(f"the {name} font is variable. Pick one weight with font.instance.static first")
+    if "glyf" not in font and "CFF " not in font:
+        raise ValueError(f"the {name} font has no outlines that can be combined, such as a font of colour pictures")
+    if characters is not None:
+        options = ft_subset.Options()
+        options.layout_features = ["*"]         # joining, ligatures and marks travel with the letters
+        options.name_IDs, options.notdef_outline, options.hinting = ["*"], True, False
+        subsetter = ft_subset.Subsetter(options=options)
+        subsetter.populate(unicodes=characters)
+        subsetter.subset(font)
+
+
+def _as_truetype(font):
+    """Redraw PostScript curves as TrueType ones, which both parts must share."""
+    if "glyf" in font:
+        return
+    glyphs, drawn = font.getGlyphSet(), {}
+    for glyph_name in font.getGlyphOrder():
+        pen = TTGlyphPen(None)
+        glyphs[glyph_name].draw(Cu2QuPen(pen, max_err=font["head"].unitsPerEm / 1000, reverse_direction=True))
+        drawn[glyph_name] = pen.glyph()
+    advances = {glyph_name: advance for glyph_name, (advance, _) in font["hmtx"].metrics.items()}
+    for tag in ("CFF ", "VORG"):
+        if tag in font:
+            del font[tag]
+    builder = FontBuilder(font=font)
+    builder.isTTF = True
+    font.sfntVersion = "\x00\x01\x00\x00"
+    builder.setupGlyf(drawn)
+    builder.setupHorizontalMetrics({glyph_name: (advance, getattr(drawn[glyph_name], "xMin", 0))
+                                    for glyph_name, advance in advances.items()})
+    builder.setupMaxp()
+
+
+def _in_ranges(available, wanted):
+    """Intersect requested ranges with the actual characters without expanding large ranges."""
+    if not wanted:
+        return available
+    selected = set()
+    for item in re.split(r"[,\s]+", wanted):
+        match = re.fullmatch(r"(?:U\+|0x)?([0-9a-f]{1,6})(?:-(?:U\+|0x)?([0-9a-f]{1,6}))?", item, re.I)
+        if match:
+            start = int(match[1], 16)
+            end = int(match[2] or match[1], 16)
+            if 0 <= start <= end <= 0x10FFFF:
+                if start == end:
+                    if start in available:
+                        selected.add(start)
+                else:
+                    selected.update(code for code in available if start <= code <= end)
+                continue
+        raise ValueError(f"unicodes must look like U+0600-06FF,U+0750-077F, not {wanted!r}")
+    return selected
+
+
+def merge_combine(inp, s, out_dir, other):
+    fmt = str(s.get("format", "ttf"))
+    wanted = str(s.get("unicodes", "") or "").strip()
+    with TTFont(inp, recalcTimestamp=False) as main, TTFont(other, recalcTimestamp=False) as added:
+        have = set(main.getBestCmap() or {})
+        if not have:
+            raise ValueError("the main font has no characters that text can use")
+        extra = _in_ranges(set(added.getBestCmap() or {}) - have, wanted)
+        if not extra:
+            raise ValueError("the second font has none of the characters asked for that the main font lacks, "
+                             "so there is nothing to add")
+        created = min(main["head"].created, added["head"].created)
+        modified = max(main["head"].modified, added["head"].modified)
+        for part in (main, added):
+            combine_layout.kerning_to_gpos(part)
+        rights = combine_layout.rights(main, added)
+        _prepare_part(main, "main")
+        _prepare_part(added, "second", extra)
+        for part in (main, added):
+            heights = combine_layout.origins(part)
+            _as_truetype(part)
+            combine_layout.hang(part, heights)
+            part.flavor = None
+        # The second font's hints refer to its original grid and glyph indices.
+        for tag in ("cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH"):
+            if tag in added:
+                del added[tag]
+        grid = main["head"].unitsPerEm
+        size = round(grid * float(s.get("scale", 1)))
+        if added["head"].unitsPerEm != size:
+            scale_upem(added, size)
+        added["head"].unitsPerEm = grid
+        combine_layout.prepare(main, added)
+        options = MergeOptions()
+        options.drop_tables = ["DSIG", "BASE", "MATH", "FFTM", "PCLT", "meta"]
+        merged = Merger(options=options).merge([main, added])
+        combine_layout.sort_features(merged)
+        for key, texts in rights.items():
+            merged["name"].setName("\n".join(texts), *key)
+    # The merger normally stamps the result with the wall clock.
+    merged["head"].created = created
+    merged["head"].modified = modified
+    lost = (have | extra) - set(merged.getBestCmap() or {})
+    if lost:
+        raise RuntimeError(f"{len(lost)} characters did not fit in the combined font")
+    family = str(s.get("family", "") or "").strip()
+    if family:
+        _set_names(merged, family, _name(merged, 17) or _name(merged, 2) or "Regular")
+    out = os.path.join(out_dir, f"font.{fmt}")
+    merged.flavor = None if fmt == "ttf" else fmt
+    merged.recalcTimestamp = False
+    merged.save(out)
+    return {"font": {"path": out, "format": fmt,
+                     "props": {"format": fmt, "characters": len(have | extra), "added_characters": len(extra),
+                               "glyphs": len(merged.getGlyphOrder()), "bytes": os.path.getsize(out)}}}
+
+
 HANDLERS = {
     "font.convert.web": convert_web,
     "font.convert.desktop": convert_desktop,
@@ -428,6 +547,7 @@ HANDLERS = {
     "font.inspect.coverage": inspect_coverage,
     "font.inspect.metadata": inspect_metadata,
     "font.instance.static": instance_static,
+    "font.merge.combine": merge_combine,
     "font.subset.characters": subset_characters,
 }
 
@@ -442,9 +562,14 @@ def invoke(params):
         return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
-    _require_single(params["inputs"]["font"]["path"])
-    return {"outputs": HANDLERS[cap](params["inputs"]["font"]["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+    inputs = params["inputs"]
+    _require_single(inputs["font"]["path"])
+    other = {}
+    if cap == "font.merge.combine":
+        other["other"] = inputs["other"]["path"]
+        _require_single(other["other"])
+    return {"outputs": HANDLERS[cap](inputs["font"]["path"], params.get("settings") or {},
+                                     params["output_dir"], **other)}
 
 
 def describe(_params):
