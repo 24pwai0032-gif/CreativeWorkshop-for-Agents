@@ -290,10 +290,11 @@ class Pipeline:
             kind = self.registry.type_for_file(path, wanted)
             if not os.path.isfile(path):
                 raise _error("input.not-found", f"no file at {path}", "check the path")
+            if wanted == "Image" and kind == "RawImage":
+                raise _error("wire.type-mismatch", f"{path} is RawImage, but {recipe['name']} takes Image", DEVELOP_RAW)
             if wanted != "Any" and kind != wanted:
-                fix = DEVELOP_RAW if kind == "RawImage" and wanted == "Image" else "pass a file of the right type"
                 raise _error("wire.type-mismatch", f"{path} is {kind or 'an unknown type'}, but "
-                             f"{recipe['name']} takes {wanted}", fix)
+                             f"{recipe['name']} takes {wanted}", "pass a file of the right type")
             refs.append(self.store.put(path, kind or "Any"))
         return refs
 
