@@ -341,7 +341,10 @@ def brightness_contrast(image, s):
         if brightness != 1.0:
             im = ImageEnhance.Brightness(im).enhance(brightness)
         if contrast != 1.0:
-            im = ImageEnhance.Contrast(im).enhance(contrast)
+            # Contrast turns around the average brightness. Hidden pixels must not move it.
+            stat = _visible_stat(image, im.convert("L"))
+            middle = int((stat.mean[0] if stat else 0) + 0.5)
+            im = Image.blend(Image.new("L", im.size, middle).convert(im.mode), im, contrast)
         return im
 
     return _on_color(image, _op)
