@@ -83,6 +83,20 @@ def _run(args, cwd=None, *, even_frame=True):
     return proc.stderr
 
 
+def _seek(info, at):
+    """Arguments before the input that go to a time in seconds, and the seconds that are then still to be left out.
+
+    Camcorder and broadcast files have no list of their pictures. FFmpeg then lands behind the time, and leaves out
+    everything up to the next complete picture. So go to an earlier place, and read from there.
+    """
+    if at <= 0:         # even going to the very start can leave out pictures
+        return [], 0
+    if info["exact_seek"]:
+        return ["-ss", str(at)], 0
+    ahead = max(0.0, at - 30)
+    return ["-ss", f"{ahead:.6f}"] if ahead else [], at - ahead
+
+
 def _measure(path):
     """Seconds of media in a file whose header has no duration: read every packet, decode none."""
     proc = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-i", path, "-map", "0:v?", "-map", "0:a?",
@@ -145,6 +159,8 @@ def _probe(path, *, exclude_cover_art=False):
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     elif "Duration: N/A" in text:  # browser and live recordings never go back to write it
         info["duration"] = _measure(path)
+    source = re.search(r"^Input #0, (\S+), from", text, re.MULTILINE)
+    info["exact_seek"] = not source or source.group(1) not in ("mpegts", "mpeg", "ogg", "flv")
     vm = re.search(r"Stream #\d+:\d+[^:]*: Video:.*?,\s*([1-9]\d{0,4})x([1-9]\d{0,4})\b", text)
     if vm:
         info["has_video"] = True
@@ -1431,13 +1447,13 @@ def video_frames_thumbnail(inp, s, out_dir):
     width = int(s.get("width", 0))
     out = os.path.join(out_dir, "thumbnail.png")
     vf_parts = []
-    args = []
     info = _probe(inp)
-    if t >= 0:
-        args += ["-ss", str(t)]
-    else:
+    before, rest = _seek(info, t) if t >= 0 else ([], 0)
+    if rest:
+        vf_parts.append(f"trim=start={rest:.6f}")
+    if t < 0:
         vf_parts.append("thumbnail=n=30")
-    args += _picture(inp, info)
+    args = [*before, *_picture(inp, info)]
     if look := _sdr(info) + _square(info):
         vf_parts.append(look.rstrip(","))
     if width > 0:
@@ -1804,7 +1820,10 @@ def video_timeline_cut_out(inp, s, out_dir):
 def video_timeline_trim(inp, s, out_dir):
     start, end = _trim_times(inp, s)
     out = os.path.join(out_dir, "video.mp4")
-    args = ["-ss", str(start), "-i", inp]
+    before, rest = _seek(_probe(inp), start)
+    args = [*before, "-i", inp]
+    if rest:
+        args += ["-ss", f"{rest:.6f}"]
     if end > start:
         args += ["-t", f"{end - start:.4f}"]
     args += _video_encode_args() + [out]
@@ -2680,7 +2699,10 @@ def video_analyze_color_scopes(inp, s, out_dir):
     width = max(1, round(_shown_width(info) * factor))
     height = max(1, round(info["height"] * factor))
     vf = _sdr(info) + f"scale={width}:{height}:flags=area,format=rgb24"
-    cmd = [FFMPEG, "-nostdin", "-v", "error", "-ss", str(at), "-i", inp, "-map", "0:V:0",
+    before, rest = _seek(info, at)
+    if rest:
+        vf = f"trim=start={rest:.6f},{vf}"
+    cmd = [FFMPEG, "-nostdin", "-v", "error", *before, "-i", inp, "-map", "0:V:0",
            "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "pipe:1"]
     rgb = subprocess.check_output(cmd)
     if len(rgb) != 3 * width * height:
