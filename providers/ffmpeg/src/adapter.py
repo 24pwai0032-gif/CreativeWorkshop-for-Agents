@@ -433,8 +433,14 @@ def audio_edit_remove_silence(inp, s, out_dir):
     dur = float(s.get("min_duration", 0.3))
     af = f"silenceremove=start_periods=1:start_threshold={thr}dB:stop_periods=-1:stop_duration={dur}:stop_threshold={thr}dB"
     out = _audio_filter(inp, af, out_dir)
-    if not _probe(out["path"])["duration"]:
-        raise ValueError(f"nothing in this recording is louder than {thr:g} dB, so nothing would be left. Lower threshold_db")
+    if not out["props"]["duration"]:
+        # The duration is reported to hundredths. Count one byte per sample, even for floating-point WAVs.
+        samples = subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", out["path"],
+                                           "-t", "0.01", "-ac", "1", "-f", "u8", "-"], stderr=subprocess.PIPE)
+        if not samples:
+            os.remove(out["path"])
+            raise ValueError(f"nothing in this recording is louder than {thr:g} dB, so nothing would be left. Lower threshold_db")
+        out["props"]["duration"] = len(samples) / out["props"]["sample_rate"]
     return {"audio": out}
 
 
