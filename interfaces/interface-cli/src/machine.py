@@ -3,6 +3,7 @@ import difflib
 import errno
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -371,20 +372,17 @@ def _parse(args, registry):
             i += 1
     block = registry.block(words[0]) if words and settings else None
     for name, value in settings.items():
-        kind = block["settings"].get(name, {}).get("type") if block else None
-        if block and name not in block["inputs"] and kind != "string":
-            if kind in ("number", "integer") and NUMBER.fullmatch(value.strip()):
-                settings[name] = _number(value.strip(), kind)
-                continue
-            if kind in ("number", "integer") and ":" in value:  # YAML 1.1 would read 1:1 as 61, in base 60
-                spec = block["settings"][name]
+        if not block or name in block["inputs"]:
+            continue
+        spec = block["settings"].get(name, {})
+        try:
+            settings[name] = _parse_cli_setting_value(value, spec.get("type"))
+        except (yaml.YAMLError, ValueError):
+            if spec.get("type") in ("integer", "number"):
                 fix = (f"{name} is {spec['description']}" if spec.get("description")
                        else f"type one number, for example --{name} {spec.get('default', 1)}")
                 raise _error("setting.invalid", f"{name} takes one number, got {value.strip()!r}", fix)
-            try:
-                settings[name] = yaml.safe_load(value)
-            except yaml.YAMLError:
-                raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
+            raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
     options["settings"] = settings
     return words, options
 
@@ -393,11 +391,20 @@ def _parse(args, registry):
 NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
-def _number(text, kind):
+def _parse_cli_setting_value(value, setting_type):
+    if setting_type == "string":
+        return value
+    if setting_type not in ("number", "integer"):
+        return yaml.safe_load(value)
+    text = value.strip()
+    if not NUMBER.fullmatch(text):
+        raise ValueError(text)
     if re.fullmatch(r"[-+]?\d+", text):
-        return int(text)
+        return int(text, 10)
     number = float(text)
-    return int(number) if kind == "integer" and number.is_integer() else number
+    if not math.isfinite(number):
+        raise ValueError(text)
+    return int(number) if setting_type == "integer" and number.is_integer() else number
 
 
 def _expand(word):

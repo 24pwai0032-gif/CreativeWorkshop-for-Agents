@@ -474,6 +474,13 @@ class Errors(unittest.TestCase):
                 self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 0)
                 self.assertIn(shown, out.getvalue())
 
+    def test_cli_rejects_non_decimal_and_non_finite_numbers(self):
+        for text in ("0x10", "1_0", ".inf", "1e999", "nan"):
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as err:
+                args = ["plan", "image.geometry.crop", FIXTURE, "--aspect", text]
+                self.assertEqual(self.s["interface"].main(args), 1)
+                self.assertIn(f"aspect takes one number, got '{text}'", err.getvalue())
+
     def test_cli_refuses_a_ratio_or_clock_time_for_a_number(self):
         cli = self.s["interface"]
         for args, hint in ((["image.geometry.crop", "--aspect", "1:1"], "1 is square"),
