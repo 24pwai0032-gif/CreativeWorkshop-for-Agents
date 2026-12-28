@@ -535,7 +535,9 @@ def audio_effects_reverb(inp, s, out_dir):
 def audio_format_channels(inp, s, out_dir):
     ch = int(s.get("channels", 1))
     out = os.path.join(out_dir, "audio.wav")
-    _run(["-i", inp, "-vn", "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
+    # For 32-bit recordings FFmpeg adds the channels up without making room for the sum, so say that 1 is the loudest.
+    mix = f"aresample=out_chlayout={'mono' if ch == 1 else 'stereo'}:rematrix_maxval=1"
+    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 

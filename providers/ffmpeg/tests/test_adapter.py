@@ -2058,6 +2058,22 @@ class FFmpegAdapterTests(unittest.TestCase):
             good = self.invoke(cap, port, path, {"start": 1, "end": 0})
             self.assertAlmostEqual(good["result"]["outputs"][port]["props"]["duration"], 1, delta=0.1)
 
+    def test_mixing_channels_is_as_loud_at_every_bit_depth(self):
+        for source, channels in (("stereo", 1), ("5.1", 1), ("5.1", 2), ("mono", 2)):
+            peaks = []
+            for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
+                path = os.path.join(self.tmp, f"mix-{codec}.wav")
+                subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"sine=frequency=440:duration=1,volume=18dB,aformat=cl={source}",
+                                "-c:a", codec, path], check=True, capture_output=True)
+                res = self.invoke("audio.format.channels@1", "audio", path, {"channels": channels})
+                raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["audio"]["path"],
+                                               "-f", "f32le", "-"])
+                peaks.append(max(array.array("f", raw)))
+            with self.subTest(source=source, channels=channels):
+                self.assertLessEqual(max(peaks), 1)
+                self.assertAlmostEqual(peaks[0], peaks[1], delta=0.01)
+                self.assertAlmostEqual(peaks[0], peaks[2], delta=0.01)
+
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)
