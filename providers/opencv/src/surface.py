@@ -80,11 +80,17 @@ class Clip:
         x, y = int(video.get(cv2.CAP_PROP_SAR_NUM)), int(video.get(cv2.CAP_PROP_SAR_DEN))
         if video.get(cv2.CAP_PROP_ORIENTATION_META) % 180 == 90:
             x, y = y, x
-        self.sar = f"{x}/{y}" if min(x, y) > 0 else "1/1"
+        if min(x, y) <= 0:
+            x, y = 1, 1
+        self.sar = f"{x}/{y}"
         video.release()
         if not ok:
             raise DecodeError("no picture could be read from this file")
         self.path, self.size = path, (first.shape[1], first.shape[0])
+        # Full-size thumbnails use square pixels, ignoring differences below 1% as rounding.
+        aspect = x / y
+        shown = round(self.size[0] * aspect)
+        self.display_width = shown if shown and abs(aspect - 1) >= 0.01 else self.size[0]
         about = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True,
                                encoding="utf-8", errors="replace").stderr
         if "Input #0, mov," in about:

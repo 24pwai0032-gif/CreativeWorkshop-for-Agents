@@ -375,6 +375,27 @@ class RemoveObject(unittest.TestCase):
                 self.assertLess(np.abs(frame.astype(float) - before)[rest].mean(), 4)
         source.release()
 
+    def test_remove_uses_the_box_on_a_full_size_thumbnail(self):
+        import surface
+        source, empty, where, _ = self.shot("squeezed.avi")
+        video = os.path.join(self.dir, "wide.mkv")
+        still = os.path.join(self.dir, "still.png")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", source, "-vf", "setsar=2/1",
+                        "-c:v", "ffv1", video], check=True)
+        # Read the walker's box from a still rendered at the video's displayed width.
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", video, "-vf", "scale=iw*sar:ih,setsar=1",
+                        "-frames:v", "1", still], check=True)
+        image = cv2.imread(still)
+        self.assertEqual(image.shape[:2], (270, 960))
+        y, x = np.nonzero(np.all(image == (110, 60, 25), axis=2))
+        box = f"{x.min() - 6},{y.min() - 5} {x.max() + 7},{y.max() + 6}"
+        result, frames = self.run_on(video, box=box)
+        self.assertNotIn("code", result)
+        self.assertEqual(len(frames), self.COUNT)
+        self.assertEqual(surface.Clip(result["path"]).sar, "2/1")
+        for i in (0, 18, 35):
+            self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 9)
+
     def test_it_can_be_marked_in_any_frame_and_keeps_the_sound(self):
         import surface
         silent, empty, where, _ = self.shot("middle.avi")

@@ -3,8 +3,8 @@
 `video.restore.remove-object` takes one moving person or thing out of a shot. The gap shows the real background,
 taken from the other frames of the same shot, so signs, lettering and walls come back as they were.
 
-1. Take a still from a moment when nobody else touches the person, and read two opposite corners of a box around
-   them, feet and shadow included:
+1. Take a full-size still at a moment when nobody else touches the person. Use the pixel coordinates on that still
+   to mark two opposite corners of a box around them, feet and shadow included.
 
    ```bash
    bin/cw run video.frames.thumbnail street.mp4 --time 1.5 -o still.png

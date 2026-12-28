@@ -29,7 +29,7 @@ class Crowded(Unsuitable):
     pass
 
 
-def area(text, size):
+def area(text, size, display_width):
     """Two opposite corners of a box, as x,y pairs. Up to 1 they are shares of the picture, otherwise pixels."""
     numbers = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text)]
     if len(numbers) != 4:
@@ -37,6 +37,8 @@ def area(text, size):
     box = np.float64(numbers).reshape(2, 2)
     if np.abs(box).max() <= 1:
         box *= size
+    else:
+        box[:, 0] *= size[0] / display_width
     low, high = np.clip(box.min(0), 0, size), np.clip(box.max(0), 0, size)
     if (high - low).min() < 0.005 * max(size):
         raise ValueError("the box is outside the picture or too small")
@@ -334,7 +336,7 @@ def fill(picture, plate, known, move, hole, unit):
 
 def remove(path, settings, out_dir):
     clip = Clip(path)
-    box = area(settings["box"], clip.size)
+    box = area(settings["box"], clip.size, clip.display_width)
     scale = min(1.0, WORK_SIDE / max(clip.size))
     small = tuple(max(1, round(side * scale)) for side in clip.size)
     grow = np.diag([small[0] / clip.size[0], small[1] / clip.size[1], 1.0])
