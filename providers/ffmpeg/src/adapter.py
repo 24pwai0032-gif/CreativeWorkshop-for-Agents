@@ -2315,6 +2315,62 @@ def video_timeline_split_scenes(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
 
 
+CHAPTER_LINE = re.compile(r"^[^\w\d]*((?:\d+:)?\d{1,3}:\d{2}(?:[.,]\d+)?)[\])]?\s*(?:[-\u2013\u2014:|.]\s*)?(.*\S)?\s*$")
+
+
+def _read_chapters(path, length):
+    """[(start, title)] from a list such as "1:30 The city". Other lines, such as a description, are left out."""
+    with open(path, "rb") as f:
+        data = f.read()
+    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+    chapters = []
+    for line in text.splitlines():
+        found = CHAPTER_LINE.match(line)
+        if found:
+            start = 0.0
+            for part in found[1].replace(",", ".").split(":"):
+                start = start * 60 + float(part)
+            chapters.append((start, found[2] or f"Chapter {len(chapters) + 1}"))
+    if not chapters:
+        raise Stop("video.no-chapters", "the list holds no line that starts with a time",
+                   "write one chapter per line, such as 0:00 Intro and 1:30 The city")
+    for (one, _), (two, title) in zip(chapters, chapters[1:]):
+        if two <= one:
+            raise Stop("video.chapter-order", f"the chapter {title!r} does not start after the one before it",
+                       "put the chapters in order, each with its own time")
+    if chapters[-1][0] >= length:
+        raise Stop("video.past-end", f"the chapter {chapters[-1][1]!r} starts after the end of the video ({length:.1f} s)",
+                   "check that the list belongs to this video")
+    if chapters[0][0] > 0:          # players need the first chapter to start with the video
+        chapters.insert(0, (0.0, "Start"))
+    return chapters
+
+
+def video_timeline_chapters(inp, s, out_dir, chapters):
+    info = _probe(inp)
+    if not info["has_video"] and not info["has_audio"]:
+        raise Stop("video.no-tracks", "this file holds neither picture nor sound", "choose a video")
+    listed = _read_chapters(chapters, info["duration"])
+    ext = os.path.splitext(inp)[1].lower().lstrip(".")
+    fmt = ext if ext in ("mp4", "mov", "mkv", "webm", "m4v") else "mkv"       # the others cannot hold chapters
+    out, notes = os.path.join(out_dir, f"video.{fmt}"), os.path.join(out_dir, "chapters.ffmeta")
+    ends = [start for start, _ in listed[1:]] + [info["duration"]]
+    with open(notes, "w", encoding="utf-8", newline="\n") as f:
+        f.write(";FFMETADATA1\n")
+        for (start, title), end in zip(listed, ends):
+            f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(start * 1000)}\nEND={round(end * 1000)}\n"
+                    f"title={re.sub(r'([=;#\\])', r'\\\1', title)}\n")
+    # Picture and sound are copied as they are, so this takes seconds and loses nothing.
+    _run(["-i", inp, "-f", "ffmetadata", "-i", notes, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-map_metadata", "0",
+          "-map_chapters", "1", "-c", "copy", *(["-movflags", "+faststart"] if fmt in ("mp4", "mov", "m4v") else []), out])
+    os.remove(notes)
+    lengths = [end - start for (start, _), end in zip(listed, ends)]
+    made = _video_out(out, fmt)
+    made["props"].update(chapters=len(listed), titles=[title for _, title in listed],
+                         works_on_youtube=len(listed) >= 3 and min(lengths) >= 10)
+    return {"video": made}
+
+
 def video_timeline_split(inp, s, out_dir):
     seg = max(0.5, float(s.get("segment_seconds", 1.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
@@ -4125,6 +4181,7 @@ HANDLERS = {
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.auto-clip": ("video", video_timeline_auto_clip),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
+    "video.timeline.chapters": ("video", video_timeline_chapters),
     "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.loop": ("video", video_timeline_loop),

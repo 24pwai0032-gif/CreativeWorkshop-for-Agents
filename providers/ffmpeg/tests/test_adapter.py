@@ -4864,5 +4864,79 @@ class CleanUpTests(unittest.TestCase):
         self.assertLess(jump(self.clean(path, noise=0, flicker=True)["path"]), 8)
 
 
+class ChapterTests(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.video = self.clip("talk.mp4", "-f", "lavfi", "-i", "color=navy:s=64x48:d=45:r=5", "-f", "lavfi", "-i",
+                               "sine=d=45", "-pix_fmt", "yuv420p")
+
+    def add(self, text, path=None, encoding="utf-8"):
+        listing = os.path.join(self.dir, "chapters.txt")
+        with open(listing, "w", encoding=encoding) as f:
+            f.write(text)
+        return adapter.video_timeline_chapters(path or self.video, {}, tempfile.mkdtemp(dir=self.dir), listing)["video"]
+
+    def read(self, path):
+        """[(start, end, title)] as another program finds them in the file."""
+        text = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-f", "ffmetadata", "-"], capture_output=True, check=True
+                              ).stdout.decode("utf-8")
+        found = []
+        for block in text.split("[CHAPTER]")[1:]:
+            values = dict(line.split("=", 1) for line in block.strip().splitlines())
+            top, bottom = map(int, values["TIMEBASE"].split("/"))
+            found.append((int(values["START"]) * top / bottom, int(values["END"]) * top / bottom,
+                          re.sub(r"\\(.)", r"\1", values["title"])))
+        return found
+
+    def test_a_youtube_description_becomes_chapters(self):
+        text = ("My trip, filmed in 4K!\n\n0:00 Intro\n00:12 - Größe = 5; #1\n[0:00:25.5] Straße\n\nMusic: 3 songs\n")
+        for encoding in ("utf-8-sig", "utf-16"):
+            made = self.add(text, encoding=encoding)
+            self.assertEqual(self.read(made["path"]), [(0, 12, "Intro"), (12, 25.5, "Größe = 5; #1"), (25.5, 45, "Straße")])
+        self.assertEqual((made["props"]["chapters"], made["props"]["works_on_youtube"]), (3, True))
+
+    def test_picture_and_sound_are_copied(self):
+        def tracks(path):
+            return subprocess.run([FFMPEG, "-v", "error", "-i", path, "-map", "0:v", "-map", "0:a", "-c", "copy", "-f",
+                                   "streamhash", "-"], capture_output=True, check=True).stdout
+        made = self.add("0:00 One\n0:20 Two\n")
+        self.assertEqual(tracks(made["path"]), tracks(self.video))
+        self.assertFalse(made["props"]["works_on_youtube"])
+        again = self.add("0:00 New\n0:30 List\n", made["path"])        # a second list replaces the first
+        self.assertEqual([title for *_, title in self.read(again["path"])], ["New", "List"])
+
+    def test_a_late_first_chapter_and_other_files(self):
+        self.assertEqual(self.read(self.add("0:10 Talk\n0:30\n")["path"])[0], (0, 10, "Start"))
+        old = self.clip("old.avi", "-i", self.video, "-c:v", "mpeg4", "-c:a", "mp3")
+        made = self.add("0:00 One\n0:20 Two\n", old)
+        self.assertEqual((made["format"], len(self.read(made["path"]))), ("mkv", 2))
+
+    def test_lists_that_do_not_fit_are_refused(self):
+        for text, why in (("just words", "no line that starts with a time"), ("0:20 B\n0:10 A", "does not start after"),
+                          ("0:00 A\n1:30 B", "after the end")):
+            with self.subTest(text=text), self.assertRaisesRegex(adapter.Stop, why):
+                self.add(text)
+
+
 if __name__ == "__main__":
     unittest.main()
