@@ -2344,6 +2344,7 @@ class SpriteSheetTests(unittest.TestCase):
         cls.silent = os.path.join(cls.tmp, "silent.mp4")
         cls.odd = os.path.join(cls.tmp, "odd.mkv")
         cls.short = os.path.join(cls.tmp, "short.mp4")
+        cls.vfr = os.path.join(cls.tmp, "vfr.mp4")
         cls.audio = os.path.join(cls.tmp, "tone.wav")
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3",
@@ -2353,8 +2354,13 @@ class SpriteSheetTests(unittest.TestCase):
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent], check=True, capture_output=True)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=321x241:rate=15:duration=2",
                         "-c:v", "mpeg4", cls.odd], check=True, capture_output=True)
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=0.4",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.short], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24",
+                        "-frames:v", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.short],
+                       check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=size=32x32:rate=10:d=0.7",
+                        "-vf", "geq=lum='16+N*25':cb=128:cr=128,select='not(eq(n,1)+eq(n,3))'",
+                        "-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "0", cls.vfr],
+                       check=True, capture_output=True)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", cls.audio],
                        check=True, capture_output=True)
 
@@ -2465,9 +2471,27 @@ class SpriteSheetTests(unittest.TestCase):
 
     def test_short_video_does_not_invent_extra_frames(self):
         _, _, atlas = self.unpack(self.render(self.short, frames=40, columns=4))
-        self.assertGreaterEqual(atlas["count"], 1)
-        self.assertLess(atlas["count"], 40)
-        self.assertEqual(len(atlas["frames"]), atlas["count"])
+        self.assertEqual(atlas["count"], 2)
+        self.assertEqual([frame["time"] for frame in atlas["frames"]], [0.0, 0.041667])
+
+    def test_sparse_video_records_the_timestamp_of_each_sampled_picture(self):
+        dest, _, atlas = self.unpack(self.render(self.vfr, frames=3, columns=3, tile_width=32))
+        video = subprocess.check_output([FFMPEG, "-v", "error", "-i", self.vfr, "-pix_fmt", "gray",
+                                         "-fps_mode", "passthrough", "-f", "rawvideo", "-"])
+        sheet = subprocess.check_output([FFMPEG, "-v", "error", "-i", os.path.join(dest, "sprite-001.png"),
+                                         "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+        source_times = [0.0, 0.2, 0.4, 0.5, 0.6]
+        self.assertEqual([frame["time"] for frame in atlas["frames"]], [0.2, 0.4, 0.6])
+        for frame in atlas["frames"]:
+            index = source_times.index(frame["time"])
+            self.assertAlmostEqual(sheet[frame["x"]], video[index * 32 * 32], delta=2)
+
+    def test_archives_are_byte_identical_with_fixed_entry_times(self):
+        first = self.render(frames=3)["path"]
+        second = self.render(frames=3)["path"]
+        self.assertTrue(filecmp.cmp(first, second, shallow=False))
+        with zipfile.ZipFile(first) as archive:
+            self.assertEqual({item.date_time for item in archive.infolist()}, {(2020, 1, 1, 0, 0, 0)})
 
     def test_invalid_settings_return_clear_errors(self):
         self.assertEqual(self.error_code(self.clip, frames=0), "video.sprite-setting")

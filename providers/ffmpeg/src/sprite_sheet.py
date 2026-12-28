@@ -3,6 +3,7 @@ import json
 import math
 import os
 import zipfile
+from bisect import bisect_left
 
 
 def even(n):
@@ -69,6 +70,21 @@ def frame_box(local_index, columns, tile_width, tile_height, padding):
     return x, y, tile_width, tile_height
 
 
+def sample_indices(times, duration, count):
+    """Choose the frame nearest each interval's midpoint without choosing a frame twice."""
+    start = 0
+    chosen = []
+    for i in range(count):
+        target = duration * (i + 0.5) / count
+        end = len(times) - (count - i) + 1
+        right = bisect_left(times, target, start, end)
+        candidates = range(max(start, right - 1), min(end, right + 1))
+        index = min(candidates, key=lambda index: abs(times[index] - target))
+        chosen.append(index)
+        start = index + 1
+    return chosen
+
+
 def build_atlas(sheets, times, tile_width, tile_height, padding, source_width, source_height, duration):
     frames = []
     for sheet in sheets:
@@ -83,7 +99,7 @@ def build_atlas(sheets, times, tile_width, tile_height, padding, source_width, s
                 "y": y,
                 "w": w,
                 "h": h,
-                "time": round(float(times[index]), 3),
+                "time": round(times[index], 6),
             })
     return {
         "frames": frames,
@@ -103,21 +119,21 @@ def build_atlas(sheets, times, tile_width, tile_height, padding, source_width, s
         "padding": padding,
         "source_width": source_width,
         "source_height": source_height,
-        "duration": round(float(duration), 3),
+        "duration": round(duration, 6),
         "count": len(frames),
     }
 
 
 def write_zip(stage, archive, atlas):
-    atlas_path = os.path.join(stage, "atlas.json")
-    with open(atlas_path, "w", encoding="utf-8") as stream:
-        json.dump(atlas, stream, indent=2)
-        stream.write("\n")
-    names = []
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for sheet in atlas["sheets"]:
-            zf.write(os.path.join(stage, sheet["name"]), sheet["name"])
-            names.append(sheet["name"])
-        zf.write(atlas_path, "atlas.json")
-        names.append("atlas.json")
+    names = [sheet["name"] for sheet in atlas["sheets"]] + ["atlas.json"]
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name in names:
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            if name == "atlas.json":
+                data = (json.dumps(atlas, indent=2) + "\n").encode("utf-8")
+            else:
+                with open(os.path.join(stage, name), "rb") as source:
+                    data = source.read()
+            zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     return names

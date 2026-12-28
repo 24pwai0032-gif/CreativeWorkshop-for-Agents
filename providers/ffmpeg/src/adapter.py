@@ -2512,14 +2512,18 @@ def _sprite_int(settings, name, default, low, high):
     return value
 
 
-def _sprite_times(stderr, count, duration):
-    times = [float(t) for t in re.findall(r"pts_time:([0-9.]+)", stderr or "")]
-    if len(times) >= count:
-        return times[:count]
-    if count <= 1:
-        return [0.0]
-    step = duration / count if duration > 0 else 0.0
-    return [i * step for i in range(count)]
+def _sprite_frame_clock(source):
+    """Get one timestamp per decoded frame on the picture clock, without keeping decoded images."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", *source, "-map", "0:V:0",
+         "-vf", "settb=AVTB,setpts=PTS-STARTPTS,scale=1:1,format=gray", "-fps_mode", "passthrough",
+         "-enc_time_base", "filter", "-c:v", "rawvideo", "-threads:v", "1", "-f", "framecrc", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return [
+        (int(pts) / 1_000_000, int(duration) / 1_000_000)
+        for pts, duration in re.findall(r"^0,[^,]+,\s*(-?\d+),\s*(\d+),", result.stdout, re.MULTILINE)
+    ] if result.returncode == 0 else []
 
 
 def video_frames_to_sprite_sheet(inp, s, out_dir):
@@ -2537,14 +2541,15 @@ def video_frames_to_sprite_sheet(inp, s, out_dir):
 
     source_width = max(1, int(round(_shown_width(info))))
     source_height = max(1, int(info["height"]))
-    duration = float(info["duration"] or 0.0)
-    source_fps = float(info["fps"] or 0.0)
-    if duration <= 0:
-        duration = 1.0 / source_fps if source_fps > 0 else 1.0
-    available = int(duration * source_fps) if source_fps > 0 else frames
-    if available >= 1:
-        frames = min(frames, available)
-    frames = max(1, frames)
+    source = _picture(inp, info)
+    timing = _sprite_frame_clock(source)
+    if not timing:
+        raise Stop("video.sprite-empty", "No frames could be sampled from the video", "Try another video")
+    duration = max(pts + length for pts, length in timing)
+    timestamps = [pts for pts, _ in timing]
+    indices = sprites.sample_indices(timestamps, duration, min(frames, len(timestamps)))
+    times = [timestamps[index] for index in indices]
+    frames = len(indices)
 
     tile_h = sprites.tile_height(source_width, source_height, tile_width)
     cols = sprites.choose_columns(columns, frames)
@@ -2553,23 +2558,18 @@ def video_frames_to_sprite_sheet(inp, s, out_dir):
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         pattern = os.path.join(stage, "frame_%03d.png")
-        sample_fps = frames / duration
+        select = "+".join(f"eq(n,{index})" for index in indices)
         vf = (
-            f"setpts=PTS-STARTPTS,fps={sample_fps:.6f},"
-            f"{_square(info)}{_sdr(info)}"
-            f"scale={tile_width}:{tile_h}:flags=lanczos,setsar=1,format=rgba,showinfo"
+            f"select='{select}',{_square(info)}{_sdr(info)}"
+            f"scale={tile_width}:{tile_h}:flags=lanczos,setsar=1,format=rgba"
         )
-        stderr = _run(["-i", inp, "-map", "0:V:0", "-vf", vf, "-frames:v", str(frames), pattern], even_frame=False)
+        _run([*source, "-map", "0:V:0", "-vf", vf, "-fps_mode", "passthrough", "-frames:v", str(frames), pattern],
+             even_frame=False)
         extracted = sorted(
             name for name in os.listdir(stage) if name.startswith("frame_") and name.endswith(".png")
         )
-        if not extracted:
-            raise Stop("video.sprite-empty", "No frames could be sampled from the video", "Try another video")
-        if len(extracted) < frames:
-            frames = len(extracted)
-            cols = sprites.choose_columns(columns, frames)
-            sheets = sprites.plan_sheets(frames, cols, max_rows)
-        times = _sprite_times(stderr, frames, duration)
+        if len(extracted) != frames:
+            raise Stop("video.sprite-empty", "The selected frames could not all be decoded", "Try another video")
 
         for sheet in sheets:
             sheet_dir = os.path.join(stage, f"sheet_{sheet['index']:03d}")

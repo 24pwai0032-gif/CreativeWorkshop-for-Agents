@@ -17,7 +17,7 @@ settings:
     minimum: 1
     maximum: 120
     default: 12
-    description: how many frames to sample, spread evenly across the clip
+    description: how many distinct decoded frames to sample across the picture timeline
   columns:
     type: integer
     minimum: 0
