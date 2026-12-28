@@ -368,9 +368,10 @@ def _parse(args, registry):
     block = registry.block(words[0]) if words and settings else None
     for name, value in settings.items():
         if block and name not in block["inputs"] and block["settings"].get(name, {}).get("type") != "string":
+            setting_type = block["settings"].get(name, {}).get("type")
             try:
-                settings[name] = yaml.safe_load(value)
-            except yaml.YAMLError:
+                settings[name] = _parse_cli_setting_value(value, setting_type)
+            except (yaml.YAMLError, ValueError):
                 raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
     options["settings"] = settings
     return words, options
@@ -420,6 +421,24 @@ def _primary(ports):
 def _plural(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
+
+def _parse_cli_setting_value(value, setting_type):
+    if isinstance(value, str):
+        text = value.strip()
+        if ":" in text:
+            return value
+        if setting_type == "boolean":
+            low = text.lower()
+            if low == "true": return True
+            if low == "false": return False
+        if setting_type == "integer":
+            return int(text, 10)
+        if setting_type == "number":
+            try:
+                return int(text, 10)
+            except ValueError:
+                return float(text)
+    return yaml.safe_load(value)
 
 def _error(code, message, fix):
     exc = RuntimeError(message)
