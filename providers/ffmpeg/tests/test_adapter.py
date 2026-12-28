@@ -2372,10 +2372,10 @@ class CameraMoveTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def call(self, path, settings=None, port="media"):
+    def call(self, path, settings=None, port="video"):
         out_dir = tempfile.mkdtemp(dir=self.tmp)
         request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
-            "capability": "video.effects.camera-move@1", "settings": settings or {},
+            "capability": f"{port}.effects.camera-move@1", "settings": settings or {},
             "inputs": {port: {"path": path, "format": os.path.splitext(path)[1].lstrip(".")}},
             "output_dir": out_dir,
         }}
@@ -2384,8 +2384,8 @@ class CameraMoveTests(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8", env=env)
         return json.loads(proc.stdout.splitlines()[0])
 
-    def render(self, path=None, **settings):
-        reply = self.call(path or self.marker, settings)
+    def render(self, path=None, *, port="video", **settings):
+        reply = self.call(path or self.marker, settings, port=port)
         self.assertIn("result", reply, reply)
         return reply["result"]["outputs"]["video"]
 
@@ -2494,10 +2494,15 @@ class CameraMoveTests(unittest.TestCase):
     def test_fisheye_changes_the_picture_and_fills_the_frame(self):
         plain = self.frames(self.marker)
         fish = self.frames(self.render(preset="fisheye", strength=1)["path"])
-        self.assertGreater(self.blob(fish[0])["w"], 50)
-        # corners stay dark, not empty from a failed decode
-        self.assertLess(fish[-1][0], 40)
-        self.assertNotEqual(self.blob(fish[0])["w"], self.blob(plain[0])["w"])
+        self.assertGreater(self.blob(fish[0])["w"], self.blob(plain[0])["w"] + 4)
+        for width, height in [(160, 90), (90, 160)]:
+            with self.subTest(width=width, height=height):
+                bright = os.path.join(self.tmp, f"white-{width}.mp4")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"color=white:size={width}x{height}:rate=10:duration=0.5",
+                                "-c:v", "libx264", bright], check=True, capture_output=True)
+                frame = self.frames(self.render(bright, preset="fisheye", strength=1)["path"], width, height)[-1]
+                self.assertGreater(min(frame), 240)
 
     def test_custom_path_follows_zoom_and_look_at_keyframes(self):
         keys = [{"t": 0, "zoom": 1, "x": 0.5}, {"t": 2, "zoom": 2, "x": 0.7}]
@@ -2510,12 +2515,29 @@ class CameraMoveTests(unittest.TestCase):
         self.assertEqual(len(as_text), len(frames))
 
     def test_still_picture_becomes_a_clip_of_the_requested_length(self):
-        video = self.render(self.still, preset="dolly-in", duration=2, fps=24)
+        video = self.render(self.still, port="image", preset="dolly-in", duration=2, fps=24)
         self.assertAlmostEqual(video["props"]["duration"], 2, delta=0.15)
         self.assertFalse(video["props"]["has_audio"])
         frames = self.frames(video["path"])
         self.assertGreater(len(frames), 40)
         self.assertGreater(self.blob(frames[-1])["w"], self.blob(frames[0])["w"] + 4)
+
+    def test_single_frame_gif_and_avif_are_held_at_the_requested_rate(self):
+        for fmt, codec in [("gif", "gif"), ("avif", "libaom-av1")]:
+            with self.subTest(format=fmt):
+                still = os.path.join(self.tmp, f"single.{fmt}")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:size=80x64",
+                                "-frames:v", "1", "-c:v", codec, still], check=True, capture_output=True)
+                video = self.render(still, port="image", duration=0.75, fps=20)
+                self.assertAlmostEqual(video["props"]["duration"], 0.75, delta=0.03)
+                self.assertEqual(len(self.frames(video["path"], 80, 64)), 15)
+
+    def test_animated_gif_keeps_its_own_length(self):
+        animated = os.path.join(self.tmp, "animated.gif")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=80x64:r=10:d=0.5",
+                        animated], check=True, capture_output=True)
+        video = self.render(animated, port="image", duration=2, fps=10)
+        self.assertEqual(len(self.frames(video["path"], 80, 64)), 5)
 
     def test_silent_video_stays_silent_and_audio_can_be_dropped(self):
         silent = self.render(self.silent, preset="dolly-in")
@@ -2552,14 +2574,15 @@ class CameraMoveTests(unittest.TestCase):
 
     def test_contract_lists_every_preset_and_setting(self):
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ADAPTER))))
-        spec = os.path.join(root, "spec", "capabilities", "video", "effects", "camera-move.yaml")
-        with open(spec, encoding="utf-8") as stream:
-            text = stream.read()
-        for preset in camera_move.PRESETS:
-            self.assertIn(preset, text)
-        for setting in ("strength", "easing", "duration", "fps", "keyframes", "preserve_audio"):
-            self.assertIn(setting + ":", text)
-        self.assertIn("type: Any", text)
+        for port in ("video", "image"):
+            spec = os.path.join(root, "spec", "capabilities", port, "effects", "camera-move.yaml")
+            with open(spec, encoding="utf-8") as stream:
+                text = stream.read()
+            self.assertIn(f"type: {port.title()}", text)
+            for preset in camera_move.PRESETS:
+                self.assertIn(preset, text)
+            for setting in ("strength", "easing", "fps", "keyframes"):
+                self.assertIn(setting + ":", text)
 
 
 if __name__ == "__main__":

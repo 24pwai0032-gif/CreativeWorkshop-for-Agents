@@ -49,6 +49,7 @@ selected_for:
 - audio.restore.dehum
 - audio.restore.denoise
 - audio.synthesize.tone
+- image.effects.camera-move
 - video.analyze.compare-quality
 - video.analyze.edit-blueprint
 - video.audio.extract

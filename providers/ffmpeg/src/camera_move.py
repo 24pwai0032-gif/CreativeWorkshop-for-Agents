@@ -221,18 +221,17 @@ def cover_zoom(rotation_degrees, width, height):
     return max(c + s * height / width, c + s * width / height)
 
 
-def fisheye_cover(amount, width, height):
+def fisheye_cover(amount):
     """Zoom that hides the empty corners a barrel fisheye leaves."""
     if amount <= 0:
         return 1.0
-    half_diag = math.hypot(width / 2, height / 2)
-    edge = min(width, height) / 2 / half_diag   # distance from centre to the nearest edge, in half-diagonals
     k1, k2 = FISHEYE_K1 * amount, FISHEYE_K2 * amount
-    # lenscorrection maps output radius r to source radius r*(1 + k1 r^2 + k2 r^4); find where that reaches the edge
+    # Radius is measured in half-diagonals. Keep the crop corners inside the
+    # largest radius that lenscorrection maps inside the original canvas.
     lo, hi = 0.0, 1.0
     for _ in range(60):
         mid = (lo + hi) / 2
-        if mid * (1 + k1 * mid * mid + k2 * mid ** 4) < edge:
+        if mid * (1 + k1 * mid * mid + k2 * mid ** 4) < 1:
             lo = mid
         else:
             hi = mid

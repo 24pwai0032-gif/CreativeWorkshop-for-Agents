@@ -1,13 +1,10 @@
 capability: video.effects.camera-move
 version: 1.0.0
-summary: Add a directed camera move to a video or a still picture, such as a crash zoom, whip pan, handheld shake, dutch angle, fisheye, or a custom camera path.
+summary: Add a directed camera move to a video, such as a crash zoom, whip pan, handheld shake, dutch angle, fisheye, or a custom camera path.
 inputs:
-  media:
-    type: Any
-    primary: true
-    description: a video, or a still picture that is held for the chosen duration
+  video: { type: Video, primary: true }
 outputs:
-  video: { type: Video, primary: true, description: "MP4 with the camera move, keeping the picture size and, for video, its length" }
+  video: { type: Video, primary: true, description: "MP4 with the camera move, keeping the picture size and length" }
 settings:
   preset:
     type: string
@@ -43,12 +40,6 @@ settings:
     type: string
     enum: [linear, ease-in, ease-out, ease-in-out, expo-in, expo-out]
     description: how the move speeds up and slows down; crash zooms and whip pans use their own timing unless this is changed
-  duration:
-    type: number
-    minimum: 0.2
-    maximum: 60
-    default: 3
-    description: seconds to hold a still picture; ignored for video, which keeps its own length
   fps:
     type: number
     minimum: 1
@@ -56,6 +47,7 @@ settings:
     default: 30
     description: frames per second of the output; video with changing frame timing is evened out to this rate
   keyframes:
+    type: array
     default: []
     description: >-
       custom-path only. A list of 2 to 64 camera positions, or that list as JSON text.
@@ -66,5 +58,5 @@ settings:
   preserve_audio:
     type: boolean
     default: true
-    description: keep the first sound track of a video; still pictures never get sound
+    description: keep the first sound track of the video
 deterministic: true

@@ -1055,9 +1055,6 @@ def video_color_spotlight(inp, s, out_dir):
 
 
 
-STILL_CODECS = {"png", "mjpeg", "webp", "bmp", "tiff", "gif", "jpeg2000", "ppm", "pgm", "targa", "sgi", "dpx"}
-
-
 def _camera_number(settings, key, default, low, high):
     value = settings.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -1072,20 +1069,22 @@ def _escape_expr(expr):
     return expr.replace(",", "\\,")
 
 
-def _picture_frames(path):
-    proc = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-i", path, "-map", "0:V:0", "-c", "copy",
-                           "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    counts = re.findall(r"frame=\s*(\d+)", proc.stderr or "")
-    return int(counts[-1]) if counts else 0
+def _camera_picture_frames(source):
+    """Distinguish a still image from an animation by decoding up to two frames."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", *source, "-map", "0:V:0",
+         "-frames:v", "2", "-fps_mode", "passthrough", "-progress", "pipe:1", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    counts = re.findall(r"^frame=\s*(\d+)$", result.stdout, re.MULTILINE)
+    return int(counts[-1]) if result.returncode == 0 and counts else 0
 
 
-def _is_still(path, info):
-    if info["video_codec"] not in STILL_CODECS:
-        return False
-    return _picture_frames(path) <= 1
+def image_effects_camera_move(inp, s, out_dir):
+    return video_effects_camera_move(inp, s, out_dir, image_input=True)
 
 
-def video_effects_camera_move(inp, s, out_dir):
+def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     preset = s.get("preset", "crash-zoom-in")
     if preset not in moves.PRESETS:
         raise Stop("video.camera-preset", f"Unknown camera move {preset!r}",
@@ -1095,7 +1094,6 @@ def video_effects_camera_move(inp, s, out_dir):
         raise Stop("video.camera-easing", f"Unknown easing {easing!r}",
                    "Use one of: " + ", ".join(moves.EASINGS))
     strength = _camera_number(s, "strength", 0.5, 0, 1)
-    still_duration = _camera_number(s, "duration", 3, 0.2, 60)
     fps = _camera_number(s, "fps", 30, 1, 120)
     preserve_audio = s.get("preserve_audio", True)
     if not isinstance(preserve_audio, bool):
@@ -1124,9 +1122,15 @@ def video_effects_camera_move(inp, s, out_dir):
         raise Stop("video.picture-too-small", "The picture must be at least 32 pixels wide and 32 pixels high",
                    "Use a larger video or picture")
 
-    still = _is_still(inp, info)
+    source = _picture(inp, info)
+    still = False
+    if image_input:
+        frames = _camera_picture_frames(source)
+        if not frames:
+            raise Stop("video.missing-picture", "No picture could be read from the input", "Choose another picture")
+        still = frames == 1
     if still:
-        length = still_duration
+        length = _camera_number(s, "duration", 3, 0.2, 60)
     else:
         length = info["duration"]
         if not length or length <= 0:
@@ -1149,7 +1153,7 @@ def video_effects_camera_move(inp, s, out_dir):
     else:
         max_rotation = 0.0
     cover = moves.cover_zoom(max_rotation, width, height)
-    fish_cover = moves.fisheye_cover(strength, width, height) if preset == "fisheye" else 1.0
+    fish_cover = moves.fisheye_cover(strength) if preset == "fisheye" else 1.0
 
     base = max(1.0, min(2.0, moves.WORK_EDGE / max(width, height)))
     work_w, work_h = _even(width * base), _even(height * base)
@@ -1159,7 +1163,7 @@ def video_effects_camera_move(inp, s, out_dir):
 
     zoom = f"({timed(move.zoom)})"
     canvas = max(cover, fish_cover)
-    canvas_w, canvas_h = _even(work_w * canvas), _even(work_h * canvas)
+    canvas_w, canvas_h = 2 * math.ceil(work_w * canvas / 2), 2 * math.ceil(work_h * canvas / 2)
     cx = f"clip({timed(move.x)},0,1)"
     cy = f"clip({timed(move.y)},0,1)"
     # zoompan keeps the look-at point centred while the picture size changes per frame
@@ -1169,7 +1173,10 @@ def video_effects_camera_move(inp, s, out_dir):
         f"y='clip(({cy})*ih-(ih/zoom)/2,0,ih-ih/zoom)':"
         f"d=1:s={canvas_w}x{canvas_h}:fps={fps:.6f}"
     )
-    chain = [
+    chain = []
+    if still:
+        chain += ["trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB", f"setpts=N/({fps:.6f}*TB)"]
+    chain += [
         _sdr(info).rstrip(","),
         _square(info).rstrip(","),
         "crop=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -1181,12 +1188,12 @@ def video_effects_camera_move(inp, s, out_dir):
     ]
     if move.rotation != "0":
         chain.append(f"rotate=a='({move.rotation})*PI/180':ow=iw:oh=ih:c=black")
-    if canvas > 1.001:
-        chain.append(f"crop={work_w}:{work_h}:(iw-{work_w})/2:(ih-{work_h})/2")
     if preset == "fisheye" and strength > 0:
         chain.append(
             f"lenscorrection=k1={moves.FISHEYE_K1 * strength:.6f}:k2={moves.FISHEYE_K2 * strength:.6f}:i=bilinear"
         )
+    if (canvas_w, canvas_h) != (work_w, work_h):
+        chain.append(f"crop={work_w}:{work_h}:(iw-{work_w})/2:(ih-{work_h})/2")
     chain.append(f"scale={width}:{height}:flags=lanczos")
     if move.blur:
         chain.append("tmix=frames=3")
@@ -1194,12 +1201,8 @@ def video_effects_camera_move(inp, s, out_dir):
     filters = ",".join(part for part in chain if part)
 
     out = os.path.join(out_dir, "camera-move.mp4")
-    if still:
-        args = ["-loop", "1", "-framerate", f"{fps:.6f}", "-t", f"{length:.6f}", "-i", inp]
-    else:
-        args = _picture(inp, info)
-    args += ["-map", "0:V:0"]
-    keep_audio = (not still) and preserve_audio and info["has_audio"]
+    args = source + ["-map", "0:V:0"]
+    keep_audio = not image_input and preserve_audio and info["has_audio"]
     if keep_audio:
         args += ["-map", "0:a:0?"]
     args += ["-vf", filters, "-t", f"{length:.6f}",
@@ -2688,6 +2691,7 @@ HANDLERS = {
     "audio.restore.dehum": ("audio", audio_restore_dehum),
     "audio.restore.denoise": ("audio", audio_restore_denoise),
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
+    "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
@@ -2704,7 +2708,7 @@ HANDLERS = {
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
-    "video.effects.camera-move": ("media", video_effects_camera_move),
+    "video.effects.camera-move": ("video", video_effects_camera_move),
     "video.effects.fade": ("video", video_effects_fade),
     "video.effects.hide-areas": ("video", video_effects_hide_areas),
     "video.encode.change-frame-rate": ("video", video_encode_change_fps),
