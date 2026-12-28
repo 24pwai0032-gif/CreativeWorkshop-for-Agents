@@ -89,6 +89,7 @@ bindings:
   - video.encode.package-stream@1
   - video.format.convert@1
   - video.format.to-animation@1
+  - video.restore.clean-up@1
   - video.frames.assemble@1
   - video.frames.contact-sheet@1
   - video.frames.extract@1
@@ -117,7 +118,7 @@ bindings:
   - video.transform.scale@1
   - video.transition.crossfade@1
 
-version: 0.10.0
+version: 0.11.0
 status: experimental
 license: Apache-2.0
 maintainers: []

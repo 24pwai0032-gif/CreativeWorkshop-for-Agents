@@ -4575,5 +4575,81 @@ class AutoClipTests(unittest.TestCase):
         self.assertFalse(self.probe(kept["path"])["has_audio"])
 
 
+class CleanUpTests(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def clean(self, path, **settings):
+        return adapter.video_restore_clean_up(path, settings, tempfile.mkdtemp(dir=self.dir))["video"]
+
+    def gray(self, path, wide=160, high=120):
+        data = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                              capture_output=True, check=True).stdout
+        size = wide * high
+        return [data[at:at + size] for at in range(0, len(data), size)]
+
+    def test_grain_goes_and_edges_stay(self):
+        source = "color=0x606060:s=160x120:d=1:r=10,drawbox=x=80:w=80:h=120:color=0xc0c0c0:t=fill"
+        noisy = self.clip("noisy.mp4", "-f", "lavfi", "-i", source + ",noise=alls=16:allf=t+u", "-f", "lavfi", "-i",
+                          "sine=d=1", "-crf", "8", "-pix_fmt", "yuv420p")
+
+        def grain(path):
+            area = [picture[y * 160 + x] for picture in self.gray(path)[5:] for y in range(20, 100) for x in range(10, 60)]
+            middle = sum(area) / len(area)
+            return (sum((v - middle) ** 2 for v in area) / len(area)) ** 0.5
+
+        def step(path):
+            picture = self.gray(path)[-1]
+            return sum(picture[y * 160 + 84] - picture[y * 160 + 75] for y in range(120)) / 120
+        before, light, strong = grain(noisy), grain(self.clean(noisy)["path"]), self.clean(noisy, noise=1)
+        self.assertLess(light, 0.75 * before)
+        self.assertLess(grain(strong["path"]), 0.4 * before)
+        self.assertGreater(step(strong["path"]), 0.85 * step(noisy))
+        self.assertEqual((strong["props"]["width"], strong["props"]["has_audio"]), (160, True))
+
+    def test_comb_lines_are_found_and_removed(self):
+        moving = "color=0x303030:s=160x120:d=1:r=50[b];color=0xe0e0e0:s=30x60:d=1:r=50[w];[b][w]overlay=x=n*2.5:y=30:eval=frame"
+        whole = self.clip("whole.mkv", "-filter_complex", moving + ",format=yuv420p", "-c:v", "ffv1")
+        woven = self.clip("woven.mkv", "-i", whole, "-vf", "interlace=lowpass=off", "-c:v", "ffv1")
+
+        def stripes(path):
+            return sum(abs(2 * p[y * 160 + x] - p[(y - 1) * 160 + x] - p[(y + 1) * 160 + x]) > 150
+                       for p in self.gray(path)[3:-3] for y in range(35, 85) for x in range(160))
+        self.assertGreater(stripes(woven), 500)
+        made = self.clean(woven, noise=0)
+        self.assertTrue(made["props"]["comb_lines_removed"])
+        self.assertLess(stripes(made["path"]), 0.1 * stripes(woven))
+        self.assertEqual(len(self.gray(made["path"])), 25)
+        self.assertAlmostEqual(len(self.gray(self.clean(woven, noise=0, smooth_motion=True)["path"])), 50, delta=1)
+        self.assertFalse(self.clean(whole)["props"]["comb_lines_removed"])
+        with self.assertRaisesRegex(adapter.Stop, "turned off"):
+            self.clean(whole, noise=0)
+
+    def test_flicker_is_evened_out(self):
+        path = self.clip("flicker.mp4", "-f", "lavfi", "-i", "color=gray:s=160x120:d=2:r=10,geq=lum=110+30*mod(N\\,2):cb=128:cr=128",
+                         "-pix_fmt", "yuv420p")
+
+        def jump(path):
+            shades = [sum(picture) / len(picture) for picture in self.gray(path)][5:-5]
+            return max(abs(a - b) for a, b in zip(shades, shades[1:]))
+        self.assertGreater(jump(path), 25)
+        self.assertLess(jump(self.clean(path, noise=0, flicker=True)["path"]), 8)
+
+
 if __name__ == "__main__":
     unittest.main()
