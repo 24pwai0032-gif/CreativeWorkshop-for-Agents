@@ -6,6 +6,9 @@ import sys
 import imagehash
 from PIL import Image, ImageOps
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import duplicates  # noqa: E402
+
 PROVIDER = "imagehash"
 
 
@@ -47,8 +50,31 @@ def perceptual_hash(inp, s, out_dir):
     return {"hashes": {"path": out, "format": "json", "props": data}}
 
 
+def _upright(im):
+    """The first picture as viewers show it, on gray, as hashing drops transparency."""
+    im.load()
+    im = _to_8bit(ImageOps.exif_transpose(im))
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+        rgba = im.convert("RGBA")
+        im = Image.alpha_composite(Image.new("RGBA", rgba.size, (128, 128, 128, 255)), rgba)
+    return im
+
+
+def find_duplicates(inp, s, out_dir):
+    report, unique = duplicates.find(inp, s, out_dir, _upright)
+    out = os.path.join(out_dir, "duplicates.json")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    numbers = {key: report[key] for key in ("photos", "unique", "copies", "bytes_saved")}
+    return {"report": {"path": out, "format": "json", "props": numbers},
+            "unique": {"path": unique, "format": "zip", "props": {"files": report["unique"]}}}
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap == "image.analyze.find-duplicates":
+        return {"outputs": find_duplicates(params["inputs"]["photos"]["path"], params.get("settings") or {},
+                                           params["output_dir"])}
     if cap != "image.analyze.perceptual-hash":
         raise LookupError(cap)
     return {"outputs": perceptual_hash(params["inputs"]["image"]["path"],
@@ -57,7 +83,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": getattr(imagehash, "__version__", "5.0.3"),
-            "bindings": ["image.analyze.perceptual-hash@1"]}
+            "bindings": ["image.analyze.find-duplicates@1", "image.analyze.perceptual-hash@1"]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
