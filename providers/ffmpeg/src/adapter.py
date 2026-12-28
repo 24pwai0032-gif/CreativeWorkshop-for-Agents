@@ -157,7 +157,7 @@ def _probe(path, *, exclude_cover_art=False):
         text = "\n".join(line for line in text.splitlines() if "(attached pic)" not in line)
     info = {"duration": 0.0, "width": 0, "height": 0, "sample_rate": 44100, "has_video": False, "has_audio": False,
             "fps": 0.0, "tick_rate": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False,
-            "wav_codec": "pcm_s16le", "alpha": False, "pixel_aspect": 1.0}
+            "wav_codec": "pcm_s16le", "alpha": False, "bt709": False, "pixel_aspect": 1.0}
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
     if m:
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -177,6 +177,7 @@ def _probe(path, *, exclude_cover_art=False):
         info["fps"] = float(fps.group(1)) * (1000 if fps.group(2) else 1) if fps else 0.0
         ticks = re.search(r"([\d.]+)(k?) tbr", line)       # the rate frames are timed at, even when most were skipped
         info["tick_rate"] = float(ticks.group(1)) * (1000 if ticks.group(2) else 1) if ticks else 0.0
+        info["bt709"] = "bt709" in line or info["height"] >= 720 and "bt470" not in line and "smpte170m" not in line
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
         colours = re.search(r"([\w-]+)/([\w-]+)/(?:arib-std-b67|smpte2084)", line)
         info["hdr_missing"] = [name for name, value in zip(("colorspace=bt2020nc", "color_primaries=bt2020"),
@@ -2815,6 +2816,85 @@ def video_transform_flatten_360(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _edge_color(inp, look):
+    """(y, u, v) of the even green or blue along the top and sides of the picture, or None."""
+    wide, high, seen = 64, 36, []
+    with tempfile.TemporaryDirectory() as folder:
+        raw = os.path.join(folder, "edges.yuv")
+        _run(["-i", inp, "-map", "0:V:0", "-vf", f"{look}scale={wide}:{high}:flags=area,format=yuv444p,fps=2",
+              "-frames:v", "8", "-f", "rawvideo", raw])
+        with open(raw, "rb") as f:
+            data = f.read()
+    size = wide * high
+    for start in range(0, len(data) - 3 * size + 1, 3 * size):
+        for at in range(size):
+            x, y = at % wide, at // wide
+            if y < 3 or x < 3 or x >= wide - 3:
+                seen.append(tuple(data[start + at + plane * size] for plane in range(3)))
+    # Green lies where both colour channels are low, blue where one is high and the other low.
+    screens = ([c for c in seen if c[1] < 118 and c[2] < 112], [c for c in seen if c[1] > 145 and c[2] < 125])
+    screen = max(screens, key=len)
+    if len(screen) < 0.3 * len(seen) or not screen:
+        return None
+    middle = len(screen) // 2
+    return tuple(sorted(c[plane] for c in screen)[middle] for plane in range(3))
+
+
+def _yuv(value, wide_gamut):
+    """A hex colour as the picture stores it. HD video mixes brightness differently from older video."""
+    red, green, blue = (int(_hex(value, "color")[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    kr, kb = (0.2126, 0.0722) if wide_gamut else (0.299, 0.114)
+    y = kr * red + (1 - kr - kb) * green + kb * blue
+    return (round(16 + 219 * y), round(128 + 224 * (blue - y) / (2 - 2 * kb)), round(128 + 224 * (red - y) / (2 - 2 * kr)))
+
+
+def video_composite_green_screen(inp, s, out_dir, background=None):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video filmed in front of a green or blue screen")
+    look = _sdr(info) + _square(info)
+    color = str(s.get("color", "auto")).strip().lower()
+    if color == "auto":
+        key = _edge_color(inp, look)
+        if key is None:
+            raise Stop("video.no-screen", "no even green or blue screen was found along the edges of the picture",
+                       "crop the video to the screen first, or give its colour with 'color', such as #1fae4b")
+    else:
+        key = _yuv(color, info["bt709"] or info["hdr"])
+    strength = math.hypot(key[1] - 128, key[2] - 128) / (255 * math.sqrt(2))     # how far the screen is from gray
+    if strength < 0.04:
+        raise Stop("video.no-screen", "this colour is close to gray, and so are skin and most clothes",
+                   "give the strong colour of the screen, such as #1fae4b")
+    reach = strength * float(s.get("tolerance", 0.5))
+    soft = strength * float(s.get("softness", 0.2))
+    keyed = (f"[0:V:0]{look}format=yuv444p,chromakey=0x{key[0]:02x}{key[1]:02x}{key[2]:02x}:"
+             f"{max(1e-5, reach):.5f}:{soft:.5f}:yuv=1")
+    if s.get("despill", True):
+        keyed += f",despill=type={'blue' if key[1] > 128 else 'green'}"
+    sound = ["-map", "0:a:0"] if info["has_audio"] else ["-an"]
+    if background is None:
+        out = os.path.join(out_dir, "cutout.webm")
+        _run(["-i", inp, "-filter_complex", keyed + "[v]", "-map", "[v]", *sound,
+              *_video_encode_args("webm"), "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", out])
+        return {"video": _video_out(out, "webm")}
+    scene = _probe(background)
+    if not scene["has_video"]:
+        raise Stop("video.no-background", "the background has no picture", "choose a picture or a video")
+    wide, high = _even(_shown_width(info)), _even(info["height"])
+    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    moving = scene["duration"] > 0.2
+    # A short background starts again, and a picture stays, until the main video ends.
+    source = (["-stream_loop", "-1"] if moving else ["-loop", "1", "-framerate", f"{fps:g}"]) + ["-i", background]
+    graph = (f"[1:V:0]{_sdr(scene)}{_square(scene)}scale={wide}:{high}:force_original_aspect_ratio=increase:flags=lanczos,"
+             f"crop={wide}:{high},setsar=1,fps={fps:g}:start_time=0,format=yuv420p[scene];"
+             f"{keyed},scale={wide}:{high},setsar=1,fps={fps:g}:start_time=0[person];"
+             "[scene][person]overlay=shortest=1:format=auto,format=yuv420p[v]")
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", inp, *source, "-filter_complex", graph, "-map", "[v]", *sound,
+          *(["-t", f"{info['duration']:.3f}"] if info["duration"] else []), *_video_encode_args("mp4"), out])
+    return {"video": _video_out(out, "mp4")}
+
+
 CAPTION_FONT = "Poppins ExtraBold"
 
 
@@ -4190,6 +4270,7 @@ HANDLERS = {
     "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
+    "video.composite.green-screen": ("video", video_composite_green_screen),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
     "video.effects.camera-move": ("video", video_effects_camera_move),
