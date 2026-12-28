@@ -1,10 +1,12 @@
 """Provider tests for pdfcpu adapter, run inside its isolated environment."""
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -41,7 +43,46 @@ class PdfcpuTests(unittest.TestCase):
     def test_describe(self):
         res = self.call({"method": "describe"})[0]["result"]
         self.assertEqual(res["provider"], "pdfcpu")
-        self.assertEqual(len(res["bindings"]), 10)
+        self.assertEqual(len(res["bindings"]), 11)
+
+    def test_edits_keep_dates_and_repeat_byte_for_byte(self):
+        cases = (("delete-pages", {"pages": "2"}), ("extract-pages", {"pages": "1"}),
+                 ("rotate", {"degrees": 90}), ("watermark", {"text": "Review"}), ("page-numbers", {}),
+                 ("split", {"span": 1}), ("merge", {"extra_pdfs": SAMPLE_PDF}), ("resize-pages", {"size": "a5"}))
+
+        def run(cap, settings):
+            reply = self.invoke(f"document.pdf.{cap}@1", settings=settings)
+            self.assertIn("result", reply, reply)
+            output, = reply["result"]["outputs"].values()
+            with open(output["path"], "rb") as stream:
+                data = stream.read()
+            self.assertEqual(output["props"]["bytes"], len(data))
+            return data
+
+        first = {cap: run(cap, settings) for cap, settings in cases}
+        time.sleep(1.05)
+        with pikepdf.open(SAMPLE_PDF) as source:
+            dates = {key: str(source.docinfo.get(key, "")) for key in ("/CreationDate", "/ModDate")}
+        for cap, settings in cases:
+            with self.subTest(cap=cap):
+                second = run(cap, settings)
+                self.assertTrue(first[cap] == second, f"{cap} changed between identical runs")
+                if cap == "split":
+                    with zipfile.ZipFile(io.BytesIO(second)) as bundle:
+                        pages = [bundle.read(name) for name in bundle.namelist() if name.endswith(".pdf")]
+                    self.assertEqual(len(pages), 2)
+                else:
+                    pages = [second]
+                for data in pages:
+                    with pikepdf.open(io.BytesIO(data)) as pdf:
+                        self.assertEqual({key: str(pdf.docinfo.get(key, "")) for key in dates}, dates)
+
+    def test_editing_an_undated_pdf_keeps_it_undated(self):
+        path = self.pdf(2)
+        reply = self.invoke("document.pdf.rotate@1", path, {"degrees": 90})
+        with pikepdf.open(reply["result"]["outputs"]["document"]["path"]) as pdf:
+            self.assertNotIn("/CreationDate", pdf.docinfo)
+            self.assertNotIn("/ModDate", pdf.docinfo)
 
     def test_extract_and_delete_pages(self):
         ext = self.invoke("document.pdf.extract-pages@1", settings={"pages": "1"})["result"]["outputs"]["document"]
@@ -305,6 +346,72 @@ class PdfcpuTests(unittest.TestCase):
             f.write(b"bad PDF")
         response = self.invoke("document.pdf.read-form@1", pdf_path=malformed)
         self.assertEqual(response["error"]["data"]["code"], "provider.failed")
+
+    def mixed(self):
+        """A tall Letter page, a wide one, a small one and a tall one that is shown turned; each has a mark and a link."""
+        path = os.path.join(self.tmp, "mixed.pdf")
+        with pikepdf.new() as pdf:
+            for wide, high, turned in ((612, 792, 0), (792, 612, 0), (300, 400, 0), (612, 792, 90)):
+                page = pdf.add_blank_page(page_size=(wide, high))
+                page.Contents = pdf.make_stream(b"1 0 0 rg 0 0 %d %d re f" % (wide, high))
+                page.Annots = pdf.make_indirect([pikepdf.Dictionary(
+                    Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, wide, high], Border=[0, 0, 0],
+                    A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.com")))])
+                page.Rotate = turned
+            pdf.save(path)
+        return path
+
+    def sizes(self, reply):
+        """The pages in millimetres as they are shown, with the share of the paper that the link covers."""
+        shown = []
+        with pikepdf.open(reply["result"]["outputs"]["document"]["path"]) as pdf:
+            for page in pdf.pages:
+                left, bottom, right, top = (float(n) for n in page.mediabox)
+                wide, high = right - left, top - bottom
+                x0, y0, x1, y1 = (float(n) for n in page.Annots[0].Rect)
+                share = abs((x1 - x0) * (y1 - y0)) / (wide * high)
+                if int(page.get("/Rotate", 0)) % 180:
+                    wide, high = high, wide
+                shown.append((round(wide * 25.4 / 72), round(high * 25.4 / 72), round(share, 1)))
+        return shown
+
+    def resize(self, **settings):
+        return self.invoke("document.pdf.resize-pages@1", self.mixed(), settings)
+
+    def test_resize_gives_every_page_one_paper_size(self):
+        reply = self.resize(size="a4")
+        self.assertEqual([size[:2] for size in self.sizes(reply)], [(210, 297), (297, 210), (210, 297), (297, 210)])
+        self.assertTrue(all(share >= 0.9 for *_, share in self.sizes(reply)), self.sizes(reply))    # links move along
+        self.assertEqual(reply["result"]["outputs"]["document"]["props"]["changed_pages"], 4)
+
+    def test_resize_orientation_and_turning(self):
+        flat = self.sizes(self.resize(size="a4", orientation="portrait"))
+        self.assertEqual({size[:2] for size in flat}, {(210, 297)})
+        self.assertLess(flat[1][2], 0.7)            # the wide page is smaller, and still the right way up
+        turned = self.sizes(self.resize(size="a4", orientation="portrait", turn=True))
+        self.assertEqual({size[:2] for size in turned}, {(210, 297)})
+        self.assertGreaterEqual(turned[1][2], 0.9)
+        self.assertEqual({size[:2] for size in self.sizes(self.resize(size="a5", orientation="landscape"))}, {(210, 148)})
+
+    def test_resize_only_some_pages(self):
+        for pages in ("3", " 3 - 3 "):
+            reply = self.resize(size="a5", pages=pages)
+            self.assertEqual([size[:2] for size in self.sizes(reply)], [(216, 279), (279, 216), (148, 210), (279, 216)])
+            self.assertEqual(reply["result"]["outputs"]["document"]["props"]["changed_pages"], 1)
+        self.assertIn("matches no page", self.resize(size="a5", pages="9")["error"]["message"])
+
+    def test_resize_uses_page_selection_syntax(self):
+        for selection in ("2,l", "even", "2, 4-"):
+            with self.subTest(selection=selection):
+                reply = self.resize(size="a5", pages=selection)
+                self.assertEqual([size[:2] for size in self.sizes(reply)],
+                                 [(216, 279), (210, 148), (106, 141), (210, 148)])
+        self.assertIn("cannot read the page selection", self.resize(pages="oops")["error"]["message"])
+
+    def test_resize_to_a_custom_size(self):
+        sizes = self.sizes(self.resize(size="custom", width=200, height=100))
+        self.assertEqual({size[:2] for size in sizes}, {(200, 100)})
+        self.assertIn("needs both width and height", self.resize(size="custom", width=200)["error"]["message"])
 
 
 if __name__ == "__main__":
