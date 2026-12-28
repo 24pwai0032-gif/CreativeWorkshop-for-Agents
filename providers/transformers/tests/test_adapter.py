@@ -97,6 +97,20 @@ class TestDepthAdapter(unittest.TestCase):
         with Image.open(result["outputs"]["depth"]["path"]) as output:
             self.assertEqual(output.size, (40, 80))
 
+    def test_windows_username_fallback_uses_user_profile(self):
+        with mock.patch.object(adapter.os, "name", "nt"), \
+            mock.patch.dict(
+                os.environ,
+                {"USERPROFILE": r"C:\Users\runneradmin"},
+                clear=True,
+            ):
+         adapter._ensure_windows_username()
+
+        self.assertEqual(
+            os.environ["USERNAME"],
+            "runneradmin",
+        )
+
     def test_constant_prediction_becomes_finite_black_map(self):
         depth = adapter._normalise_depth(np.full((4, 5), 7.0, dtype=np.float32))
         values = np.asarray(depth)

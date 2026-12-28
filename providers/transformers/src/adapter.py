@@ -18,12 +18,29 @@ def _model_dir():
     files_dir = os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files")
     return os.path.join(files_dir, MODEL_FILES)
 
+def _ensure_windows_username():
+    """Provide a username when the isolated Windows runtime omits it."""
+    if os.name != "nt":
+        return
+
+    username_keys = ("LOGNAME", "USER", "LNAME", "USERNAME")
+
+    if any(os.environ.get(key) for key in username_keys):
+        return
+
+    import ntpath
+
+    user_profile = os.environ.get("USERPROFILE", "")
+    username = ntpath.basename(user_profile.rstrip("\\/"))
+
+    os.environ["USERNAME"] = username or "creativeworkshop"
 
 def _load_estimator():
     """Load the pinned model once, strictly from the runtime-installed local files."""
     global _PROCESSOR, _MODEL
 
     if _PROCESSOR is None or _MODEL is None:
+        _ensure_windows_username()
         import torch
 
         from transformers import AutoModelForDepthEstimation
