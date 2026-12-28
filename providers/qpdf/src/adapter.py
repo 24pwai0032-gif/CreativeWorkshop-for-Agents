@@ -1,5 +1,7 @@
 """qpdf provider (via pikepdf / libqpdf): speaks provider-protocol@1."""
+import hashlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -89,6 +91,60 @@ def _draw_values(pdf):
                 raise ValueError(f"the form's font cannot draw every letter in the field "
                                  f"{field.fully_qualified_name!r}: {value[:80]!r}. "
                                  "Save the filled form in a PDF reader first, or use plain letters")
+
+
+# The types that offices send around. The table of the computer differs from one system to the next.
+FILE_TYPES = {".csv": "text/csv", ".json": "application/json", ".md": "text/markdown", ".xml": "text/xml",
+              ".zip": "application/zip", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+ROLES = {"attachment": "/Unspecified", "source": "/Source", "data": "/Data", "supplement": "/Supplement",
+         "alternative": "/Alternative"}
+
+
+def _free_name(name, taken):
+    """The name itself, or "name (2).txt" when the PDF already holds another file called that."""
+    stem, ext = os.path.splitext(name)
+    number, free = 1, name
+    while free.casefold() in taken:
+        number += 1
+        free = f"{stem} ({number}){ext}"
+    return free
+
+
+def attach(inp, s, out_dir, file):
+    out = os.path.join(out_dir, "document.pdf")
+    paths = [file, *(part.strip().strip('"') for part in str(s.get("extra_files", "")).split(",") if part.strip())]
+    missing = [path for path in paths if not os.path.isfile(path)]
+    if missing:
+        raise ValueError(f"these files to attach do not exist: {', '.join(missing)}")
+    role = pikepdf.Name(ROLES[str(s.get("role", "attachment"))])
+    with _open(inp) as pdf:
+        held = {hashlib.sha256(spec.get_file().read_bytes()).hexdigest(): name for name, spec in pdf.attachments.items()}
+        taken, added, skipped = {name.casefold() for name in pdf.attachments}, [], []
+        for path in paths:
+            with open(path, "rb") as f:
+                data = f.read()
+            mark = hashlib.sha256(data).hexdigest()
+            if held.get(mark, "").casefold() == os.path.basename(path).casefold():      # already in there
+                skipped.append(held[mark])
+                continue
+            name = _free_name(os.path.basename(path), taken)
+            kind = FILE_TYPES.get(os.path.splitext(name)[1].lower()) or mimetypes.guess_type(name)[0]
+            spec = pikepdf.AttachedFileSpec(pdf, data, filename=name, description=str(s.get("description", "")),
+                                            mime_type=kind or "application/octet-stream", relationship=role)
+            pdf.attachments[name] = spec          # also lists it in /AF, where archive and invoice programs look
+            taken.add(name.casefold())
+            held[mark] = name
+            added.append(name)
+        if s.get("open_panel", False):
+            pdf.Root.PageMode = pikepdf.Name.UseAttachments
+        # Files inside a PDF need version 1.7 for their role.
+        pdf.save(out, deterministic_id=True, min_version="1.7")
+        pages, total = len(pdf.pages), len(pdf.attachments)
+    return {"document": {"path": out, "format": "pdf", "props": {
+        "pages": pages, "attached": added, "already_attached": skipped, "attachments": total,
+        "bytes": os.path.getsize(out)}}}
 
 
 def repair(inp, s, out_dir):
@@ -221,6 +277,7 @@ def extract_annotations(inp, s, out_dir):
 
 
 HANDLERS = {
+    "document.pdf.attach": attach,
     "document.pdf.repair": repair,
     "document.pdf.flatten": flatten,
     "document.pdf.decrypt": decrypt,
@@ -233,8 +290,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != "document"}
     return {"outputs": HANDLERS[cap](params["inputs"]["document"]["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+                                     params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):
