@@ -215,9 +215,10 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/visioncortex"><img src="https://github.com/visioncortex.png?size=52" width="26" height="26" alt="visioncortex" title="visioncortex: vtracer · powers 1 utility"></a>
 <a href="https://github.com/WhyNotHugo"><img src="https://github.com/WhyNotHugo.png?size=52" width="26" height="26" alt="WhyNotHugo" title="WhyNotHugo: python-barcode · powers 1 utility"></a>
 <a href="https://github.com/xhtml2pdf"><img src="https://github.com/xhtml2pdf.png?size=52" width="26" height="26" alt="xhtml2pdf" title="xhtml2pdf: xhtml2pdf · powers 1 utility"></a>
+<a href="https://github.com/zeux"><img src="https://github.com/zeux.png?size=52" width="26" height="26" alt="zeux" title="zeux: meshoptimizer · powers 2 utilities"></a>
 </p>
 
-<sub>50 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
+<sub>51 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
 <!-- pioneers:end -->
 
 ## License

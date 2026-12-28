@@ -15,8 +15,10 @@ activity:
   last_push: '2026-12-13'
   latest_release: v1.3
   archived: false
-status: triaged
-could_add:
+status: integrated
+selected_for:
+- 3d.format.optimize
 - 3d.format.compress
+could_add:
 - 3d.mesh.decimate
 notes: '3d-animation: Used through glTF-Transform already; gltfpack is a one-shot alternative'
