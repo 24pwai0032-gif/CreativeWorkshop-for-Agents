@@ -391,11 +391,86 @@ def pdf_merge(inp, s, out_dir):
     return _doc_out(out, out_dir, {"merged_files": len(sources)})
 
 
+PAPER = {"a3": (297, 420), "a4": (210, 297), "a5": (148, 210), "a6": (105, 148),
+         "letter": (215.9, 279.4), "legal": (215.9, 355.6), "tabloid": (279.4, 431.8)}      # millimetres
+
+
+def _shown_size(page):
+    """Width and height of a page as readers show it, in points."""
+    left, bottom, right, top = (float(n) for n in page.cropbox)
+    wide, high = abs(right - left), abs(top - bottom)
+    node = page.obj
+    while "/Rotate" not in node and "/Parent" in node:      # a whole file can be turned at once
+        node = node["/Parent"]
+    return (high, wide) if int(node.get("/Rotate", 0)) % 180 else (wide, high)
+
+
+def _chosen(pages, count, out_dir):
+    """The page numbers that a selection means. pdfcpu picks them from blank pages that each have their own width."""
+    if not pages:
+        return list(range(1, count + 1))
+    blank, picked = (os.path.join(out_dir, name) for name in ("blank.pdf", "picked.pdf"))
+    with pikepdf.new() as pdf:
+        for number in range(1, count + 1):
+            pdf.add_blank_page(page_size=(100 + number, 100))
+        pdf.save(blank)
+    _run(["trim", "--pages", pages, "--", blank, picked], out_dir)
+    numbers = []
+    if os.path.getsize(picked):
+        with pikepdf.open(picked) as pdf:
+            numbers = [round(float(page.mediabox[2])) - 100 for page in pdf.pages]
+    os.remove(blank)
+    os.remove(picked)
+    if not numbers:
+        raise ValueError(f"page selection {pages!r} matches no page in this PDF")
+    return numbers
+
+
+def resize_pages(inp, s, out_dir):
+    size, pages = str(s.get("size", "a4")), _pages(s.get("pages", ""))
+    orientation, turn = str(s.get("orientation", "keep")), bool(s.get("turn", False))
+    paper = PAPER.get(size) or (float(s.get("width", 0)), float(s.get("height", 0)))
+    if min(paper) <= 0:
+        raise ValueError("a custom size needs both width and height in millimetres")
+    short, long = sorted(side * 72 / 25.4 for side in paper)
+    with pikepdf.open(inp) as pdf:
+        before = [_shown_size(page) for page in pdf.pages]
+    chosen = _chosen(pages, len(before), out_dir)
+
+    def run(source, target, wide, selection):
+        across, up = (long, short) if wide else (short, long)
+        description = f"dimensions:{across:.3f} {up:.3f}, enforce:on, rotate:{'on' if turn else 'off'}"
+        _run(["resize", *(["--pages", selection] if selection else []), "--", description, source, target], out_dir)
+
+    out = os.path.join(out_dir, "document.pdf")
+    if size == "custom" and orientation == "keep":
+        description = f"dimensions:{paper[0] * 72 / 25.4:.3f} {paper[1] * 72 / 25.4:.3f}, enforce:on, rotate:off"
+        _run(["resize", *(["--pages", pages] if pages else []), "--", description, inp, out], out_dir)
+    elif orientation != "keep":
+        run(inp, out, orientation == "landscape", pages)
+    else:
+        source = inp
+        for wide in (False, True):
+            group = [n for n in chosen if (before[n - 1][0] > before[n - 1][1]) == wide]
+            if group:
+                target = os.path.join(out_dir, f"step{int(wide)}.pdf")
+                run(source, target, wide, ",".join(map(str, group)))
+                if source != inp:
+                    os.remove(source)
+                source = target
+        os.replace(source, out)
+    with pikepdf.open(out) as pdf:
+        changed = sum(any(abs(a - b) > 1 for a, b in zip(old, _shown_size(page)))
+                      for old, page in zip(before, pdf.pages))
+    return _doc_out(out, out_dir, {"changed_pages": changed})
+
+
 HANDLERS = {
     "document.extract.images": extract_images,
     "document.pdf.delete-pages": delete_pages,
     "document.pdf.extract-pages": extract_pages,
     "document.pdf.merge": pdf_merge,
+    "document.pdf.resize-pages": resize_pages,
     "document.pdf.rotate": rotate,
     "document.pdf.split": pdf_split,
     "document.pdf.encrypt": encrypt,
