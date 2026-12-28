@@ -17,6 +17,7 @@ import unittest
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
+from unittest.mock import patch
 
 import imageio_ffmpeg
 
@@ -4573,6 +4574,77 @@ class AutoClipTests(unittest.TestCase):
             self.assertEqual(reply["error"]["data"]["code"], "video.invalid-range", reply)
         kept = self.edited(self.no_audio, {"remove_silence": False, "aspect_ratio": "9:16"})
         self.assertFalse(self.probe(kept["path"])["has_audio"])
+
+
+class ReverseTests(unittest.TestCase):
+    """Every picture is one flat shade that grows with time, so the order can be read back."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def shades(self, video):
+        return [picture[0][0] for picture in self.pixels(video["path"], 1, 1)]
+
+    def counting(self, sound=True):
+        return self.clip("count.mp4", "-f", "lavfi", "-i", "color=black:s=64x48:d=2:r=10,geq=lum=30+10*N:cb=128:cr=128",
+                         *(["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t)*gte(t\\,1.5):d=2"] if sound else []), "-pix_fmt", "yuv420p")
+
+    def play(self, path, **settings):
+        return adapter.video_timeline_reverse(path, settings, tempfile.mkdtemp(dir=self.dir))["video"]
+
+    def loud(self, path):
+        """Which tenths of a second hold sound."""
+        data = array.array("h", subprocess.run([FFMPEG, "-v", "error", "-i", path, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                                               capture_output=True, check=True).stdout)
+        return [n / 800 for n in range(0, len(data) - 799, 800) if max(map(abs, data[n:n + 800])) > 3000]
+
+    def test_backwards_in_one_piece_and_in_many(self):
+        path = self.counting()
+        forward = self.shades({"path": path})
+        self.assertEqual(len(forward), 20)
+        for budget in (adapter.REVERSE_BYTES, 64 * 48 * 3 // 2 * 8):      # the second one needs three pieces
+            with patch.object(adapter, "REVERSE_BYTES", budget):
+                video = self.play(path)
+            shades = self.shades(video)
+            self.assertEqual(len(shades), 20)
+            self.assertTrue(all(abs(a - b) < 5 for a, b in zip(shades, reversed(forward))), shades)
+            self.assertAlmostEqual(video["props"]["duration"], 2, delta=0.1)
+
+    def test_the_sound_turns_with_the_picture(self):
+        loud = self.loud(self.play(self.counting())["path"])
+        self.assertTrue(loud and max(loud) < 6.5, loud)
+        self.assertLess(min(loud), 1)
+
+    def test_boomerang_turns_without_showing_a_picture_twice(self):
+        path = self.counting()
+        forward = self.shades({"path": path})
+        video = self.play(path, mode="boomerang")
+        shades = self.shades(video)
+        self.assertEqual(len(shades), 38)
+        self.assertTrue(all(abs(a - b) < 5 for a, b in zip(shades, forward + forward[-2:0:-1])), shades)
+        self.assertTrue(video["props"]["has_audio"])
+
+    def test_repeat_and_mute(self):
+        video = self.play(self.counting(), mode="boomerang", repeat=3, sound="mute")
+        self.assertEqual(len(self.shades(video)), 114)
+        self.assertFalse(video["props"]["has_audio"])
+
+    def test_a_video_without_sound(self):
+        self.assertFalse(self.play(self.counting(sound=False))["props"]["has_audio"])
 
 
 if __name__ == "__main__":
