@@ -372,7 +372,57 @@ def analyze_compare(inp, s, out_dir):
                                  "mse": report["mse"], "identical": report["identical"]}}}
 
 
+def _plate_strip(a, b, c, tolerance):
+    """Select an observed RGB triple before smoothing out small exposure differences."""
+    def distance(x, y):
+        return np.mean(np.abs(x - y), axis=-1)
+
+    # The medoid of three samples is opposite the longest edge of their distance triangle.
+    # Resolve ties in input order. Independent channel medians can invent a fourth colour.
+    opposite = np.stack([distance(b, c), distance(a, c), distance(a, b)])
+    which = opposite.argmax(axis=0)[..., None]
+    center = np.where(which == 0, a, np.where(which == 1, b, c))
+    if tolerance == 0:
+        return center
+
+    total = np.zeros_like(center)
+    count = np.zeros(center.shape[:2], dtype=np.uint8)
+    for sample in (a, b, c):
+        close = distance(sample, center) <= tolerance
+        np.add(total, sample, out=total, where=close[..., None])
+        count += close
+    return total / count[..., None]
+
+
+def composite_clean_plate(inp, s, out_dir, middle, last):
+    """Build a still plate where each background pixel is clear in at least two frames."""
+    tolerance = s.get("tolerance", 0.035)
+    if not 0 <= tolerance <= 0.5:
+        raise ValueError("Use a tolerance between 0 and 0.5")
+    icc = _profile(inp)
+
+    def read(path, shape=None):
+        rgb, alpha = _load_rgb(path)
+        if alpha is not None and alpha.min() < 1:
+            raise ValueError("Flatten all three frames before making a plate")
+        if shape is not None and rgb.shape != shape:
+            raise ValueError("Use three aligned images of the same dimensions")
+        return _in_colours_of(rgb, path, icc).astype(np.float32)
+
+    first = read(inp)
+    second = read(middle, first.shape)
+    third = read(last, first.shape)
+    # Reuse the first frame and bound temporary distance buffers on large photos.
+    height, width = first.shape[:2]
+    rows = max(1, 262144 // width)
+    for top in range(0, height, rows):
+        band = slice(top, top + rows)
+        first[band] = _plate_strip(first[band], second[band], third[band], tolerance)
+    return _save_png(first, None, out_dir, icc=icc, dpi=_resolution(inp))
+
+
 HANDLERS = {
+    "image.composite.clean-plate": composite_clean_plate,
     "image.analyze.compare": analyze_compare,
     "image.analyze.sharpness": analyze_sharpness,
     "image.composite.mockup": composite_mockup,

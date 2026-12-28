@@ -344,6 +344,64 @@ class ScikitImageTests(AdapterTestCase):
             self.assertEqual((report["props"]["identical"], report["props"]["ssim"]), (identical, 1.0))
 
 
+class CleanPlateTests(AdapterTestCase):
+    def request(self, paths, **settings):
+        return {"method": "invoke", "params": {
+            "capability": "image.composite.clean-plate@1",
+            "inputs": {port: {"path": path} for port, path in zip(("image", "middle", "last"), paths)},
+            "settings": settings, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+
+    def result(self, reply):
+        self.assertNotIn("error", reply, reply)
+        output = reply["result"]["outputs"]["image"]
+        with Image.open(output["path"]) as im:
+            self.assertEqual(im.size, (output["props"]["width"], output["props"]["height"]))
+            return im.copy()
+
+    def test_illustrated_example(self):
+        folder = os.path.join(ROOT, "docs", "guides", "clean-plate")
+        paths = [os.path.join(folder, name + ".png") for name in ("image", "middle", "last")]
+        actual = self.result(self.call(self.request(paths))[0])
+        with Image.open(os.path.join(folder, "output.png")) as expected:
+            self.assertIsNone(ImageChops.difference(actual, expected).getbbox())
+
+    def test_noise_and_ties(self):
+        paths = []
+        for i, channel in enumerate(("red", "lime", "blue")):
+            frame = Image.new("RGB", (2, 1), channel)
+            frame.putpixel((0, 0), ((80, 84, 220)[i],) * 3)
+            paths.append(os.path.join(self.tmp, channel + ".png"))
+            frame.save(paths[-1])
+        smooth, exact = self.call(self.request(paths), self.request(paths, tolerance=0))
+        self.assertEqual(self.result(smooth).getpixel((0, 0)), (82, 82, 82))
+        result = self.result(exact)
+        self.assertEqual(result.getpixel((0, 0)), (84, 84, 84))
+        self.assertEqual(result.getpixel((1, 0)), (255, 0, 0))
+
+    def test_keeps_profile_and_print_size_across_strips(self):
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        paths = []
+        for i in range(3):
+            frame = Image.new("RGB", (800, 400), (50, 80, 90))
+            frame.paste("red", (i * 200, 310, i * 200 + 180, 390))
+            paths.append(os.path.join(self.tmp, str(i) + ".png"))
+            frame.save(paths[-1], icc_profile=profile, dpi=(240, 300))
+        result = self.result(self.call(self.request(paths))[0])
+        self.assertEqual(result.getextrema(), ((50, 50), (80, 80), (90, 90)))
+        self.assertEqual(result.info["icc_profile"], profile)
+        self.assertEqual(tuple(round(x) for x in result.info["dpi"]), (240, 300))
+
+    def test_invalid_inputs(self):
+        clear = os.path.join(self.tmp, "empty.png")
+        Image.new("RGBA", (2, 4)).save(clear)
+        small = os.path.join(self.tmp, "small.png")
+        Image.new("RGB", (2, 4)).save(small)
+        replies = self.call(self.request([IMG, IMG, clear]), self.request([IMG, small, IMG]),
+                            self.request([IMG] * 3, tolerance=-0.1), self.request([IMG] * 3, tolerance=0.6))
+        for reply, message in zip(replies, ("Flatten", "same dimensions", "tolerance", "tolerance")):
+            self.assertIn(message, reply["error"]["message"])
+
+
 class MockupTests(AdapterTestCase):
     """Designs with known marks, looked for where they belong on the product."""
     QUAD = [(100, 60), (300, 90), (290, 260), (110, 240)]
