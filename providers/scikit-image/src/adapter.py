@@ -10,7 +10,7 @@ import numpy as np
 import skimage
 from PIL import ExifTags, Image, ImageCms
 from scipy import ndimage
-from skimage import color, feature, filters, io, measure, metrics, restoration, transform, util
+from skimage import color, exposure, feature, filters, io, measure, metrics, restoration, transform, util
 
 PROVIDER = "scikit-image"
 # Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
@@ -339,6 +339,50 @@ MOST_LOOKS = 24_000_000
 SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
 
+def _root(matrix, power):
+    """A power of a symmetric matrix, such as its square root."""
+    values, axes = np.linalg.eigh(matrix)
+    return axes @ np.diag(np.maximum(values, 1e-6) ** power) @ axes.T
+
+
+def color_match(inp, s, out_dir, reference):
+    rgb, alpha = _load_rgb(inp)
+    icc = _profile(inp)
+    wanted, cover = _load_rgb(reference)
+    wanted = _in_colours_of(wanted, reference, icc)
+    # Colours under fully transparent pixels are never seen, so they must not sway the match.
+    visible = np.ones(rgb.shape[:2], bool) if alpha is None else alpha > 0
+    shown = np.ones(wanted.shape[:2], bool) if cover is None else cover > 0
+    if not visible.any() or not shown.any():
+        raise ValueError("one of the pictures is completely transparent, so it has no colours to match")
+    lab = color.rgb2lab(np.clip(rgb[visible], 0, 1))
+    step = max(1, int(shown.sum()) // 2_000_000)            # two million pixels describe the colours of any photo
+    goal = color.rgb2lab(np.clip(wanted[shown][::step], 0, 1))
+    if s.get("method", "balanced") == "exact":
+        near = exposure.match_histograms(np.clip(rgb[visible], 0, 1), np.clip(wanted[shown][::step], 0, 1), channel_axis=-1)
+        moved = color.rgb2lab(near)
+    else:
+        # The straight change of colour that gives both pictures one average and one spread (Monge-Kantorovich).
+        here, there = np.cov(lab.T), np.cov(goal.T)
+        half, back = _root(here, 0.5), _root(here, -0.5)
+        turn = back @ _root(half @ there @ half, 0.5) @ back
+        # A nearly plain picture would turn its noise into loud colour, so its spread grows at most threefold.
+        values, axes = np.linalg.eigh(turn)
+        turn = axes @ np.diag(np.minimum(values, 3)) @ axes.T
+        moved = (lab - lab.mean(axis=0)) @ turn + goal.mean(axis=0)
+    if s.get("keep_brightness", False):
+        moved[:, 0] = lab[:, 0]
+    strength = float(s.get("strength", 1))
+    moved = lab + (moved - lab) * strength
+    result = rgb.copy()
+    result[visible] = np.clip(color.lab2rgb(np.clip(moved, (0, -128, -128), (100, 127, 127))), 0, 1)
+    made = _save_png(result, alpha, out_dir, icc=icc, dpi=_resolution(inp))
+    # How far apart the average colours are, in steps that people can just about see.
+    made["image"]["props"]["difference_before"] = round(float(np.linalg.norm(lab.mean(axis=0) - goal.mean(axis=0))), 2)
+    made["image"]["props"]["difference_after"] = round(float(np.linalg.norm(moved.mean(axis=0) - goal.mean(axis=0))), 2)
+    return made
+
+
 def analyze_compare(inp, s, out_dir):
     rgb1, alpha1 = _load_rgb(inp)
     ref_path = str(s.get("reference") or "").strip()
@@ -375,6 +419,7 @@ def analyze_compare(inp, s, out_dir):
 HANDLERS = {
     "image.analyze.compare": analyze_compare,
     "image.analyze.sharpness": analyze_sharpness,
+    "image.color.match": color_match,
     "image.composite.mockup": composite_mockup,
     "image.filter.denoise": filter_denoise,
     "image.filter.edge-detect": filter_edge_detect,
