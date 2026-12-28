@@ -1452,6 +1452,16 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertEqual(int(shown[1]), expected[0])
                     self.assertAlmostEqual(int(shown[2]), expected[1], delta=1)
 
+    def test_thumbnail_uses_display_width_for_mp4_webm_and_mkv(self):
+        # FFmpeg can report the pixel aspect ratio with or without square brackets.
+        for ext, codec in (("mp4", "libx264"), ("webm", "libvpx-vp9"), ("mkv", "ffv1")):
+            with self.subTest(ext=ext):
+                clip = self.make("squeezed." + ext, "color=black:s=720x576:r=10:d=0.2",
+                                 "-vf", "setsar=64/45", "-c:v", codec)
+                reply = self.invoke("video.frames.thumbnail@1", "video", clip, {"time": 0})
+                props = reply["result"]["outputs"]["image"]["props"]
+                self.assertEqual((props["width"], props["height"]), (1024, 576))
+
     def test_extracted_frames_keep_the_shape_of_non_square_pixels(self):
         out = self.invoke("video.frames.extract@1", "video", self.wide_clip(), {"max_frames": 1})["result"]["outputs"]
         with zipfile.ZipFile(out["archive"]["path"]) as z:

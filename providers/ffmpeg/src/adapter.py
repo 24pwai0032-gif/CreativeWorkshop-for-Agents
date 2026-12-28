@@ -155,7 +155,7 @@ def _probe(path, *, exclude_cover_art=False):
         info["tick_rate"] = float(ticks.group(1)) * (1000 if ticks.group(2) else 1) if ticks else 0.0
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
         info["alpha"] = bool(re.search(r"alpha_mode\s*:\s*1", text[vm.start():]))
-        shape = re.search(r"\[SAR (\d+):(\d+)", line)
+        shape = re.search(r"\bSAR (\d+):(\d+)", line)
         if shape and int(shape[1]) and int(shape[2]):
             info["pixel_aspect"] = int(shape[1]) / int(shape[2])
         turned = re.search(r"rotation of (-?[\d.]+)", text[vm.start():])
