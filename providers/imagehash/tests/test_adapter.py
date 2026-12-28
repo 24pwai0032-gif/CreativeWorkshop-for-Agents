@@ -1,4 +1,5 @@
 """Provider tests for ImageHash adapter."""
+import io
 import json
 import os
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 from PIL import ExifTags, Image, ImageDraw, ImageOps
 
@@ -27,6 +29,54 @@ class ImageHashTests(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=lines, capture_output=True, text=True,
                              encoding="utf-8", env=env).stdout
         return [json.loads(line) for line in out.splitlines()]
+
+    def find_duplicates(self, entries, **settings):
+        source = os.path.join(self.tmp, "photos.zip")
+        with zipfile.ZipFile(source, "w") as archive:
+            for name, data in entries:
+                archive.writestr(name, data)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "image.analyze.duplicates@1", "settings": settings,
+            "inputs": {"archive": {"path": source}}, "output_dir": self.tmp}})[0]
+        self.assertNotIn("error", reply)
+        with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            return json.load(f)
+
+    def photo(self, image, fmt="PNG", **options):
+        data = io.BytesIO()
+        image.save(data, format=fmt, **options)
+        return data.getvalue()
+
+    def test_duplicates_distinguish_exact_copies_from_smaller_exports(self):
+        with Image.open(IMG) as source:
+            im = source.convert("RGB")
+        original = self.photo(im)
+        small = self.photo(im.resize((im.width // 2, im.height // 2)), "JPEG", quality=90)
+        entries = [("web.jpg", small), ("a/original.png", original), ("b/copy.png", original),
+                   ("broken.jpg", b"broken"), ("notes.txt", b"hello")]
+        report = self.find_duplicates(entries)
+        self.assertEqual(report, self.find_duplicates(list(reversed(entries))))
+        group, = report["groups"]
+        self.assertEqual(group["reference"], "a/original.png")
+        self.assertEqual([(m["file"], m["match"]) for m in group["matches"]],
+                         [("b/copy.png", "identical"), ("web.jpg", "similar")])
+        self.assertEqual(report["skipped"], ["broken.jpg", "notes.txt"])
+        self.assertEqual(report["images"], 3)
+
+    def test_duplicates_use_visible_color_and_orientation(self):
+        red = self.photo(Image.new("RGB", (64, 64), "red"))
+        blue = self.photo(Image.new("RGB", (64, 64), "blue"))
+        with Image.open(IMG) as im:
+            exif = Image.Exif()
+            exif[ExifTags.Base.Orientation] = 6
+            tagged = self.photo(im, exif=exif)
+            upright = self.photo(im.transpose(Image.Transpose.ROTATE_270))
+        report = self.find_duplicates([("red.png", red), ("blue.png", blue),
+                                       ("a.png", tagged), ("b.png", upright)])
+        group, = report["groups"]
+        self.assertEqual(group["reference"], "a.png")
+        self.assertEqual([m["file"] for m in group["matches"]], ["b.png"])
+        self.assertEqual(report["unique"], ["blue.png", "red.png"])
 
     def test_perceptual_hashes(self):
         res = self.call({"method": "invoke", "params": {
