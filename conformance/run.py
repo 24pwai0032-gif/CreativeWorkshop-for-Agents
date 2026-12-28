@@ -37,6 +37,7 @@ FIXTURES = {
     "Any": os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"),
 }
 CAPABILITY_FIXTURES = {
+    "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
     "image.organize.deduplicate": os.path.join(ROOT, "conformance", "fixtures", "archive", "photos.zip"),
     "image.analyze.duplicates": os.path.join(ROOT, "conformance", "fixtures", "archive", "photos.zip"),
     "image.composite.panorama": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-left.jpg"),

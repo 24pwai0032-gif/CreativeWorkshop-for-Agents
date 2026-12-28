@@ -112,6 +112,7 @@ bindings:
   - video.timeline.split-scenes@1
   - video.timeline.trim@1
   - video.transform.crop@1
+  - video.transform.flatten-360@1
   - video.transform.reframe@1
   - video.transform.rotate@1
   - video.transform.scale@1
