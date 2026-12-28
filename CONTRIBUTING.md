@@ -4,6 +4,19 @@ CreativeWorkshop is about **utilities**: what you can do with a file, never whic
 Every contribution lives in a few known folders. Find what you're adding below, and you'll know
 exactly what to touch, and what to leave alone.
 
+## Daily pull request limit
+
+Open **at most 5 new pull requests per person per day** in CreativeWorkshop. The count
+resets at **00:00 UTC**. You can keep pushing fixes to an existing PR without using
+another slot.
+
+Keep related changes together so reviewers can test them as a whole. If you've already
+opened five PRs today, please wait until tomorrow to submit more.
+
+We batch any changes we accept from your sixth PR onward that day.
+**Those extra PRs and the batch earn zero OSS Hub points.** We still credit everyone
+whose work we use. Your first five PRs follow the usual scoring rules.
+
 ## The map
 
 | You are adding… | You touch | You never touch |
