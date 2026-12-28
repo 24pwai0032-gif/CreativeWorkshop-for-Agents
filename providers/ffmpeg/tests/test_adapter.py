@@ -864,6 +864,43 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(max(samples[:8000]), 128)
         self.assertGreater(max(samples[20000:]), 130)
 
+    def flash_and_beep(self, name, *args):
+        """A clip of 4 seconds that turns white and beeps at 2 seconds. Its sound starts at 1.5 seconds."""
+        path = os.path.join(self.tmp, name)
+        sound = os.path.join(self.tmp, "beep.m4a")
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*600*t)*gte(t,0.5)':s=16000:d=2.5",
+                        "-c:a", "aac", sound], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i",
+                        "color=black:size=160x120:rate=20:duration=4,drawbox=t=fill:color=white:enable='gte(t,2)'",
+                        "-itsoffset", "1.5", "-i", sound, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", *args, path],
+                       check=True, capture_output=True)
+        return path
+
+    def flash_and_beep_times(self, video):
+        """When a clip turns white, and when it becomes loud."""
+        read = [FFMPEG, "-v", "error", "-i", video]
+        picture = subprocess.check_output([*read, "-an", "-vf", "fps=20,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+        sound = subprocess.check_output([*read, "-vn", "-af", "aresample=8000:async=1:first_pts=0", "-ac", "1",
+                                         "-f", "u8", "-"])
+        return (next(n for n, level in enumerate(picture) if level > 128) / 20,
+                next(n for n, level in enumerate(sound) if level > 150) / 8000)
+
+    def test_sound_that_starts_later_stays_with_the_picture(self):
+        for name in ("late.mp4", "late.ts"):
+            clip = self.flash_and_beep(name)
+            for capability, settings, expected in (
+                ("video.timeline.change-speed@1", {"factor": 2}, 1),
+                ("video.timeline.change-speed@1", {"factor": 0.5}, 4),
+                ("video.timeline.cut-out@1", {"start": 0.5, "end": 1}, 1.5),
+                ("video.timeline.cut-out@1", {"start": 3, "end": 3.5}, 2),
+                ("video.composite.stack@1", {}, 2),
+            ):
+                with self.subTest(name=name, capability=capability, settings=settings):
+                    video = self.invoke(capability, "video", clip, settings)["result"]["outputs"]["video"]["path"]
+                    flash, beep = self.flash_and_beep_times(video)
+                    self.assertAlmostEqual(flash, expected, delta=0.1)
+                    self.assertAlmostEqual(beep, expected, delta=0.1)
+
     def test_stack_ends_with_the_picture_when_sound_is_longer_or_shorter(self):
         short = os.path.join(self.tmp, "stack-short.mp4")
         subprocess.run([
