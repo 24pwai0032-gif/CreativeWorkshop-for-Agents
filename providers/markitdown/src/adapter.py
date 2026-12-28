@@ -17,6 +17,7 @@ from openpyxl.styles.numbers import STRIP_RE
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 _MD = None
+csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
 
 
 def _converter():
@@ -26,9 +27,19 @@ def _converter():
     return _MD
 
 
+def _shown(value):
+    """A cell as text. Excel adds up hours past a day, so 30 hours is 30:00:00 and not "1 day, 6:00:00"."""
+    if not isinstance(value, datetime.timedelta):
+        return "" if value is None else str(value)
+    milliseconds = round(value / datetime.timedelta(milliseconds=1))
+    seconds, rest = divmod(abs(milliseconds), 1000)
+    text = f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" + (f".{rest:03d}" if rest else "")
+    return "-" + text if milliseconds < 0 else text
+
+
 def _one_line(value):
     """A cell as it fits in a format where a line break would end the row."""
-    return "" if value is None else re.sub(r"\r\n|\r|\n", " ", str(value))
+    return re.sub(r"\r\n|\r|\n", " ", _shown(value))
 
 
 def _rows_to_markdown(rows):
@@ -126,6 +137,20 @@ def _xlsx_to_markdown(path):
         wb.close()
 
 
+def _markdown_text(path):
+    """Markdown is mostly UTF-8, but Notepad and older editors also save UTF-16 and Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
+    return re.sub(r"\r\n?", "\n", text)
+
+
 def _csv_text(path):
     with open(path, "rb") as f:
         data = f.read()
@@ -179,8 +204,7 @@ def _extract_markdown(src):
     if ext == "xlsx":
         return _xlsx_to_markdown(src)
     if ext in ("md", "markdown"):
-        with open(src, encoding="utf-8", errors="replace") as f:
-            return f.read()
+        return _markdown_text(src)
     if ext == "csv":
         _, rows = _load_tabular(src)
         return _rows_to_markdown(rows) + "\n"
@@ -222,7 +246,7 @@ def invoke(params):
             with open(out, "w", encoding="utf-8", newline="") as f:
                 writer = csv.writer(f)
                 for row in rows:
-                    writer.writerow(["" if v is None else v for v in row])
+                    writer.writerow([_shown(v) if isinstance(v, datetime.timedelta) else v for v in row])
             return {"outputs": {"document": {"path": out, "format": "csv", "props": {"rows": len(rows)}}}}
 
         if to == "xlsx":
@@ -259,7 +283,7 @@ def invoke(params):
             else:
                 payload = {"markdown": _extract_markdown(src)}
             with open(out, "w", encoding="utf-8", newline="\n") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
+                json.dump(payload, f, indent=2, ensure_ascii=False, default=_shown)
             return {"outputs": {"document": {"path": out, "format": "json", "props": {"bytes": os.path.getsize(out)}}}}
 
         if to == "md":

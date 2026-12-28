@@ -1611,10 +1611,30 @@ def _fill_form(inp, s, out, answers, *, csv_values=False):
     return props
 
 
+def _csv_rows(path):
+    """The rows of a CSV as Excel saves it: semicolons where the comma is the decimal mark, or tabs in UTF-16."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("the CSV is not UTF-8, so its letters would be damaged. Save it as CSV UTF-8 and try again") from None
+
+    def read(separator):
+        return csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=separator)
+
+    header = next(read(","), [])
+    if len(header) == 1:
+        for separator in ";\t":
+            if separator in header[0] and len(next(read(separator), [])) > 1:
+                return read(separator)
+    return read(",")
+
+
 def pdf_mail_merge(inp, s, out_dir, data):
     out = os.path.join(out_dir, "forms.zip")
-    with tempfile.TemporaryDirectory(dir=out_dir) as work, open(data, encoding="utf-8-sig", newline="") as source:
-        rows = csv.reader(source, strict=True)
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        rows = _csv_rows(data)
         headers = next(rows, [])
         if not headers or any(not name.strip() for name in headers):
             raise ValueError("provide a CSV header with a PDF field name for each column")
@@ -1630,7 +1650,7 @@ def pdf_mail_merge(inp, s, out_dir, data):
                     row = next(rows, None)
                     if row is None:
                         break
-                    if not row:
+                    if not any(cell.strip() for cell in row):       # spreadsheets add rows of only commas at the end
                         continue
                     if len(row) != len(headers):
                         raise ValueError(f"expected {len(headers)} columns, got {len(row)}")
