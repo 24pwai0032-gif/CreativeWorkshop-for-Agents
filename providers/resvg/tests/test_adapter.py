@@ -102,7 +102,12 @@ class ResvgTests(unittest.TestCase):
             "<style>/* { */:root{--c:red}@media print{:root{--c:blue}}rect{fill:var(--c)}</style>" + box.format(""): '"#ff0000"',
             "<style>@charset 'x';svg{--c:var(--d)}:root{--d:teal}</style>" + box.format('style="/* don\'t */fill:var(--c)"'): '"#008080"',
             """<style>rect{font-family:'a\\'b';fill:red;stroke:var(--s, blue)}</style>""" + box.format(""): '"#ff0000"',
-            '<g style="--c:red"><g style="--d:var(--c);--c:blue">' + box.format('fill="var(--d)"') + "</g></g>": '"#ff0000"',
+            '<g style="--c:red"><g style="--d:var(--c);--c:blue">' + box.format('fill="var(--d)"') + "</g></g>": '"#0000ff"',
+            '<g style="--ink:red;--shade:var(--ink)">' + box.format('fill="var(--shade, blue)"') + "</g>": '"#ff0000"',
+            box.format('style="--shade:var(--ink, lime);--ink:red;fill:var(--shade)"'): '"#ff0000"',
+            '<g style="--c:red;--d:var(--c)">' + box.format('style="--c:blue;fill:var(--d)"') + "</g>": '"#ff0000"',
+            '<g style="--c:red">' + box.format('style="--d:var(--c);fill:var(--d)"') + "</g>": '"#ff0000"',
+            box.format('style="--a:var(--b);--b:var(--a, blue);fill:var(--a, lime)"'): '"#00ff00"',
             '<g style="--c:lime"><g style="--c:navy">' + box.format('style="fill:VAR(--c)"') + "</g></g>": '"#000080"',
             # Not sure or no value: as before
             "<style>rect{fill:blue}.b{fill:var(--missing)}</style>" + box.format('class="b"'): '"#000000"',

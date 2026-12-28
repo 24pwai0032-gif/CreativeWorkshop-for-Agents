@@ -123,7 +123,7 @@ def _find_missing_linked_images(svg_path):
 STYLE_ATTRIBUTES = {
     "color", "fill", "fill-opacity", "flood-color", "flood-opacity", "font-family", "font-size", "font-weight", "lighting-color", "opacity",
     "stop-color", "stop-opacity", "stroke", "stroke-dasharray", "stroke-opacity", "stroke-width", "style"}
-DEFINITION = re.compile(r"(--[\w-]+)\s*:([^;{}]*)")
+DEFINITION = re.compile(r"(?:^|(?<=;))\s*(--[\w-]+)\s*:([^;{}]*);?")
 
 
 def _fill_in(css, find, depth=0):
@@ -180,6 +180,39 @@ def _rules(css):
                 start = mark.end()
 
 
+class _Variables:
+    """Resolve a custom property in the scope where it was declared."""
+
+    def __init__(self, definitions, unsure, parent=None):
+        self.definitions = definitions
+        self.unsure = unsure
+        self.parent = parent
+        self.values = {}
+        self.active = parent.active if parent is not None else []
+
+    def find(self, name):
+        if name in self.unsure or len(self.active) > 50:
+            return False
+        scope = self
+        while scope and name not in scope.definitions:
+            scope = scope.parent
+        if scope is None:
+            return None
+        if name not in scope.values:
+            key = (scope, name)
+            if key in self.active:
+                # Every member of the cycle is invalid, even if a declaration
+                # inside it provides a fallback. The caller may use its own.
+                for owner, prop in self.active[self.active.index(key):]:
+                    owner.values[prop] = None
+                return None
+            self.active.append(key)
+            value = _final(scope.definitions[name], scope.find)
+            self.active.pop()
+            scope.values.setdefault(name, value)
+        return scope.values[name]
+
+
 def _write_variables(inp, out_dir):
     """Write the values of CSS variables into a copy of the SVG: resvg does not know them and leaves the paint black or out.
 
@@ -206,39 +239,26 @@ def _write_variables(inp, out_dir):
         for element in root.iter():
             if element is not root:
                 unsure |= _definitions(element.get("style", "")).keys()
-    values, open_names = {}, []
-
-    def general_value(name):
-        if name in unsure:
-            return False
-        if len(open_names) > 50:
-            return False
-        if name not in values:
-            values[name] = None     # also the answer for a variable that needs itself
-            if name in general:
-                open_names.append(name)
-                values[name] = _final(general[name], general_value)
-                open_names.pop()
-        return values[name]
-
+    variables = _Variables(general, unsure)
     changed = set()     # by the style of a part of the drawing
-    waiting = [(root, {})]
+    waiting = [(root, variables)]
     while waiting:
         element, local = waiting.pop()
-
-        def find(name, local=local):
-            return False if name in unsure else local[name] if name in local else general_value(name)
-
         own = _definitions(element.get("style", "")) if element is not root else {}
         if own:
             changed |= own.keys()
-            local = {**local, **{name: _final(value, find) for name, value in own.items()}}
+            local = _Variables(own, unsure, local)
         for name in STYLE_ATTRIBUTES.intersection(element.keys()):
-            if "var(" in element.get(name).lower():
-                element.set(name, _fill_in(element.get(name), lambda name, local=local: find(name, local)))
+            css = element.get(name)
+            if name == "style":
+                # usvg stops parsing inline styles at the first custom property.
+                css = DEFINITION.sub("", css)
+            if "var(" in css.lower():
+                css = _fill_in(css, local.find)
+            element.set(name, css)
         waiting += [(child, local) for child in element]
     for sheet in sheets:
-        sheet.text = _fill_in(sheet.text, lambda name: False if name in changed else general_value(name))
+        sheet.text = _fill_in(sheet.text, lambda name: False if name in changed else variables.find(name))
     handle, out = tempfile.mkstemp(".svg", dir=out_dir)
     with os.fdopen(handle, "wb") as f:
         tree.write(f, encoding="utf-8")
