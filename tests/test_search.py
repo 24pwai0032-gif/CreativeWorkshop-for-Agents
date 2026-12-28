@@ -86,6 +86,16 @@ class Search(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertIn((self.ids(query) or ["nothing"])[0], (wanted,) if isinstance(wanted, str) else wanted)
 
+    def test_caption_requests_start_with_the_named_medium(self):
+        for query in ("caption my clip", "subtitle my video", "caption this footage"):
+            with self.subTest(query=query):
+                best = self.registry.search(query)[0]
+                primary = next(p for p in best["inputs"].values() if p.get("primary"))
+                self.assertEqual(primary["type"], "Video")
+                self.assertIn(best["id"], FIRST["caption my video"])
+        self.assertEqual(self.ids("convert subtitles")[0], "video.subtitle.convert")
+        self.assertEqual(self.ids("sync subtitles with video")[0], "video.subtitle.sync")
+
     def test_a_request_nothing_covers_finds_nothing(self):
         for query in NOT_BUILT:
             with self.subTest(query=query):
