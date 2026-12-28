@@ -1,5 +1,6 @@
 """PyMuPDF provider: speaks provider-protocol@1 for permanent PDF redaction."""
 import csv
+import functools
 import html
 import io
 import json
@@ -9,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 import zipfile
 import zlib
 from collections import Counter
@@ -103,10 +105,128 @@ def _drop_links(pdf, page, mentions):
     return dropped
 
 
-def _find(page, term):
-    """Where the page says a term, also outside the visible area."""
+# Programs swap these for what was typed: O'Brien becomes O\u2019Brien, and a phone number gets a longer dash.
+SAME_CHARACTER = {**dict.fromkeys("\u2018\u2019\u201a\u201b\u2032\u00b4`\u02bc", "'"), **dict.fromkeys("\u201c\u201d\u201e\u201f\u2033\u00ab\u00bb", '"'),
+                  **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-")}
+UNSEEN = set("\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff")
+
+
+@functools.lru_cache(maxsize=None)
+def _letters(character):
+    """What a character says, however it is written: ligatures, accents, quotes, dashes and spaces have many forms."""
+    if character in UNSEEN:
+        return ""
+    if character.isspace():
+        return " "
+    character = SAME_CHARACTER.get(character, character)
+    # A small raised 2 or a half is not the same as the digits in it.
+    form = "NFD" if unicodedata.decomposition(character).startswith(("<super>", "<sub>", "<fraction>")) else "NFKD"
+    return "".join(SAME_CHARACTER.get(c, c) for c in unicodedata.normalize(form, character).casefold())
+
+
+def _plain_text(text):
+    return re.sub(" +", " ", "".join(map(_letters, text)))
+
+
+# Jose is not a part of José.
+WHOLE_LETTER = "(?![\u0300-\u036f])"
+
+
+def _pattern(term):
+    """Match a term also where a line ends inside it: _read writes \r after a line that was full, and \n after others."""
+    words = []
+    for word in _plain_text(term).split():
+        pattern = re.escape(word[0])
+        for before, after in zip(word, word[1:]):
+            if before == "-":
+                pattern += r"(?: ?[\n\r])?"
+            elif len(word) >= 8 or min(before, after) >= "\u2e80":
+                # A long address or number, and Chinese or Japanese, goes on in the next line without a hyphen.
+                pattern += r"(?:-? ?\r|- ?\n)?" if before.isalpha() and after.isalpha() else r"(?: ?\r)?"
+            elif before.isalpha() and after.isalpha():
+                pattern += r"(?:- ?[\n\r])?"
+            pattern += re.escape(after)
+        words.append(pattern)
+    return re.compile(r"[ \n\r]+".join(words) + WHOLE_LETTER) if words else None
+
+
+def _breaks(block):
+    """What follows each line of a block: \r if the next letter had no room in it, so not after a cell or a list entry."""
+    spans = []
+    for line in block:
+        (right, down), letters = line["dir"], [c["bbox"] for span in line["spans"] for c in span["chars"] if not c["c"].isspace()]
+        # How far the first letter, the last one and the whole line reach along the line, and how far down it is.
+        along = [sorted((x0 * right + y0 * down, x1 * right + y1 * down)) for x0, y0, x1, y1 in letters]
+        spans.append((len(along), along[0], max(end for _, end in along),
+                      letters[0][1] * right - letters[0][0] * down) if along else None)
+    edge = max((span[2] for span in spans if span), default=0)
+    for span, following in zip(spans, [*spans[1:], None]):
+        if not span or not following or span[0] < 8:
+            yield "\n"
+            continue
+        start, end = following[1]
+        yield "\r" if following[3] > span[3] and start < span[2] and span[2] + end - start > edge - 0.5 else "\n"
+
+
+def _read(page):
+    """The text of a page, also outside the visible area, and the place of every letter in it."""
     text = page.get_textpage(clip=fitz.INFINITE_RECT(), flags=(fitz.TEXTFLAGS_SEARCH | fitz.TEXT_IGNORE_ACTUALTEXT) & ~fitz.TEXT_MEDIABOX_CLIP)
-    return page.search_for(term, textpage=text)
+    said, places = [], []
+    for block in page.get_text("rawdict", textpage=text)["blocks"]:
+        lines = block.get("lines", ())
+        for line, after in zip(lines, _breaks(lines)):
+            # A soft hyphen is invisible inside a word. At a line break it
+            # marks a split word even on a short line. Keep its box too.
+            last = next((char for span in reversed(line["spans"]) for char in reversed(span["chars"])
+                         if char["c"] == "\u00ad" or _letters(char["c"]).strip()), None)
+            for char in (char for span in line["spans"] for char in span["chars"]):
+                plain = "-" if char is last and char["c"] == "\u00ad" else _letters(char["c"])
+                if plain != " " or said and said[-1] not in " \n\r":
+                    said += plain
+                    places += [char["bbox"]] * len(plain)
+            said.append(after)
+            places.append(None)
+    return text, "".join(said), places
+
+
+def _find(page, term, read):
+    """Where the page says a term."""
+    text, said, places = read
+    hits = page.search_for(term, textpage=text)
+    pattern = _pattern(term)
+    for match in pattern.finditer(said) if pattern else ():
+        row = None
+        for place in [*places[match.start():match.end()], None]:
+            if place is not None:
+                row = fitz.Rect(place) if row is None else row | place
+            elif row is not None:
+                if not any(hit.contains(row + (0.1, 0.1, -0.1, -0.1)) for hit in hits):
+                    hits.append(row)
+                row = None
+    return hits
+
+
+def _remove_words(page, hits, places, fill):
+    """Cover the words and remove them, but not the letters of the lines around them.
+
+    MuPDF removes every letter that a box touches, and the boxes of letters overlap when lines are close. So the
+    letters go with a spot in the middle of each. Pictures and drawings go below the whole box.
+    """
+    if next(page.annots(types=[fitz.PDF_ANNOT_REDACT]), None):
+        page.apply_redactions()  # Marks that somebody else left in the file go with all that is below them.
+    for hit in hits:
+        page.add_redact_annot(hit, fill=fill)
+    page.apply_redactions(text=fitz.PDF_REDACT_TEXT_NONE)
+    letters = [((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 10, (y1 - y0) / 10) for x0, y0, x1, y1 in filter(None, places)]
+    for left, top, right, bottom in hits:
+        spots = [(x - w, y - h, x + w, y + h) for x, y, w, h in letters if left <= x <= right and top <= y <= bottom]
+        strip = [side(numbers) for side, numbers in zip((min, min, max, max), zip(*spots))]
+        # One strip does for a straight word.
+        if spots and min(strip[2] - strip[0], strip[3] - strip[1]) < 0.5 * min(right - left, bottom - top):
+            spots = [strip]
+        for spot in spots:
+            page.add_redact_annot(spot, fill=False)
+    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
 
 
 def _stream_mentions(obj, mentions):
@@ -163,12 +283,12 @@ def _drop_spoken_text(doc, pdf, xrefs, terms):
             for key, pieces in words.items():
                 obj = mupdf.pdf_dict_gets(props, key)
                 if mupdf.pdf_is_string(obj):
-                    pieces.append((mupdf.pdf_to_text_string(obj).casefold(), xref, start, end, props))
+                    pieces.append((_plain_text(mupdf.pdf_to_text_string(obj)), xref, start, end, props))
                     streams[xref] = data
     for key, pieces in words.items():
         text = "".join(piece[0] for piece in pieces)
         for term in terms:
-            needle = term.casefold()
+            needle = _plain_text(term)
             if not needle or needle not in text:
                 continue
             match, offset = text.find(needle), 0
@@ -318,8 +438,10 @@ def pdf_redact(inp, s, out_dir):
             raise ValueError("box must contain four finite coordinates (x0,y0,x1,y1)")
         rect = fitz.Rect(parts)
 
+    plain_terms = [re.compile(re.escape(plain) + WHOLE_LETTER) for plain in map(_plain_text, terms) if plain.strip()]
+
     def mentions(*values):
-        return any(t.casefold() in str(v or "").casefold() for t in terms for v in values)
+        return any(plain.search(text) for text in (_plain_text(str(v)) for v in values if v) for plain in plain_terms)
 
     out = os.path.join(out_dir, "redacted.pdf")
     redactions = 0
@@ -342,11 +464,20 @@ def pdf_redact(inp, s, out_dir):
         for idx, page in enumerate(doc, start=1):
             changed = boxed = False
             spoken_terms = list(terms)
+            read = _read(page) if terms else None
+            hits = []
             for term in terms:
-                for hit in _find(page, term):
+                hits += _find(page, term, read)
+            if hits:
+                _remove_words(page, hits, read[2], fill)
+                read = _read(page)
+                left = [hit for term in terms for hit in _find(page, term, read)]
+                for hit in left:
                     page.add_redact_annot(hit, fill=fill)
-                    redactions += 1
-                    changed = True
+                if left:
+                    page.apply_redactions()
+                redactions += len(hits)
+                changed = True
             if rect is not None and (page_num == 0 or page_num == idx):
                 if not rect.intersects(page.rect * page.derotation_matrix):
                     raise ValueError(f"box must cover a nonempty area on page {idx}")
@@ -355,10 +486,9 @@ def pdf_redact(inp, s, out_dir):
                     spoken_terms.extend(word[4] for word in page.get_text("words", flags=flags)
                                         if rect.intersects(fitz.Rect(word[:4])))
                 page.add_redact_annot(rect, fill=fill)
+                page.apply_redactions()
                 redactions += 1
                 changed = boxed = True
-            if changed:
-                page.apply_redactions()
             contents = page.get_contents() + [form[0] for form in page.get_xobjects()]
             hidden = _drop_spoken_text(doc, pdf, contents, spoken_terms)
             if not changed:
@@ -393,8 +523,9 @@ def pdf_redact(inp, s, out_dir):
             # Picture descriptions, field names, scripts, custom properties and so on
             redactions += _drop_destinations(pdf, mentions)
             redactions += _blank_texts(pdf, mentions)
-        for idx, page in enumerate(doc, start=1):
-            if terms and (mentions(page.get_text()) or any(_find(page, term) for term in terms)):
+        for idx, page in enumerate(doc if terms else (), start=1):
+            read = _read(page)
+            if mentions(page.get_text()) or any(_find(page, term, read) for term in terms):
                 raise ValueError(f"page {idx} still has a term that could not be removed; cover it with box instead")
         doc.save(out, garbage=4, deflate=True)
     return {"document": {"path": out, "format": "pdf",

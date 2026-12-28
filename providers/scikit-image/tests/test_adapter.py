@@ -1,5 +1,6 @@
 """Provider tests for scikit-image adapter."""
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 IMG = os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png")
 
 
-class ScikitImageTests(unittest.TestCase):
+class AdapterTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
 
@@ -35,6 +36,8 @@ class ScikitImageTests(unittest.TestCase):
             "inputs": {"image": {"path": path, "format": "png"}}, "output_dir": out_dir,
         }})[0]
 
+
+class ScikitImageTests(AdapterTestCase):
     def test_sharpness_denoise_edges_perspective(self):
         sh = self.invoke("image.analyze.sharpness@1")["result"]["outputs"]["report"]
         self.assertGreaterEqual(sh["props"]["sharpness_score"], 0.0)
@@ -270,6 +273,138 @@ class ScikitImageTests(unittest.TestCase):
             with open(report["path"], encoding="utf-8") as f:
                 self.assertIs(json.load(f)["identical"], identical)
             self.assertEqual((report["props"]["identical"], report["props"]["ssim"]), (identical, 1.0))
+
+
+class MockupTests(AdapterTestCase):
+    """Designs with known marks, looked for where they belong on the product."""
+    QUAD = [(100, 60), (300, 90), (290, 260), (110, 240)]
+
+    def picture(self, name, image, **options):
+        path = os.path.join(self.tmp, name)
+        image.save(path, **options)
+        return path
+
+    def mockup(self, photo, design, points, **settings):
+        photo, design = (self.picture(f"{name}.png", image) if isinstance(image, Image.Image) else image
+                         for name, image in (("photo", photo), ("design", design)))
+        return self.call({"method": "invoke", "params": {
+            "capability": "image.composite.mockup@1",
+            "settings": {"corners": " ".join(f"{x},{y}" for x, y in points), **settings},
+            "inputs": {"image": {"path": photo}, "artwork": {"path": design}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+
+    def made(self, *args, **settings):
+        out = self.mockup(*args, **settings)["result"]["outputs"]["image"]
+        with Image.open(out["path"]) as image:
+            image.load()
+            self.assertEqual(image.size, (out["props"]["width"], out["props"]["height"]))
+            return image
+
+    def assertNear(self, found, expected, delta=6):
+        for a, b in zip(found, expected):
+            self.assertAlmostEqual(a, b, delta=delta, msg=f"{found} is not {expected}")
+
+    def test_the_design_fills_the_marked_corners_and_nothing_else(self):
+        photo = Image.new("RGB", (400, 300), (250, 250, 250))
+        ImageDraw.Draw(photo).rectangle((0, 280, 400, 300), fill=(9, 80, 120))
+        design = Image.new("RGB", (800, 600), (255, 0, 0))
+        draw = ImageDraw.Draw(design)
+        for box, fill in (((400, 0, 800, 300), "lime"), ((400, 300, 800, 600), "blue"), ((0, 300, 400, 600), "black")):
+            draw.rectangle(box, fill=fill)
+        shares = [(x / 400, y / 300) for x, y in self.QUAD]
+        for points in (self.QUAD, shares):
+            out = self.made(photo, design, points, match_light=False)
+            for (x, y), (dx, dy), colour in zip(self.QUAD, ((8, 8), (-8, 8), (-8, -8), (8, -8)),
+                                                ((255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 0))):
+                self.assertNear(out.getpixel((x + dx, y + dy)), colour)
+            shield = Image.new("L", photo.size, 255)
+            ImageDraw.Draw(shield).polygon([(97, 56), (304, 87), (294, 264), (106, 244)], fill=0)
+            empty = Image.new("RGB", photo.size)
+            self.assertIsNone(ImageChops.difference(Image.composite(out, empty, shield),
+                                                    Image.composite(photo, empty, shield)).getbbox())
+
+    def test_on_a_round_product_lines_bend_and_the_sides_are_squeezed(self):
+        # a cylinder seen a little from above: x = 200 + 100 sin(angle), and edges sag by 30 in the middle
+        half = math.radians(60)
+        sides = [200 - 100 * math.sin(half), 200 + 100 * math.sin(half)]
+        points = [(sides[0], 60), (200, 90), (sides[1], 60), (sides[1], 240), (200, 270), (sides[0], 240)]
+        design = Image.new("RGB", (900, 900), "white")
+        draw = ImageDraw.Draw(design)
+        draw.line((0, 450, 900, 450), fill="black", width=24)
+        draw.line((225, 0, 225, 900), fill="red", width=24)
+        photo = Image.new("RGB", (400, 330), "white")
+        out = self.made(photo, design, points, wrap=120, match_light=False)
+        for angle in (-0.8, 0.0, 0.4, 0.9):
+            sag = 30 * (math.cos(angle) - math.cos(half)) / (1 - math.cos(half))
+            self.assertLess(out.getpixel((round(200 + 100 * math.sin(angle)), round(150 + sag)))[1], 60, angle)
+        self.assertNear(out.getpixel((round(200 - 100 * math.sin(half / 2)), 110)), (255, 0, 0), 40)
+        self.assertNear(out.getpixel((round((sides[0] + 200) / 2), 110)), (255, 255, 255), 40)
+
+    def test_the_design_takes_the_shadow_of_a_light_product(self):
+        photo = Image.new("RGB", (400, 300), (225, 220, 210))
+        ImageDraw.Draw(photo).rectangle((200, 0, 400, 300), fill=(112, 110, 105))
+        design = Image.new("RGB", (400, 300), "white")
+        out = self.made(photo, design, self.QUAD)
+        lit, shaded = out.getpixel((140, 150)), out.getpixel((270, 150))
+        self.assertNear(lit, (242, 237, 226), 8)
+        self.assertAlmostEqual(shaded[1] / lit[1], 0.5, delta=0.03)
+        plain = self.made(photo, design, self.QUAD, match_light=False)
+        self.assertEqual(plain.getpixel((140, 150)), plain.getpixel((270, 150)))
+        self.assertLess(self.made(photo, design, self.QUAD, brightness=0.5).getpixel((140, 150))[1], lit[1] - 40)
+
+    def test_ink_stays_bright_and_neutral_on_a_dark_or_coloured_product(self):
+        for product in ((0, 0, 0), (25, 25, 28), (190, 20, 25)):
+            photo = Image.new("RGB", (400, 300), (240, 240, 240))
+            ImageDraw.Draw(photo).rectangle((60, 30, 340, 290), fill=product)
+            seen = self.made(photo, Image.new("RGB", (40, 30), "white"), self.QUAD).getpixel((200, 160))
+            self.assertGreater(min(seen), 190, product)
+            self.assertLess(max(seen) - min(seen), 12, product)
+
+    def test_transparency_of_the_design_and_of_the_photo(self):
+        photo = Image.new("RGBA", (400, 300), (200, 200, 200, 255))
+        ImageDraw.Draw(photo).rectangle((0, 0, 400, 120), fill=(0, 0, 0, 0))
+        design = Image.new("RGBA", (400, 300), (255, 0, 255, 0))
+        ImageDraw.Draw(design).rectangle((0, 0, 200, 300), fill=(0, 0, 255, 255))
+        out = self.made(photo, design, self.QUAD)
+        self.assertEqual(out.getpixel((200, 100))[3], 0)
+        self.assertEqual(out.getpixel((260, 180)), (200, 200, 200, 255))
+        self.assertGreater(out.getpixel((150, 180))[2], out.getpixel((150, 180))[0] + 100)
+        for x in range(180, 230):                               # the hidden magenta must not colour the edge
+            r, g, _, _ = out.getpixel((x, 180))
+            self.assertLess(r - g, 6)
+
+    def test_the_photo_keeps_its_profile_and_the_design_its_colours(self):
+        # a profile with red and green swapped makes a mistake easy to see
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        swapped = srgb.replace(b"rXYZ", b"temp").replace(b"gXYZ", b"rXYZ").replace(b"temp", b"gXYZ")
+        photo = self.picture("tagged.png", Image.new("RGB", (400, 300), "white"), icc_profile=swapped)
+        out = self.made(photo, Image.new("RGB", (40, 30), (255, 0, 0)), self.QUAD, match_light=False)
+        self.assertEqual(out.info["icc_profile"], swapped)
+        self.assertNear(out.getpixel((200, 160)), (0, 255, 0), 12)
+
+    def test_leading_decimal_corners_match_pixel_positions(self):
+        photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
+        corners = ".25,.25 +.75,.25 .75,.75 .25,.75"
+        actual = self.made(photo, design, [], corners=corners, match_light=False)
+        expected = self.made(photo, design, [(100, 75), (300, 75), (300, 225), (100, 225)], match_light=False)
+        self.assertIsNone(ImageChops.difference(actual, expected).getbbox())
+
+    def test_bad_coordinate_text_is_rejected(self):
+        photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
+        for first in ("100px,75", "100,,75", "100,75!", "--100,75", "100..0,75"):
+            with self.subTest(first=first):
+                reply = self.mockup(photo, design, [], corners=first + " 300,75 300,225 100,225")
+                self.assertIn("corners", reply["error"]["message"])
+
+    def test_wrong_corners_are_explained(self):
+        photo, design = Image.new("RGB", (400, 300), "white"), Image.new("RGB", (40, 30), "red")
+        a, b, c, d = self.QUAD
+        for points, reason in (([a, b, c], "4 points"), ([a, d, c, b], "clockwise"), ([a, a, a, a], "clockwise"),
+                               ([(500, 10), (600, 10), (600, 90), (500, 90)], "outside"),
+                               ([(9, 9), (12, 9), (12, 12), (9, 12)], "too small"),
+                               ([a, (200, 250), b, c, (200, 250), d], "middle points")):
+            with self.subTest(points=points):
+                self.assertIn(reason, self.mockup(photo, design, points)["error"]["message"])
 
 
 if __name__ == "__main__":

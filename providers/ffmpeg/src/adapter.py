@@ -29,6 +29,8 @@ import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
+import speed_ramp as ramps  # noqa: E402
+import camera_move as moves  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -1056,6 +1058,153 @@ def video_color_spotlight(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _camera_picture_frames(source):
+    """Distinguish a still image from an animation by decoding up to two frames."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", *source, "-map", "0:V:0",
+         "-frames:v", "2", "-fps_mode", "passthrough", "-progress", "pipe:1", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    counts = re.findall(r"^frame=\s*(\d+)$", result.stdout, re.MULTILINE)
+    return int(counts[-1]) if result.returncode == 0 and counts else 0
+
+
+def image_effects_camera_move(inp, s, out_dir):
+    return video_effects_camera_move(inp, s, out_dir, image_input=True)
+
+
+def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
+    preset = s.get("preset", "crash-zoom-in")
+    easing = s.get("easing")
+    strength = s.get("strength", 0.5)
+    fps = s.get("fps", 30)
+    preserve_audio = s.get("preserve_audio", True)
+
+    keyframes = None
+    given_keys = s.get("keyframes", [])
+    if preset == "custom-path":
+        try:
+            keyframes = moves.read_keyframes(given_keys)
+        except ValueError as exc:
+            raise Stop("video.camera-keyframes", str(exc),
+                       "Give 2 to 64 positions with increasing t, such as "
+                       "[{\"t\":0,\"zoom\":1},{\"t\":2,\"x\":0.3,\"zoom\":1.6}]")
+    elif given_keys not in ([], "", None):
+        raise Stop("video.camera-keyframes", "keyframes are only used with preset custom-path",
+                   "Set preset to custom-path, or remove keyframes")
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video or a still picture")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input",
+                   "Choose a video or a still picture")
+    if min(info["width"], info["height"]) < 32:
+        raise Stop("video.picture-too-small", "The picture must be at least 32 pixels wide and 32 pixels high",
+                   "Use a larger video or picture")
+
+    source = _picture(inp, info)
+    still = False
+    if image_input:
+        frames = _camera_picture_frames(source)
+        if not frames:
+            raise Stop("video.missing-picture", "No picture could be read from the input", "Choose another picture")
+        still = frames == 1
+    if still:
+        length = s.get("duration", 3)
+    else:
+        length = info["duration"]
+        if not length or length <= 0:
+            length = _measure(inp)
+        if not length or length <= 0:
+            raise Stop("video.unknown-length", "Cannot read how long the video is",
+                       "Convert the video to MP4 first")
+
+    width = max(2, _even(_shown_width(info)))
+    height = max(2, _even(info["height"]))
+
+    move = moves.build(preset, strength, easing, length, keyframes)
+
+    if preset == "dutch-angle":
+        max_rotation = 15 * strength
+    elif preset == "handheld":
+        max_rotation = 1.2 * strength
+    elif keyframes:
+        max_rotation = max(abs(k["rotation"]) for k in keyframes)
+    else:
+        max_rotation = 0.0
+    cover = moves.cover_zoom(max_rotation, width, height)
+    fish_cover = moves.fisheye_cover(strength) if preset == "fisheye" else 1.0
+
+    base = max(1.0, min(2.0, moves.WORK_EDGE / max(width, height)))
+    work_w, work_h = _even(width * base), _even(height * base)
+
+    def timed(expr):
+        return re.sub(r"\bt\b", "time", expr)
+
+    zoom = f"({timed(move.zoom)})"
+    canvas = max(cover, fish_cover)
+    canvas_w, canvas_h = 2 * math.ceil(work_w * canvas / 2), 2 * math.ceil(work_h * canvas / 2)
+    cx = f"clip({timed(move.x)},0,1)"
+    cy = f"clip({timed(move.y)},0,1)"
+    # zoompan keeps the look-at point centred while the picture size changes per frame
+    pan = (
+        f"zoompan=z='{zoom}':"
+        f"x='clip(({cx})*iw-(iw/zoom)/2,0,iw-iw/zoom)':"
+        f"y='clip(({cy})*ih-(ih/zoom)/2,0,ih-ih/zoom)':"
+        f"d=1:s={canvas_w}x{canvas_h}:fps={fps:.6f}"
+    )
+    chain = []
+    if still:
+        chain += ["trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB", f"setpts=N/({fps:.6f}*TB)"]
+    chain += [
+        _sdr(info).rstrip(","),
+        _square(info).rstrip(","),
+        "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+        f"scale={work_w}:{work_h}:flags=lanczos",
+        "setsar=1",
+        f"fps={fps:.6f}",
+        "setpts=PTS-STARTPTS",
+        pan,
+    ]
+    if move.rotation != "0":
+        chain.append(f"rotate=a='({move.rotation})*PI/180':ow=iw:oh=ih:c=black")
+    if move.fisheye and strength > 0:
+        # sendcmd evaluates each coefficient at the frame time T. Escape
+        # expression commas for both the filter and command parsers.
+        amount = re.sub(r"\bt\b", "T", move.fisheye).replace(",", r"\\,")
+        chain += [f"sendcmd=c='0 [expr] lenscorrection k1 {moves.FISHEYE_K1}*{amount},"
+                  f"[expr] lenscorrection k2 {moves.FISHEYE_K2}*{amount}'",
+                  "lenscorrection=i=bilinear"]
+    if (canvas_w, canvas_h) != (work_w, work_h):
+        chain.append(f"crop={work_w}:{work_h}:(iw-{work_w})/2:(ih-{work_h})/2")
+    chain.append(f"scale={width}:{height}:flags=lanczos")
+    if move.blur:
+        chain.append("tmix=frames=3")
+    chain += ["format=yuv420p", "setsar=1"]
+    filters = ",".join(part for part in chain if part)
+
+    out = os.path.join(out_dir, "camera-move.mp4")
+    args = source + ["-map", "0:V:0"]
+    keep_audio = not image_input and preserve_audio and info["has_audio"]
+    if keep_audio:
+        args += ["-map", "0:a:0?"]
+    args += ["-t", f"{length:.6f}",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart"]
+    if keep_audio:
+        args += ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        args += ["-an"]
+    # A 64-key path can exceed the entire Windows command line limit.
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        graph = os.path.join(work, "camera.ffgraph")
+        with open(graph, "w", encoding="utf-8") as stream:
+            stream.write(filters)
+        _run(args + ["-/filter:v", graph, out], even_frame=False)
+    return {"video": _video_out(out, "mp4")}
+
+
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))
     info = _probe(inp)
@@ -1301,13 +1450,105 @@ def video_stabilize_deshake(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+# FFmpeg reads \ and { as commands, also in a caption such as C:\new, and writes & and < to WebVTT as they are, where they are commands.
+# Private characters stand for them meanwhile, and end up as these. ASS has no way to write a plain \, so an invisible joiner
+# keeps it from being a command.
+_CAPTION_TEXT = {"srt": {}, "vtt": {"&": "&amp;", "<": "&lt;", ">": "&gt;"}, "ass": {"\\": "\\\u2060", "{": "\\{", "}": "\\}"}}
+_ASS_COMMANDS = r"\{[^{}]*\}|\\[Nn]"
+_CHARACTER_REFERENCE = r"(?:\w+|#\w+);"
+_CAPTION_COMMANDS = {
+    ".srt": (r"\{\\[^{}]*\}|\{[YyFfSsCcPp]:[^{}]*\}"
+             r"|</?(?:[abiu]|br|big|center|code|div|em|font|lang|rb|rt|ruby|s|small|span|strike|strong|sub|sup|tt)(?:\s*/?>|\s+[a-z-]+\s*=[^<>]*>)"),
+    ".vtt": r"</?[a-z][^<>]*>|<[\d:.]+>", ".ass": _ASS_COMMANDS, ".ssa": _ASS_COMMANDS}
+
+
+def _free_characters(text):
+    """Private characters that this text does not use itself, to stand for the ones FFmpeg would act on."""
+    start = next(start for start in range(0x10FF00, 0x100000, -6) if not re.search(f"[{chr(start)}-{chr(start + 5)}]", text))
+    return {char: chr(start + n) for n, char in enumerate("\\{}&<>")}
+
+
+def _shield_captions(text, ext, shields):
+    """Hide the characters that a caption shows but FFmpeg would take for commands."""
+    commands, hidden = re.compile(f"({_CAPTION_COMMANDS[ext]})", re.IGNORECASE), str.maketrans(shields)
+
+    def character(entity):
+        # html.unescape also accepts prefixes of unknown names and malformed numbers.
+        token = entity[0]
+        if re.fullmatch(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);", token):
+            char = html.unescape(token)
+        else:
+            char = html.entities.html5.get(token[1:], token)
+        return " " if char in "\r\n" else char.translate(hidden)
+
+    def shield(caption):
+        if ext in (".srt", ".vtt"):
+            caption = re.sub("&" + _CHARACTER_REFERENCE, character, caption)
+        else:     # undo what is written for ASS above, and \h is a space that does not break
+            for written, char in ("\\\u2060", "\\"), ("\\{", "{"), ("\\}", "}"):
+                caption = caption.replace(written, shields[char])
+            caption = caption.replace("\\h", "\u00a0")
+        parts = commands.split(caption)     # every second part is a command
+        parts[::2] = [part.translate(hidden) for part in parts[::2]]
+        return "".join(parts)
+
+    if ext == ".vtt":       # a tag can go on in the next line
+        text = re.sub(r"(<[a-z][^<>\n]*)\n([^<>\n-]*>)", r"\1 \2", text, flags=re.IGNORECASE)
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
+        if ext in (".ass", ".ssa"):
+            head = re.match(r"Dialogue:(?:[^,]*,){9}", line)
+            lines[n] = head[0] + shield(line[head.end():]) if head else line
+        elif not CUE_TIMES.match(line.strip()):
+            lines[n] = shield(line)
+    return "\n".join(lines)
+
+
 def video_subtitle_convert(inp, s, out_dir):
     fmt = s.get("format", "vtt")
     codec = {"srt": "srt", "vtt": "webvtt", "ass": "ass"}[fmt]
     out = os.path.join(out_dir, f"subtitles.{fmt}")
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        _run(["-i", _utf8_subtitles(inp, stage), "-c:s", codec, out])
+        source, ext, shields = inp, os.path.splitext(inp)[1].lower(), {}
+        if ext in _CAPTION_COMMANDS:
+            text, source = _read_subtitles(inp), os.path.join(stage, f"subtitles{ext}")
+            shields = _free_characters(text)
+            with open(source, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_shield_captions(text, ext, shields))
+        _run(["-i", source, "-c:s", codec, out])
+    with open(out, encoding="utf-8", newline="") as f:
+        text = f.read()
+    if fmt == "srt" and shields:
+        # Escape shielded text that looks like markup. Actual styling tags from FFmpeg are already literal.
+        amp, left, right = (shields[char] for char in "&<>")
+        text = re.sub(rf"{amp}(?={_CHARACTER_REFERENCE})", "&amp;", text)
+        text = re.sub(rf"{left}(/?[A-Za-z][^{left}{right}\r\n]*){right}", r"&lt;\1&gt;", text)
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write(text.translate({ord(shield): _CAPTION_TEXT[fmt].get(char, char) for char, shield in shields.items()}))
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
+def _track_subtitles(path, folder):
+    """A copy of the subtitles in which FFmpeg only finds the commands that are meant as such.
+
+    A track inside a video cannot be corrected afterwards, so an invisible joiner keeps the others from being one.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".vtt":       # FFmpeg adds its own marks when it reads this format
+        plain = video_subtitle_convert(path, {"format": "srt"}, folder)["subtitle"]["path"]
+        if not os.path.getsize(plain):      # nobody speaks, and FFmpeg refuses an empty SRT file
+            return _utf8_subtitles(path, folder)
+        path, ext = plain, ".srt"
+    if ext not in _CAPTION_COMMANDS:
+        return _utf8_subtitles(path, folder)
+    text = _read_subtitles(path)
+    shields = _free_characters(text)
+    text = _shield_captions(text, ext, shields)
+    text = re.sub(rf"{shields['&']}(?={_CHARACTER_REFERENCE})", "&\u2060", text)
+    copy = os.path.join(folder, f"track{ext}")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.translate({ord(shield): char + "\u2060" * (char in "\\{<") for char, shield in shields.items()}))
+    return copy
 
 
 def video_subtitle_add_track(inp, s, out_dir, subtitle):
@@ -1327,7 +1568,9 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     else:
         args += ["-c", "copy", "-c:s", codec]
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        _run(["-i", inp, "-i", _utf8_subtitles(subtitle, stage)] + args
+        # a track that stays ASS is copied as it is
+        source = (_utf8_subtitles if codec == "ass" else _track_subtitles)(subtitle, stage)
+        _run(["-i", inp, "-i", source] + args
              + ["-metadata:s:s:0", f"language={language}", out])
     return {"video": _video_out(out, fmt)}
 
@@ -3056,6 +3299,104 @@ def video_frames_to_sprite_sheet(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(names), "bytes": os.path.getsize(archive)}}}
 
 
+def video_timeline_speed_ramp(inp, s, out_dir):
+    preset = s.get("preset", "impact")
+    easing = s.get("easing")
+    strength = s.get("strength", 0.5)
+    focus = s.get("focus", 0.5)
+    fps = s.get("fps")
+    preserve_audio = s.get("preserve_audio", True)
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
+
+    still = info["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff", "gif") and info["duration"] < 0.1
+    if still:
+        raise Stop("video.not-a-video", "A still picture has no timeline to ramp", "Choose a video")
+    timing = _edit_video_info(inp)
+    duration = timing["duration"]
+    if duration < 0.1:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long",
+                   "Use a longer video")
+
+    given = s.get("keyframes", [])
+    keyframes = None
+    if preset == "custom":
+        try:
+            keyframes = ramps.read_keyframes(given, duration)
+        except ValueError as exc:
+            raise Stop("video.speed-ramp-keyframes", str(exc),
+                       "Give 2 to 32 points with increasing t inside the clip, such as "
+                       "[{\"t\":0,\"speed\":1},{\"t\":1,\"speed\":0.25}]") from None
+    elif given not in ([], "", None):
+        raise Stop("video.speed-ramp-keyframes", "keyframes are only used with preset custom",
+                   "Set preset to custom, or remove keyframes")
+
+    points, chosen = ramps.curve(preset, strength, focus, duration, easing, keyframes)
+    count = min(48, max(16, int(round(duration * 12))))
+    pieces = ramps.segments(points, chosen, duration, count)
+    if not pieces:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long", "Use a longer video")
+
+    if fps is None:
+        rate = info["fps"] if info["fps"] and info["fps"] > 0 else 30.0
+        rate = min(120.0, max(1.0, rate))
+    else:
+        rate = fps
+
+    # Piecewise map from source time T to output time. Commas are escaped for the filter graph.
+    out_len = 0.0
+    mapped = []
+    for a, b, speed, olen in pieces:
+        mapped.append((a, b, out_len, speed))
+        out_len += olen
+    expr = f"{out_len:.6f}"
+    for a, b, ostart, speed in reversed(mapped):
+        expr = f"if(lt(T\\,{b:.6f})\\,{ostart:.6f}+(T-{a:.6f})/{speed:.6f}\\,{expr})"
+
+    keep_audio = preserve_audio and info["has_audio"]
+    parts = [f"[0:V:0]setpts=PTS-STARTPTS,setpts=({expr})/TB,fps={rate:.6f}:eof_action=pass,format=yuv420p[vout]"]
+    if keep_audio:
+        # Give each tempo filter enough source on both sides to fill its processing windows.
+        # Keep only the intended interval after retiming, so filter delay cannot shrink the joins.
+        context = min(0.16, duration)
+        audio_pieces = ramps.join_constant_pieces(pieces)
+        n = len(audio_pieces)
+        align = _edit_audio_clock(timing, info["sample_rate"])
+        split = "".join(f"[as{i}]" for i in range(n))
+        # Reflect a little of the track past its end for the last tempo window.
+        # A silent tail stays silent. The extra material is only filter context.
+        parts.append(f"[0:a:0]{align},apad=whole_dur={duration:.6f},atrim=duration={duration:.6f},asplit[body][tail]")
+        parts.append(f"[tail]atrim=start={duration - context:.6f},areverse,asetpts=N/SR/TB[reflected]")
+        parts.append(f"[body][reflected]concat=n=2:v=0:a=1,asplit={n}{split}")
+        labels = []
+        for i, (a, b, speed, length) in enumerate(audio_pieces):
+            start = max(0.0, a - context)
+            offset = (a - start) / speed
+            parts.append(
+                f"[as{i}]atrim=start={start:.6f}:end={b + context:.6f},asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},apad,atrim=start={offset:.6f},atrim=duration={length:.6f},"
+                f"asetpts=N/SR/TB[a{i}]"
+            )
+            labels.append(f"[a{i}]")
+        parts.append(f"{''.join(labels)}concat=n={n}:v=0:a=1[aout]")
+
+    out = os.path.join(out_dir, "speed-ramp.mp4")
+    args = ["-copyts", "-start_at_zero", "-i", inp, "-filter_complex", ";".join(parts), "-map", "[vout]"]
+    if keep_audio:
+        args += ["-map", "[aout]"]
+    else:
+        args += ["-an"]
+    args += _video_encode_args() + ["-ar", str(info["sample_rate"] or 44100), out] if keep_audio else _video_encode_args() + [out]
+    if keep_audio and info["sample_rate"] and info["sample_rate"] < 32000:
+        args = [a if a != "128k" else "48k" for a in args]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3087,6 +3428,7 @@ HANDLERS = {
     "audio.restore.dehum": ("audio", audio_restore_dehum),
     "audio.restore.denoise": ("audio", audio_restore_denoise),
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
+    "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.color-look-blueprint": ("video", video_analyze_color_look_blueprint),
@@ -3106,6 +3448,7 @@ HANDLERS = {
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
+    "video.effects.camera-move": ("video", video_effects_camera_move),
     "video.effects.fade": ("video", video_effects_fade),
     "video.effects.hide-areas": ("video", video_effects_hide_areas),
     "video.encode.change-frame-rate": ("video", video_encode_change_fps),
@@ -3125,6 +3468,7 @@ HANDLERS = {
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
+    "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
