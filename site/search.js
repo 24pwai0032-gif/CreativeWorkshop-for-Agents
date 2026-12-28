@@ -139,6 +139,8 @@
 
   function queryWords(query) {
     let text = " " + fold(query).replace(/[^a-z0-9]+/g, " ") + " ";
+    // Scanning a code reads its contents. Scanning a document still uses OCR.
+    if (/\b(qr|barcodes?)\b/.test(text)) text = text.replace(/\b(scan|decode)\b/g, "read");
     const groups = [];                                         // each group: [original, synonyms...]
     const phrases = Object.keys(SYNONYMS).filter((k) => k.includes(" ")).sort((a, b) => b.length - a.length);
     for (const p of phrases) {

@@ -59,6 +59,30 @@ test("common tasks find the intended utility", () => {
   })) assert.equal(CWSearch.search(index, query)[0]?.item.id, id, query);
 });
 
+test("search distinguishes reading, creating and editing the same kind of file", () => {
+  for (const [query, id] of Object.entries({
+    "scan a QR code": "image.analyze.codes",
+    "read QR code": "image.analyze.codes",
+    "decode a barcode": "image.analyze.codes",
+    "scan barcode": "image.analyze.codes",
+    "generate QR code": "design.code.qr",
+    "create a barcode": "design.code.barcode",
+    "scan PDF": "document.ocr.searchable-pdf",
+    "detect duplicate photos": "image.analyze.duplicates",
+    "remove duplicate photos": "image.organize.deduplicate",
+    "caption my video": "video.subtitle.generate",
+    "add captions to a video": "video.subtitle.add-track",
+    "convert subtitles": "video.subtitle.convert",
+    "sync subtitles with video": "video.subtitle.sync",
+    "remove background from video": "video.segment.remove-background",
+    "separate vocals": "audio.separate.vocals",
+    "combine fonts": "font.merge.combine",
+  })) {
+    assert.equal(CWSearch.search(index, query)[0]?.item.id, id, query);
+    assert.equal(CWSearch.search(index, query, u => u.status === "working")[0]?.item.id, id, query);
+  }
+});
+
 test("status filtering never leaks a result from another status", () => {
   const nonWorking = utilities.find(u => u.status !== "working");
   assert.ok(nonWorking, "expected at least one non-working utility in catalog");
