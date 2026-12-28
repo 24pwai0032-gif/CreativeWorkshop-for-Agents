@@ -138,10 +138,57 @@ def decrypt(inp, s, out_dir):
                                    "was_encrypted": locked}}}
 
 
+def extract_annotations(inp, s, out_dir):
+    out = os.path.join(out_dir, "annotations.json")
+    annotations = []
+    with _open(inp) as pdf:
+        pages = _annotation_pages(s.get("pages", ""), len(pdf.pages))
+        for page_index in pages:
+            page = pdf.pages[page_index]
+            for annot in page.obj.get("/Annots", []):
+                item = {"page": page_index + 1,
+                        "type": str(annot.get("/Subtype", "")).lstrip("/"),
+                        "rect": [float(v) for v in annot.get("/Rect", [])]}
+                for key, name in (("contents", "/Contents"), ("title", "/T"), ("name", "/NM")):
+                    value = annot.get(name)
+                    if isinstance(value, pikepdf.String):
+                        item[key] = str(value)
+                action = annot.get("/A")
+                if action and str(action.get("/S", "")) == "/URI":
+                    item["uri"] = str(action.get("/URI", ""))
+                if "/Dest" in annot:
+                    item["destination"] = str(annot["/Dest"])
+                annotations.append(item)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"annotation_count": len(annotations), "annotations": annotations}, f, ensure_ascii=False, indent=2)
+    return {"annotations": {"path": out, "format": "json",
+                            "props": {"annotation_count": len(annotations), "bytes": os.path.getsize(out)}}}
+
+
+def _annotation_pages(spec, total):
+    raw = str(spec or "").strip()
+    if not raw:
+        return list(range(total))
+    picked = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if re.fullmatch(r"\d+", part):
+            start = end = int(part)
+        elif re.fullmatch(r"\d+-\d+", part):
+            start, end = map(int, part.split("-"))
+        else:
+            raise ValueError(f"invalid page selection {part!r}")
+        if start < 1 or end < start or end > total:
+            raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
+        picked.update(range(start - 1, end))
+    return sorted(picked)
+
+
 HANDLERS = {
     "document.pdf.repair": repair,
     "document.pdf.flatten": flatten,
     "document.pdf.decrypt": decrypt,
+    "document.extract.annotations": extract_annotations,
 }
 
 

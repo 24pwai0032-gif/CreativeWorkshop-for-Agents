@@ -42,6 +42,28 @@ class QpdfTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["document"]
         self.assertEqual(flt["props"]["pages"], 2)
 
+    def test_extract_annotations_as_json_and_filter_pages(self):
+        source = os.path.join(self.tmp, "annotated.pdf")
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page()
+            pdf.add_blank_page()
+            annot = pdf.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Highlight, Rect=[10, 20, 30, 40],
+                Contents=pikepdf.String("Review this"), T=pikepdf.String("A reviewer"),
+                A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.test"))))
+            pdf.pages[1].obj.Annots = [annot]
+            pdf.save(source)
+        response = self.call({"method": "invoke", "params": {
+            "capability": "document.extract.annotations@1", "settings": {"pages": "2"},
+            "inputs": {"document": {"path": source, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["annotations"]
+        with open(response["path"], encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["annotation_count"], 1)
+        self.assertEqual(data["annotations"][0], {"page": 2, "type": "Highlight", "rect": [10, 20, 30, 40],
+                                                   "contents": "Review this", "title": "A reviewer",
+                                                   "uri": "https://example.test"})
+
     def decrypt(self, path, password):
         return self.call({"method": "invoke", "params": {
             "capability": "document.pdf.decrypt@1", "settings": {"password": password},
