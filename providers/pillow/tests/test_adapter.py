@@ -1242,5 +1242,23 @@ class Adapter(unittest.TestCase):
             self.assertGreater(b, r)
 
 
+    def test_convert_profile_gives_the_same_file_every_time(self):
+        # The sRGB or LAB profile Pillow builds is stamped with the current time.
+        path = self.png("photo.png", Image.new("RGB", (8, 8), (200, 120, 40)))
+        for target, name in (("srgb", "image.png"), ("lab", "image.tiff")):
+            with self.subTest(target=target):
+                files = []
+                for _ in range(2):
+                    out = self.invoke("image.color.convert-profile@1", {"target": target}, path)
+                    out = out["result"]["outputs"]["image"]["path"]
+                    with Image.open(out) as image:
+                        profile = image.info["icc_profile"]
+                    self.assertEqual(struct.unpack(">6H", profile[24:36]), (2000, 1, 1, 0, 0, 0))
+                    ImageCms.ImageCmsProfile(io.BytesIO(profile))  # still a valid profile
+                    with open(out, "rb") as f:
+                        files.append(f.read())
+                self.assertEqual(files[0], files[1])
+
+
 if __name__ == "__main__":
     unittest.main()

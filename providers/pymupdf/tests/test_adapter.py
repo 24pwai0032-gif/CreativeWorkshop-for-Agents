@@ -735,6 +735,24 @@ class PyMuPdfTests(AdapterTestCase):
         with open(first, "rb") as a, open(second, "rb") as b:
             self.assertEqual(a.read(), b.read())
 
+    def test_redact_produces_identical_pdf_bytes(self):
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "sample"},
+            "inputs": {"document": {"path": PDF, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+            for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_compress_produces_identical_pdf_bytes(self):
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.pdf.compress@1", "settings": {},
+            "inputs": {"document": {"path": PDF, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+            for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
     def test_booklet_refuses_layers_before_hidden_artwork_can_appear(self):
         source = os.path.join(self.tmp, "layers.pdf")
         with fitz.open() as doc:

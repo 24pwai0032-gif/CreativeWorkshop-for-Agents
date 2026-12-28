@@ -96,7 +96,7 @@ def repair(inp, s, out_dir):
     out = os.path.join(out_dir, "repaired.pdf")
     with _open(inp) as pdf:
         pages = len(pdf.pages)
-        pdf.save(out, linearize=linearize, fix_metadata_version=True)
+        pdf.save(out, linearize=linearize, fix_metadata_version=True, deterministic_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"pages": pages, "linearized": linearize, "bytes": os.path.getsize(out)}}}
 
@@ -107,7 +107,7 @@ def flatten(inp, s, out_dir):
         pages = len(pdf.pages)
         _draw_values(pdf)
         pdf.flatten_annotations("all")
-        pdf.save(out)
+        pdf.save(out, deterministic_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"pages": pages, "flattened": True, "bytes": os.path.getsize(out)}}}
 
@@ -130,7 +130,7 @@ def decrypt(inp, s, out_dir):
     with pdf:
         pages, locked = len(pdf.pages), pdf.is_encrypted
         if locked:
-            pdf.save(out)  # saving drops the encryption
+            pdf.save(out, deterministic_id=True)  # saving drops the encryption
     if not locked:
         shutil.copyfile(inp, out)
     return {"document": {"path": out, "format": "pdf",

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sys
+import zipfile
 from collections import Counter
 
 import fitz
@@ -224,12 +225,24 @@ def convert_pdf_to_docx(inp, s, out_dir):
                 _turn_upright(cv.fitz_doc[number])
             # by default a page that fails is left out without a word
             cv.convert(out, start=start_page, end=end, ignore_page_error=False)
+            _undate_parts(out)
         except (ConversionException, MakedocxException) as exc:
             raise ValueError(f"{exc}. Use start_page and end_page to convert the other pages") from exc
         finally:
             cv.close()
     return {"document": {"path": out, "format": "docx",
                          "props": {"format": "docx", "bytes": os.path.getsize(out)}}}
+
+
+def _undate_parts(path):
+    """Word files are ZIP archives, and every part was stamped with the time it was written."""
+    with zipfile.ZipFile(path) as src:
+        parts = [(info, src.read(info)) for info in src.infolist()]
+    with zipfile.ZipFile(path, "w") as dst:
+        for info, data in parts:
+            part = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
+            part.compress_type, part.external_attr = info.compress_type, info.external_attr
+            dst.writestr(part, data)
 
 
 def invoke(params):

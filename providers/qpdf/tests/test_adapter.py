@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import pikepdf
@@ -154,6 +155,22 @@ class QpdfTests(unittest.TestCase):
         with pikepdf.open(flt["path"]) as pdf:
             drawn = b"".join(x.read_bytes() for x in pdf.pages[0].obj.Resources.XObject.values())
         self.assertIn(b"Jane Doe", drawn)
+
+
+    def test_the_same_pdf_gives_the_same_file(self):
+        for cap, settings in (("document.pdf.repair@1", {"linearize": True}),
+                              ("document.pdf.repair@1", {"linearize": False}), ("document.pdf.flatten@1", {})):
+            with self.subTest(cap=cap, settings=settings):
+                files = []
+                for run in range(2):
+                    time.sleep(run * 1.1)  # qpdf made the file ID from the clock, which changes every second
+                    reply = self.call({"method": "invoke", "params": {
+                        "capability": cap, "settings": settings,
+                        "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}},
+                        "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+                    with open(reply["result"]["outputs"]["document"]["path"], "rb") as f:
+                        files.append(f.read())
+                self.assertEqual(files[0], files[1])
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ def _missing_characters(font, text):
 def convert_web(inp, s, out_dir):
     fmt = s.get("format", "woff2")
     out = os.path.join(out_dir, f"font.{fmt}")
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         font.flavor = fmt
         font.save(out)
         glyphs = len(font.getGlyphOrder())
@@ -89,7 +89,7 @@ def convert_web(inp, s, out_dir):
 
 
 def convert_desktop(inp, s, out_dir):
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         is_otf = "CFF " in font or "CFF2" in font
         fmt = "otf" if is_otf else "ttf"
         out = os.path.join(out_dir, f"font.{fmt}")
@@ -102,7 +102,7 @@ def convert_desktop(inp, s, out_dir):
 
 def glyphs_to_svg(inp, s, out_dir):
     text = str(s.get("text", "ABC")) or "A"
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         cmap = font.getBestCmap() or {}
         missing = "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap)
         if missing:  # a box would be drawn in their place
@@ -146,7 +146,7 @@ def glyphs_to_svg(inp, s, out_dir):
 def edit_rename(inp, s, out_dir):
     family = str(s.get("family", "Custom Font")).strip()
     style = str(s.get("style", "Regular")).strip() or "Regular"
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         fmt = font.flavor or ("otf" if ("CFF " in font or "CFF2" in font) else "ttf")
         _set_names(font, family, style)
         out = os.path.join(out_dir, f"renamed.{fmt}")
@@ -157,7 +157,7 @@ def edit_rename(inp, s, out_dir):
 
 def inspect_coverage(inp, s, out_dir):
     sample = str(s.get("text", "ABC"))
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         cmap = font.getBestCmap() or {}
         codepoints = sorted(cmap.keys())
         missing = sorted({ch for ch in sample if ord(ch) not in cmap})
@@ -178,7 +178,7 @@ def inspect_coverage(inp, s, out_dir):
 
 
 def inspect_metadata(inp, s, out_dir):
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         axes = []
         if "fvar" in font:
             axes = [{"tag": a.axisTag, "min": a.minValue, "default": a.defaultValue, "max": a.maxValue}
@@ -212,7 +212,7 @@ def subset_characters(inp, s, out_dir):
     subsetter = ft_subset.Subsetter(options=options)
     ranges = ft_subset.parse_unicodes(unicodes) if unicodes else []
     subsetter.populate(text=text, unicodes=ranges)
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         missing = _missing_characters(font, text)
         if missing:
             raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them, "
@@ -235,7 +235,7 @@ def convert_outlines(inp, s, out_dir):
     target = str(s.get("target", "otf")).lower()
     tol = float(s.get("tolerance", 1.0))
     out = os.path.join(out_dir, f"outlines.{target}")
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         is_cff = "CFF " in font or "CFF2" in font
         if (target == "otf" and is_cff) or (target == "ttf" and not is_cff):
             font.flavor = None
@@ -253,7 +253,7 @@ def convert_outlines(inp, s, out_dir):
             buf = io.BytesIO()
             font.flavor = None
             font.save(buf)
-            font = TTFont(buf)
+            font = TTFont(buf, recalcTimestamp=False)
         gs = font.getGlyphSet()
         order = font.getGlyphOrder()
         upm = int(font["head"].unitsPerEm)
@@ -328,7 +328,7 @@ def instance_static(inp, s, out_dir):
         if not sep or not k:
             raise ValueError(f"axes needs axis=value pairs such as wght=700, got {pair.strip()!r}")
         coords[k] = float(v.strip())
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         fmt = "otf" if ("CFF " in font or "CFF2" in font) else "ttf"
         out = os.path.join(out_dir, f"static.{fmt}")
         instantiated = "fvar" in font
