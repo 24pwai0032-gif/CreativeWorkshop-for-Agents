@@ -1,6 +1,7 @@
 """Provider tests for pdf2docx adapter."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest import mock
 
 import docx
 import fitz
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from pdf2docx.page.Page import Page
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -166,6 +168,103 @@ class Pdf2DocxTests(unittest.TestCase):
         link, = [link for p in document.paragraphs for link in p.hyperlinks]
         self.assertEqual((link.text.strip(), link.address), ("terms of use", "https://example.com/a?b=1&c=2"))
         self.assertEqual(str(link.runs[0].font.color.rgb), "0000FF")
+    def from_letters(self, *lines, draw=""):
+        """Convert a page with lines, each as (x, y, letters from left to right, size). Lam and alef are one shape.
+
+        A letter can be a pair, of the name that the font has for its shape and a note that says which letter it is.
+        """
+        codes = {}
+        for x, y, line, size in lines:
+            draw += f"\nBT /F1 {size} Tf {x} {y} Td"
+            for shape in re.findall("\u0644\u0627|.", line) if isinstance(line, str) else line:
+                name, note = shape if isinstance(shape, tuple) else (shape, "")
+                show = f"<{codes.setdefault(name, len(codes) + 65):02x}> Tj"
+                draw += f" /Span<</ActualText<FEFF{ord(note):04X}>>>BDC {show} EMC" if note else f" {show}"
+            draw += " ET"
+        names = "\n".join(f"<{code:02x}> <{shape.encode('utf-16-be').hex()}>" for shape, code in codes.items())
+        letters = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+                   "1 begincodespacerange <00> <ff> endcodespacerange\n"
+                   f"{len(codes)} beginbfchar\n{names}\nendbfchar\nendcmap end end")
+        objects = [
+            "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            f"<</Length {len(draw)}>>stream\n{draw}\nendstream",
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/FirstChar 0/LastChar 255"
+            f"/Widths[{'600 ' * 256}]/ToUnicode 6 0 R>>",
+            f"<</Length {len(letters)}>>stream\n{letters}\nendstream"]
+        path = os.path.join(self.tmp, "letters.pdf")
+        with open(path, "w", encoding="ascii", newline="\n") as f:
+            f.write("%PDF-1.7\n" + "".join(f"{n} 0 obj\n{body}\nendobj\n" for n, body in enumerate(objects, 1))
+                    + "trailer\n<</Root 1 0 R/Size 7>>\n%%EOF")
+        return docx.Document(adapter.convert_pdf_to_docx(path, {}, self.tmp)["document"]["path"])
+
+    def settings(self, element, *names):
+        return [element.find(".//{*}" + name) is not None for name in names]
+
+    def test_reads_arabic_urdu_and_hebrew_from_the_right(self):
+        for shown, read in (
+            ("یلع دمحم", "محمد علی"),
+            ("2024 رہش", "شہر 2024"),
+            ("%12.5 ناخ Office 15 دمحم", "محمد Office 15 خان 12.5%"),
+            ("(250) םולש", "שלום (250)"),
+            ("روہلا", "لاہور"),
+        ):
+            with self.subTest(read=read):
+                document = self.from_letters((40, 200, shown, 20))
+                self.assertEqual(self.words(document), read)
+                paragraph = next(p for p in document.paragraphs if p.text.strip())
+                self.assertEqual(self.settings(paragraph._p, "bidi"), [True])
+                # Word has a font size and weight of its own for these letters
+                run = next(run for run in paragraph.runs if read[0] in run.text)
+                self.assertEqual(self.settings(run._r, "rtl", "szCs", "bCs"), [True] * 3)
+                self.assertEqual(run._r.find(".//{*}szCs").values(), ["40"])
+
+    def test_uses_the_notes_about_letters_that_a_font_puts_together(self):
+        document = self.from_letters((40, 200, ["د", "م", ("ٮ", "ب"), ("\x01", "م")], 20))
+        self.assertEqual(self.words(document), "مبمد")
+
+    def test_a_damaged_note_about_a_letter_is_ignored(self):
+        document = self.from_letters((40, 200, ["د", "م", ("ح", "\ud800"), "م"], 20))
+        self.assertEqual(self.words(document), "محمد")
+
+    def test_keeps_text_that_cuts_out_a_picture(self):
+        document = self.from_letters((40, 200, "ناونع", 20), draw="7 Tr")
+        self.assertEqual(sorted(self.words(document)), sorted("عنوان"))
+
+    def test_letters_drawn_twice_to_look_bold_are_read_once(self):
+        document = self.from_letters((40, 200, "دممحم 11", 20), (41, 199, "دممحم 11", 20))
+        self.assertEqual(self.words(document), "11 محممد")
+
+    def test_puts_words_that_a_pdf_draws_one_by_one_in_order(self):
+        # Chrome draws a line in pieces, which do not go from one side to the other
+        document = self.from_letters((100, 200, "دمحم", 10), (70, 200, "یلع ", 10),
+                                     (130, 200, "Ali ", 10), (76, 186, "ناخ", 10), (100, 186, "ب", 10))
+        self.assertEqual(self.words(document),
+                         "Ali محمد علی ب خان")
+
+    def test_starts_right_to_left_paragraphs_at_the_right(self):
+        document = self.from_letters((280, 200, "یلع دمحم", 10), (40, 100, "ناخ", 10))
+        first, last = [p for p in document.paragraphs if p.text.strip()]
+        # In such a paragraph, "left" is what Word calls the side where lines start
+        self.assertEqual((first.alignment, last.alignment), (WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.RIGHT))
+
+    def test_reads_every_cell_of_a_right_to_left_table_by_itself(self):
+        borders = "".join(f"{x} 150 m {x} 230 l S " for x in (40, 140, 240)) + "".join(
+            f"40 {y} m 240 {y} l S " for y in (150, 190, 230))
+        document = self.from_letters((50, 205, "رہش", 10), (150, 205, "مان", 10),
+                                     (50, 165, "2024 روہلا", 10), (150, 165, "یلع دمحم", 10),
+                                     draw=borders)
+        self.assertEqual([[cell.text.strip() for cell in row.cells] for row in document.tables[0].rows],
+                         [["شہر", "نام"], ["لاہور 2024", "محمد علی"]])
+
+    def test_leaves_english_text_running_to_the_right(self):
+        for shown, read in (("The report (2024).", None), ("The word یلع دمحم is a name.",
+                                                           "The word محمد علی is a name.")):
+            with self.subTest(shown=shown):
+                document = self.from_letters((40, 200, shown, 10))
+                self.assertEqual(self.words(document), read or shown)
+                self.assertEqual(self.settings(document.element, "bidi", "rtl"), [False, read is not None])
+                self.assertFalse(any(run.font.rtl for p in document.paragraphs for run in p.runs if "T" in run.text))
 
     def test_names_a_page_that_cannot_be_converted(self):
         def draw(pdf):
