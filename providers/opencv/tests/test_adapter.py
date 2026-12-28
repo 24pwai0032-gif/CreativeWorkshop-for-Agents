@@ -397,6 +397,17 @@ class RemoveObject(unittest.TestCase):
             blue, _, red = frame[100:230, x - 10:x + 10].reshape(-1, 3).mean(0)
             self.assertGreater(red - blue, 90)
 
+    def test_a_lone_walker_can_enter_and_leave_the_frame(self):
+        video, empty, where, _ = self.shot("across-frame.avi", path=lambda u: -26 + 550 * u)
+        y, x = np.nonzero(where[18])
+        box = f"{x.min() - 10},{y.min() - 7} {x.max() + 11},{y.max() + 8}"
+        result, frames = self.run_on(video, box=box, at=18 / self.FPS)
+        self.assertNotIn("code", result)
+        self.assertEqual(len(frames), self.COUNT)
+        for i in (3, 9, 18, 29, 32):
+            with self.subTest(frame=i):
+                self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 12)
+
     def test_crossing_someone_else_is_refused(self):
         video, _, _, box = self.shot("cross.avi", other=lambda u: 420 - 360 * u)
         problem, _ = self.run_on(video, box=box)

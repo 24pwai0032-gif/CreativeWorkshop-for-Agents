@@ -169,11 +169,14 @@ class Follower:
         within = np.bincount(names[near > 0], minlength=len(sizes))
         chosen = (sizes >= self.least) & (within > share * sizes)
         mask = chosen[names].astype(np.uint8) & near
-        whole = int(sizes[chosen].sum())
+        # A large patch can graze the search area without being part of the subject.
+        # Count the part we track plus a limited amount beyond the search boundary.
+        whole = int(np.minimum(sizes[chosen], 2 * within[chosen]).sum())
         if mask.any():         # parts that hardly differ from what is behind them, next to parts that clearly do
-            names, sizes = self.patches((away > 0.55 * self.clear) & (near > 0))
+            around = cv2.dilate(mask, self.round(12)) & near
+            names, sizes = self.patches((away > 0.55 * self.clear) & (around > 0))
             touches = np.bincount(names[cv2.dilate(mask, self.round(3)) > 0], minlength=len(sizes)) > 0
-            mask |= (touches & (sizes >= self.least))[names].astype(np.uint8)
+            mask |= (touches & (sizes >= self.least))[names].astype(np.uint8) & around
         return mask, whole
 
     def follow(self, start, box):
