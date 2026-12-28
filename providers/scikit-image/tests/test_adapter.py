@@ -54,6 +54,67 @@ class ScikitImageTests(AdapterTestCase):
         pw = self.invoke("image.geometry.perspective@1", {"corners": "", "width": 120, "height": 80})["result"]["outputs"]["image"]
         self.assertEqual((pw["props"]["width"], pw["props"]["height"]), (120, 80))
 
+    def straighten(self, photo, *corners):
+        return self.call(*({"method": "invoke", "params": {
+            "capability": "image.geometry.perspective@1", "settings": {"corners": text},
+            "inputs": {"image": {"path": photo}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}} for text in corners))
+
+    def test_corners_of_a_photo_may_be_written_in_several_ways(self):
+        photo = os.path.join(self.tmp, "photo.png")
+        im = Image.new("RGB", (80, 60), "white")
+        im.paste("red", (0, 0, 40, 30))
+        im.paste("blue", (40, 30, 80, 60))
+        im.save(photo)
+
+        spellings = ("8,6;72,6;72,54;8,54", "8,6; 72,6; 72,54; 8,54;", "8,6 72,6 72,54 8,54", "8 , 6 ; 72 , 6 ; 72 , 54 ; 8 , 54",
+                     "0.1,0.1;0.9,0.1;0.9,0.9;0.1,0.9",         # parts of the width and height, as for a mockup
+                     "-5,-5;85,0;85,60;0,60")                   # a corner may lie just outside the photo
+        pictures = []
+        for res in self.straighten(photo, *spellings):
+            self.assertIn("result", res, res)
+            with Image.open(res["result"]["outputs"]["image"]["path"]) as out:
+                pictures.append(out.convert("RGB"))
+        expected = pictures[0]
+        self.assertEqual([expected.getpixel(at) for at in ((5, 5), (70, 5), (70, 55), (5, 55))],
+                         [(255, 0, 0), (255, 255, 255), (0, 0, 255), (255, 255, 255)])
+        for corners, picture in zip(spellings[1:5], pictures[1:5]):
+            with self.subTest(corners=corners):
+                self.assertLess(max(high for _, high in ImageChops.difference(picture, expected).getextrema()), 3)
+
+    def test_corners_that_make_no_picture_are_explained(self):
+        # Each of these gave one flat colour, a mirrored picture or an unclear error.
+        cases = (
+                ("10,5;70,5;10,55;70,55", "clockwise"), ("70,5;10,5;10,55;70,55", "clockwise"), ("10,5;10,5;70,55;10,55", "clockwise"),
+                ("0,0;10,0;20,0;30,0", "clockwise"), ("5000,5000;6000,5000;6000,6000;5000,6000", "outside"),
+                ("10,5;70,5;70,55", "exactly 4 points"), ("10,5;70,5;70,55;40,60;10,55;9,9", "exactly 4 points"),
+                ("nan,0;5,0;5,5;0,5", "x,y pairs"), ("10;5;70;5", "x,y pairs"), ("top left", "x,y pairs"))
+        for (corners, message), res in zip(cases, self.straighten(IMG, *(corners for corners, _ in cases))):
+            with self.subTest(corners=corners):
+                self.assertIn(message, res.get("error", {}).get("message", ""), res)
+
+    def test_filters_keep_the_print_size(self):
+        paths = {}
+        sideways = Image.Exif()
+        sideways[ExifTags.Base.Orientation] = 6
+        for name, options in (("a.png", {"dpi": (300, 150)}), ("b.jpg", {"dpi": (300, 150), "exif": sideways}), ("plain.png", {})):
+            paths[name] = os.path.join(self.tmp, name)
+            Image.effect_noise((48, 32), 60).convert("RGB").save(paths[name], **options)
+        requests, expected = [], []
+        for path, dpi in ((paths["a.png"], (300, 150)), (paths["b.jpg"], (150, 300)), (paths["plain.png"], None)):
+            for cap in ("image.filter.denoise@1", "image.filter.edge-detect@1", "image.geometry.perspective@1", "image.composite.mockup@1"):
+                inputs = {"image": {"path": path}}
+                if "mockup" in cap:
+                    inputs["artwork"] = {"path": paths["plain.png"]}
+                requests.append({"method": "invoke", "params": {"capability": cap, "settings": {}, "inputs": inputs,
+                                                                "output_dir": tempfile.mkdtemp(dir=self.tmp)}})
+                expected.append((cap, dpi))
+        for (cap, dpi), reply in zip(expected, self.call(*requests)):
+            with self.subTest(cap=cap, dpi=dpi):
+                self.assertIn("result", reply, reply)
+                with Image.open(reply["result"]["outputs"]["image"]["path"]) as out:
+                    found = out.info.get("dpi")
+                    self.assertEqual(found and tuple(round(n) for n in found), dpi)
+
     def test_tagged_photos_are_read_upright(self):
         stored = Image.new("RGBA", (48, 32), (200, 40, 40, 255))
         ImageDraw.Draw(stored).rectangle((0, 0, 20, 9), fill=(20, 60, 220, 128))
