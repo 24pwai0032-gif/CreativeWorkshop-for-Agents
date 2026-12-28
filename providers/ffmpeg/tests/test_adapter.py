@@ -1963,6 +1963,27 @@ class FFmpegAdapterTests(unittest.TestCase):
         reply = self.invoke("video.analyze.color-scopes@1", "video", self.video, {"time": 30})
         self.assertEqual(reply["error"]["data"]["code"], "video.no-frame")
 
+    def test_silence_removal_never_leaves_an_empty_file(self):
+        spec = os.path.join(self.tmp, "quiet.json")
+        with open(spec, "w", encoding="utf-8") as f:
+            json.dump({"waveform": "silence", "duration": 1}, f)
+        quiet = self.invoke("audio.synthesize.tone@1", "spec", spec)["result"]["outputs"]["audio"]["path"]
+        bad = self.invoke("audio.edit.remove-silence@1", "audio", quiet, {"threshold_db": -45})
+        self.assertIn("louder than -45 dB", bad["error"]["message"])
+
+    def test_silence_removal_keeps_a_five_millisecond_tone(self):
+        for codec in ("pcm_s16le", "pcm_f32le"):
+            with self.subTest(codec=codec):
+                source = self.make(f"short-{codec}.wav", "sine=frequency=440:sample_rate=48000:duration=0.005",
+                                   "-c:a", codec)
+                reply = self.invoke("audio.edit.remove-silence@1", "audio", source)
+                audio = reply["result"]["outputs"]["audio"]
+                kept, samples = self.stored(audio["path"])
+                self.assertEqual(kept, codec)
+                self.assertGreater(max(samples), 0.1)
+                self.assertLessEqual(len(samples), 240)
+                self.assertAlmostEqual(audio["props"]["duration"], len(samples) / 48000, places=6)
+
     def test_spectrogram_size_includes_legend(self):
         res = self.invoke("audio.analyze.spectrogram@1", "audio", self.audio, {"width": 320, "height": 120})
         props = res["result"]["outputs"]["image"]["props"]

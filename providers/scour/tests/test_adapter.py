@@ -4,6 +4,8 @@ import sys
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import adapter  # noqa: E402
@@ -645,6 +647,16 @@ class TestScourAdapter(unittest.TestCase):
         with open(self.svg, encoding="utf-8") as f:
             self.assertEqual(adapter._properties(f.read())["colors"], 2)
 
+    def test_colors_count_css_values_and_leave_comments_and_strings_alone(self):
+        body = ('<style>/* fill:magenta */ .a{fill:red;stroke:blue;color:yellow}'
+                '.b{fill:rgb(255 0 0);stroke:green} .d{content:"fill:orange"}</style>'
+                '<path class="a" style="--label:&apos;fill:pink;stroke:yellow&apos;;fill:red"/>')
+        self.assertEqual(adapter._properties(f'<svg>{body}</svg>')["colors"], 3)
+        count, svg = self.recolor(body, {"to_color": "#0000ff"})
+        self.assertEqual(count, 5)
+        for written in ('/* fill:magenta */', 'color:yellow', 'fill:orange', 'fill:pink;stroke:yellow'):
+            self.assertIn(written, svg)
+
     def recolor(self, body, settings):
         src = os.path.join(self.tmp.name, "spelled.svg")
         with open(src, "w", encoding="utf-8") as f:
@@ -654,9 +666,136 @@ class TestScourAdapter(unittest.TestCase):
         with open(vector["path"], encoding="utf-8") as f:
             return vector["props"]["replaced"], f.read()
 
+    def optimize(self, body, root="", **settings):
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" {root} viewBox="0 0 9 9">{body}</svg>')
+        out = adapter.invoke({"capability": "vector.svg.optimize@1", "inputs": {"vector": {"path": self.svg}},
+                              "settings": settings, "output_dir": self.tmp.name})["outputs"]["vector"]["path"]
+        with open(out, encoding="utf-8") as f:
+            return f.read()
+
+    def test_optimize_keeps_what_a_plain_href_points_to(self):
+        stops = '<stop stop-color="red"/><stop offset="1"/>'
+        xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+        for body in ('<defs><circle id="target" r="3"/></defs><use href="#target"/>', '<defs><circle id="target" r="3"/></defs><use href=" #target "/>',
+                     '<defs><symbol id="target"><path d="M0 0h3v3"/></symbol></defs><use href="#target"/>',
+                     '<defs><path id="target" d="M0 5h9"/></defs><text><textPath href="#target">Hi</textPath></text>',
+                     f'<linearGradient id="target">{stops}</linearGradient><linearGradient id="other" href="#target" x2="0"/><path d="M0 0h3v3" fill="url(#other)"/>',
+                     f'<defs><linearGradient id="first">{stops}</linearGradient><linearGradient id="target">{stops}</linearGradient>'
+                     '<linearGradient id="other" href="#target" x2="0"/></defs><path d="M0 0h3v3" fill="url(#first)"/><path d="M4 0h3v3" fill="url(#other)"/>'):
+            for root in ("", xlink):
+                for shorten in (False, True):
+                    with self.subTest(body=body, root=root, shorten=shorten):
+                        root_elem = ET.fromstring(self.optimize(body, root, shorten_ids=shorten).encode())
+                        ids = {elem.get("id") for elem in root_elem.iter()}
+                        links = [elem.get("href") for elem in root_elem.iter() if elem.get("href")]
+                        # A gradient that is used once may be merged into the one that needs it.
+                        self.assertTrue(links or body.count("<stop") == sum(elem.tag.endswith("stop") for elem in root_elem.iter()))
+                        self.assertLessEqual({link[1:] for link in links}, ids)
+                        self.assertNotIn("xlink", ET.tostring(root_elem, encoding="unicode"))
+        both = '<defs><circle id="a" r="3"/><circle id="b" r="4"/></defs><use href="#a" xlink:href="#b"/>'
+        out = self.optimize(both, xlink)
+        self.assertIn('<use xlink:href="#a"/>', out)
+        self.assertNotIn('id="b"', out)
+        text = '<defs><circle id="a" r="3"/></defs><use href="#a"/><text>write xlink:href="#a" or href="#a"</text><a href="https://example.com"><path d="M0 0h3v3"/></a>'
+        self.assertIn('write xlink:href="#a" or href="#a"', self.optimize(text))
+        self.assertIn("https://example.com", self.optimize(text))
+        ET.fromstring(self.optimize(text).encode())
+
+    def test_optimize_opens_no_other_file(self):
+        photo = os.path.join(self.tmp.name, "photo.png")
+        with open(photo, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        with mock.patch("urllib.request.urlopen") as opened:
+            for link in (photo, "photo.png", "https://example.com/photo.png"):
+                for name in ("href", "xlink:href"):
+                    with self.subTest(link=link, name=name):
+                        self.assertIn(f'href="{link}"', self.optimize(f'<image {name}="{link}"/>', 'xmlns:xlink="http://www.w3.org/1999/xlink"'))
+        opened.assert_not_called()
+
+    def test_optimize_accepts_any_prefix_for_xlink(self):
+        out = self.optimize('<defs><circle id="target" r="3"/></defs><use xl:href="#target"/>', 'xmlns:xl="http://www.w3.org/1999/xlink"', shorten_ids=True)
+        self.assertEqual(ET.fromstring(out.encode())[-1].get("{http://www.w3.org/1999/xlink}href"), "#a")
+        ET.fromstring(self.optimize('<circle id="target" r="3"/><use href="#target" xl:href="#target"/>', 'xmlns:xl="http://www.w3.org/1999/xlink"',
+                                    shorten_ids=True).encode())
+
+    def test_shortened_ids_leave_names_that_a_style_sheet_uses(self):
+        square = '<rect id="square" width="5" height="5"/>'
+        for body in (f"<style>#square{{fill:red}}</style>{square}", f'{square}<circle r="2"><set attributeName="r" to="3" begin="square.click"/></circle>',
+                     f'<g aria-labelledby="square">{square}</g>',
+                     '<style>.a{fill:url("#square")}</style><defs><linearGradient id="square"><stop/></linearGradient></defs><path class="a" d="M0 0h3v3"/>'):
+            with self.subTest(body=body):
+                self.assertIn('id="square"', self.optimize(body, shorten_ids=True))
+        self.assertIn('id="a"', self.optimize('<style>.a{fill:url(#square)}</style><defs><linearGradient id="square"><stop/></linearGradient></defs>'
+                                              '<path class="a" d="M0 0h3v3"/>', shorten_ids=True))
+
+    def test_recolor_icons_that_follow_the_text_colour(self):
+        icon = '<g fill="none" stroke="currentColor"><path d="M1 1h7v7"/></g>'
+        for settings, count, expected in (({"to_color": "#0000ff"}, 1, '<g fill="none" stroke="#0000ff">'),
+                                          ({"from_color": "#ff0000", "to_color": "#0000ff"}, 0, '<g fill="none" stroke="currentColor">'),
+                                          ({"from_color": "black", "to_color": "#0000ff"}, 1, 'viewBox="0 0 9 9" color="#0000ff">')):
+            with self.subTest(settings=settings):
+                replaced, svg = self.recolor(icon, settings)
+                self.assertEqual(replaced, count)
+                self.assertIn(expected, svg)
+        for body in ('<g color="red"><path fill="currentColor"/></g>', '<g style="color: red"><path fill="currentColor"/></g>',
+                     "<style>g{color:red}</style><g><path fill='currentColor'/></g>"):
+            with self.subTest(body=body):
+                replaced, svg = self.recolor(body, {"from_color": "#f00", "to_color": "#0000ff"})
+                self.assertEqual((replaced, "red" in svg, svg.count("#0000ff")), (1, False, 1))
+
+    def test_recolor_shapes_that_are_black_by_default(self):
+        root = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"'
+        for body in ('<path d="M0 0h9"/>', '<g><text>Hi</text></g>', '<path stroke="none" fill-rule="evenodd"/>',
+                     '<style>.a{fill:none}.b{fill-opacity:1}</style><path class="b"/>', '<style>path.a, #x .b{fill:none}/* .c{fill:blue} */</style><path class="c"/>',
+                     "<style>g .x{fill:none;stroke:none}</style><g class='x'><path/></g>",
+                     "<style>g > .x{fill:none}</style><g><a><path class='x'/></a></g>",
+                     "<style>.a + .x{fill:none}</style><path class='x'/>",
+                     '<defs><path id="p"/></defs><use href="#p"/>', '<symbol id="s"><path/></symbol><use href="#s"/>'):
+            for source in ("", "#000", "black"):
+                with self.subTest(body=body, source=source):
+                    self.assertTrue(self.recolor(body, {"from_color": source, "to_color": "#0000ff"})[1].startswith(f'{root} fill="#0000ff">'))
+            self.assertEqual(self.recolor(body, {"from_color": "#f00", "to_color": "#0000ff"})[0], 0)
+        for body in ('<path fill="none"/>', '<g style="fill: none"><path/></g>', "<style>.a{fill:none}</style><path class='x a'/>", "<g/>",
+                     "<style>g .x{fill:none;stroke:none}</style><g><path class='x'/></g>", "<style>svg{fill:none}</style><path/>",
+                     "<style>.a + .x{fill:none}</style><g class='a'/><path class='x'/>",
+                     '<text><tspan fill="none">x</tspan></text>', '<defs><path id="p"/></defs><use href="#p" fill="none"/>', '<use id="u" href="#u"/>',
+                     '<clipPath id="c"><path/></clipPath>', '<path fill="url(#a)"/>'):
+            with self.subTest(body=body):
+                count, svg = self.recolor(body, {"to_color": "#0000ff"})
+                self.assertEqual(count, 0)
+                self.assertTrue(svg.startswith(root + ">"))
+
+    def test_recolor_leaves_masks_alone(self):
+        mask = '<mask id="m"{}><rect width="9" height="9" fill="#fff" /><circle r="3" /></mask>'
+        for source in ("", "#fff", "#000"):
+            _, svg = self.recolor(mask.format("") + '<path mask="url(#m)" />', {"from_color": source, "to_color": "#0000ff"})
+            self.assertIn(mask.format("" if source == "#fff" else ' fill="#000000"'), svg)
+        _, svg = self.recolor('<g fill="#fff"><mask id="m"><rect /></mask></g><path mask="url(#m)" />', {"from_color": "#000", "to_color": "#0000ff"})
+        self.assertIn('<mask id="m">', svg)
+        _, svg = self.recolor('<style>.a{fill:#FFF;}</style><mask id="m"><rect class="a" /></mask><path class="a" />', {"to_color": "#0000ff"})
+        self.assertIn('.a{fill:#0000ff;}', svg)
+        self.assertIn('<rect class="a" style="fill:#FFF" />', svg)
+
+        for sheet in ("@media print{.a{fill:#000}}", ".a:hover{fill:#000}", ".dark rect{fill:#000}", "rect{fill:#000}", ":root{fill:#000}"):
+            with self.subTest(sheet=sheet):
+                _, svg = self.recolor(f'<style>.a{{fill:#fff}}{sheet}</style><mask id="m"><rect class="a" /></mask><path fill="red" />',
+                                      {"from_color": "red", "to_color": "#0000ff"})
+                self.assertIn('<rect class="a" />', svg)
+
+    def test_recolor_counts_only_colours_that_paint(self):
+        self.assertEqual(self.recolor('<path style="color:#000;fill:red"/>', {"from_color": "#000", "to_color": "#0000ff"})[0], 0)
+
+    def test_recolor_is_quick_on_a_long_style_sheet(self):
+        for sheet in ("a" * 200_000, "@import url(data:text/css;base64," + "A" * 200_000 + ");.a{fill:red}", "/*" * 100_000, "{" * 200_000):
+            started = time.monotonic()
+            self.recolor(f"<style>{sheet}</style><path/>", {"to_color": "#0000ff"})
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_recolor_matches_every_spelling_of_a_colour(self):
         spellings = ("#f00", "#F00F", "#ff0000", "#FF0000ff", "red", "Red", "rgb(255,0,0)", "rgb( 255 , 0 , 0 )",
-                     "rgb(255 0 0)", "rgb(100%, 0%, 0%)", "rgba(255, 0, 0, 1)", "rgb(255 0 0 / 100%)")
+                     "rgb(255 0 0)", "rgb(100%, 0%, 0%)", "rgba(255, 0, 0, 1)", "rgb(255 0 0 / 100%)", "hsl(0, 100%, 50%)", "HSL(360deg 100% 50%)",
+                     "hsla(-1turn, 100%, 50%, 1)", "hsl(400grad 100% 50% / 1)")
         for wanted in spellings:
             for written in spellings:
                 with self.subTest(wanted=wanted, written=written):
@@ -667,7 +806,8 @@ class TestScourAdapter(unittest.TestCase):
     def test_recolor_leaves_other_colours_as_written(self):
         others = ("none", "currentColor", "inherit", "url(#red)", "rgba(255, 0, 0, 0.5)", "#ff000080", "#f008",
                   "rgb(255/0/0)", "rgb(255,,0,0)", "rgb(255, 0 0)", "rgba(255, 0, 0, NaN)",
-                  "rgb(255 0 0 1)", "rgb(255 0 0 / 1 /)", "rgb(254, 0, 0)", "darkred", "rgb(var(--r))", "rgb()", "rgb(255, 0)", "rgb(a, b, c)", "#ff00", "#ff00000")
+                  "rgb(255 0 0 1)", "rgb(255 0 0 / 1 /)", "rgb(254, 0, 0)", "darkred", "rgb(var(--r))", "rgb()", "rgb(255, 0)", "rgb(a, b, c)", "#ff00", "#ff00000",
+                  "hsl(0, 100%, 50%, .5)", "hsl(1 100% 50%)", "hsl(red 100% 50%)", "hsl(0deg)", "hsl(0 100%x 50%)", "hsl(var(--h) 100% 50%)")
         for other in others:
             with self.subTest(other=other):
                 count, svg = self.recolor(f'<path fill="{other}"/>', {"from_color": "#ff0000", "to_color": "#0000ff"})
