@@ -2,7 +2,9 @@
 
     .venv/bin/python -m unittest discover -s tests -v
 """
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -122,6 +124,14 @@ class Pyramid(unittest.TestCase):
         self.assertEqual([s["block_id"] for s in steps],
                          ["image.adjust.invert", "image.filter.blur", "image.analyze.properties"])
         self.assertEqual(steps[-1]["out_type"], "Data")
+
+    def test_cli_accepts_a_pipeline_result_without_warnings(self):
+        ref = {"path": FIXTURE, "format": "png"}
+        result = {"input": FIXTURE, "output": ref, "outputs": {"image": ref}, "steps": []}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.s["pipeline"], "run", return_value=[result]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.s["interface"].main(["run", "image.adjust.invert", FIXTURE, "-o", folder]), 0)
+            self.assertEqual(os.listdir(folder), ["landscape.invert.png"])
 
     def test_cli_search_ranks_format_conversions_first(self):
         for query, expected in (("PNG to JPG", "image.format.convert"), ("tif to webp", "image.format.convert"),
@@ -746,6 +756,220 @@ class DuplicateKeys(unittest.TestCase):
             self.assertEqual(result.stdout.count("duplicate key 'extra'"), 3, result.stdout)
 
 
+class LinkedPictures(unittest.TestCase):
+    """An SVG enters the store with the pictures next to it (docs/rfcs/0003)."""
+
+    def setUp(self):
+        self.outer = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.outer)
+        self.folder = os.path.join(self.outer, "art")
+        os.makedirs(os.path.join(self.folder, "sub"))
+        self.pipeline = system_with(state_dir=os.path.join(self.outer, "state"))["pipeline"]
+        with open(FIXTURE, "rb") as f:
+            self.png = f.read()
+        self.save("photo.png", self.png)
+
+    def save(self, name, content):
+        with open(os.path.join(self.folder, name), "wb") as f:
+            f.write(content if isinstance(content, bytes) else content.encode())
+
+    def stored(self, body, encoding="utf-8", whole=False):
+        """The text of card.svg, the text a tool gets for it, and the warnings."""
+        text = body if whole else (
+            '<?xml version="1.0"?>\r\n<!DOCTYPE svg [<!ENTITY pic "<image href=\'photo.png\'/>"><!ENTITY f "photo.png">]>'
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink" '
+            f'xmlns:xlink="http://www.w3.org/1999/xlink">{body}</svg>\n')
+        self.save("card.svg", text.encode(encoding))
+        _, _, _, (ref,), (warnings,) = self.pipeline._prepare("vector.render.raster", [os.path.join(self.folder, "card.svg")], None, None)
+        with open(ref["path"], "rb") as f:
+            return text, f.read().decode(encoding), warnings
+
+    def uri(self, content, kind="image/png"):
+        return f"data:{kind};base64," + base64.b64encode(content).decode()
+
+    def test_every_way_to_write_the_link(self):
+        for name in ("a b.png", "50% & \u062a.PNG", "sub/photo.png", "wrong.jpg"):
+            self.save(name, self.png)
+        for link in ("photo.png", "./photo.png", "a b.png", "a%20b.png", "photo.png?v=1#x", "50% &amp; \u062a.PNG", "sub/photo.png",
+                     "sub/../photo.png", ".\\photo.png", "wrong.jpg", "&f;"):
+            for tag in ('<image x="1" href="{}" width="9"/>', "<image xlink:href = '{}'></image>", '<image xl:href="{}"/>', '<svg:image a=">" href="{}"/>',
+                        '<image a="\u00a0href=\'photo.png\' " href="{}"/>', '<image href="{}" xlink:href="gone.png"/>', '<filter><feImage href="{}"/></filter>'):
+                with self.subTest(link=link, tag=tag):
+                    text, found, warnings = self.stored(tag.format(link))
+                    before, _, after = tag.partition("{}")
+                    self.assertEqual(found, text.replace(tag.format(link), before + self.uri(self.png) + after))
+                    self.assertEqual(warnings, [])
+
+    # Complete one-pixel images, also used to test truncation.
+    JPEG = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIs"
+                            "IxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAA"
+                            "AAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z")
+    GIF = base64.b64decode("R0lGODdhAQABAIEAAICAgAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==")
+    WEBP = base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAdQwAIWsP+BiOh/AAA=")
+
+    def test_truncated_pictures_stay_linked_with_a_warning(self):
+        for content, size in ((self.png, 8), (self.JPEG, 3), (self.GIF, 4), (self.WEBP, 12)):
+            for truncated in (content[:size], content[:16], content[:-1]):
+                with self.subTest(signature=content[:4], length=len(truncated)):
+                    self.save("broken.png", truncated)
+                    text, found, warnings = self.stored('<image href="broken.png"/>')
+                    self.assertEqual(found, text)
+                    self.assertEqual(len(warnings), 1)
+                    self.assertIn("broken.png", warnings[0])
+                    self.assertIn("incomplete", warnings[0])
+
+    def test_every_kind_of_picture(self):
+        for name, content, kind in (("a.jpg", self.JPEG, "image/jpeg"), ("a.gif", self.GIF, "image/gif"),
+                                    ("a.webp", self.WEBP, "image/webp"), ("a.svg", b"<svg/>", "image/svg+xml")):
+            self.save(name, content)
+            with self.subTest(name=name):
+                self.assertIn(f'href="{self.uri(content, kind)}"/>', self.stored(f'<image href="{name}"/>')[1])
+        self.assertIn(self.uri(b"<svg/>", "image/svg+xml") + '#b(1,2)%22"/>', self.stored('<image href="a.svg#b(1,2)&quot;"/>')[1])
+
+    def test_namespaces_distinguish_svg_images_and_xlink_attributes(self):
+        body = ('<g xmlns:xlink="urn:metadata"><image xlink:href="metadata.png" xl:href="photo.png"/></g>'
+                '<image xlink:href="photo.png"/>'
+                '<g xmlns="urn:metadata"><image href="metadata.png"/>'
+                '<svg:feImage xl:href="photo.png"/></g>'
+                '<image xmlns="" href="metadata.png"/>')
+        text, found, warnings = self.stored(body)
+        self.assertEqual((found, warnings), (text.replace('="photo.png"/>', f'="{self.uri(self.png)}"/>'), []))
+
+    def test_xml_base_uses_the_inherited_relative_directory(self):
+        self.save("sub/photo.png", self.GIF)
+        self.save("sub/50% sample.png", self.GIF)
+        body = ('<svg xmlns="http://www.w3.org/2000/svg" xml:base="sub/">'
+                '<g xml:base="drawing.svg?v=1"><image href="photo.png"/>'
+                '<image href="50%25%20sample.png?revision=2"/></g>'
+                '<g xml:base="../"><image href="photo.png"/></g></svg>')
+        text, found, warnings = self.stored(body, whole=True)
+        gif = self.uri(self.GIF, "image/gif")
+        self.assertEqual(found, text.replace("photo.png", gif, 1).replace("50%25%20sample.png?revision=2", gif)
+                         .replace("photo.png", self.uri(self.png)))
+        self.assertEqual(warnings, [])
+
+    def test_nonlocal_xml_bases_leave_images_linked(self):
+        for base in ("https://example.com/art/", "//example.com/art/", "file:///art/", "/art/", "%2Fart/"):
+            with self.subTest(base=base):
+                text, found, warnings = self.stored(f'<g xml:base="{base}"><image href="photo.png"/></g>')
+                self.assertEqual((found, warnings), (text, []))
+        text, found, warnings = self.stored('<g xml:base="../"><image href="photo.png"/></g>')
+        self.assertEqual(found, text)
+        self.assertIn("outside the folder", warnings[0])
+
+    def test_other_text_stays_as_it_is(self):
+        for body in (f'<image href="{self.folder}/photo.png"/>', '<image href="https://example.com/photo.png"/>', '<image href=""/>',
+                     '<image href="//example.com/photo.png"/>', '<image href="#photo.png"/>', '<image href="data:image/png;base64,AAAA"/>',
+                     '<a href="gone.png"/>', '<use href="gone.png"/>', '<!-- <image href="photo.png"/> -->' * 9,
+                     '<style><![CDATA[ <image href="photo.png"/> ]]></style>', '<imagery href="photo.png"/>', '<?x <image href="photo.png"/> ?>',
+                     '<image data-href="photo.png"/>', "<path/>"):
+            with self.subTest(body=body):
+                text, found, warnings = self.stored(body)
+                self.assertEqual((found, warnings), (text, []))
+        for whole in ('<!DOCTYPE svg [<!ATTLIST image href CDATA "photo.png">]><svg><image/></svg>', '<svg><image href="data:,"/><unclosed>',
+                      '<svg><image data-href="a.png" href="DATA:,"/>', '<svg><image href="/a.png"/><image href="file:///a.png"/>'):
+            text, found, warnings = self.stored(whole, whole=True)
+            self.assertEqual((found, warnings), (text, []))
+
+    def test_a_picture_that_stays_a_link_is_named_with_the_reason(self):
+        outside, neither = "it is outside the folder of the SVG", "it is not a PNG, JPEG, GIF, WebP or SVG picture"
+        self.save("../outside.png", self.png)
+        self.save("large.png", self.png.ljust(7_000_001, b"0"))
+        self.save("junk.png", b"not a picture")
+        self.save("page.svg", b"<html/>")
+        self.save("latin.svg", b"<?xml version='1.0' encoding='ISO-8859-1'?><svg>\xe9</svg>")
+        os.makedirs(os.path.join(self.folder, "folder.png"))
+        for link, reason in (("gone.png", "there is no such file"), ("%00.png", "there is no such file"), ("folder.png", "it is not a file"),
+                             ("../outside.png", outside), ("%2e%2e/outside.png", outside), ("%2Fphoto.png", outside), ("%5C%5Chost%5Ca.png", outside),
+                             ("large.png", "it is over 7 MB"), ("junk.png", neither), ("page.svg", neither),
+                             ("latin.svg", "it is an SVG that is not saved as UTF-8"), ("card.svg", "it is an SVG that needs other files itself")):
+            with self.subTest(link=link):
+                text, found, warnings = self.stored(f'<image href="{link}"/>' * 2 + '<image href="photo.png"/>')
+                self.assertEqual(found, text.replace('/><image href="photo.png"/></svg>', f'/><image href="{self.uri(self.png)}"/></svg>'))
+                self.assertEqual(warnings, [f"The picture {link} was not put into the SVG: {reason}."])
+        text, found, warnings = self.stored("&pic;")
+        self.assertEqual((found, warnings), (text, ["The picture photo.png was not put into the SVG: it is written inside a DOCTYPE entity."]))
+        open_file = open
+        with mock.patch("builtins.open", side_effect=lambda name, *a, **k: (_ for _ in ()).throw(PermissionError(name))
+                        if str(name).endswith("photo.png") else open_file(name, *a, **k)):
+            text, found, warnings = self.stored('<image href="photo.png"/>')
+        self.assertEqual((found, warnings), (text, ["The picture photo.png was not put into the SVG: it cannot be read."]))
+
+    def test_nothing_outside_the_folder_is_looked_at(self):
+        self.save("../outside.png", self.png)
+        with mock.patch("os.path.isfile", wraps=os.path.isfile) as isfile, mock.patch("os.path.exists", wraps=os.path.exists) as exists, \
+                mock.patch("os.path.realpath", wraps=os.path.realpath) as realpath:
+            for link in ("../outside.png", "%2e%2e%2foutside.png", "%2F%2Fexample.com%2Fa.png", "%5C%5Cexample.com%5Ca.png", "sub/../../outside.png"):
+                self.assertIn("outside the folder", self.stored(f'<image href="{link}"/>')[2][0])
+            looked = [str(call.args[0]) for looks in (isfile, exists, realpath) for call in looks.call_args_list]
+        self.assertFalse([path for path in looked if "outside.png" in path or "example.com" in path])
+
+    def test_symlinks_only_work_inside_the_folder(self):
+        self.save("../outside.png", self.png)
+        try:
+            os.symlink(os.path.join(self.outer, "outside.png"), os.path.join(self.folder, "out.png"))
+            os.symlink(self.outer, os.path.join(self.folder, "up"))
+            os.symlink("photo.png", os.path.join(self.folder, "in.png"))
+        except OSError:
+            self.skipTest("no permission to make symlinks")
+        for link in ("out.png", "up/outside.png"):
+            text, found, warnings = self.stored(f'<image href="{link}"/>')
+            self.assertEqual((found, warnings), (text, [f"The picture {link} was not put into the SVG: it is outside the folder of the SVG."]))
+        self.assertIn(self.uri(self.png), self.stored('<image href="in.png"/>')[1])
+
+    def test_all_pictures_together_have_a_limit(self):
+        self.save("half.png", self.png.ljust(6_000_000, b"0"))
+        for use, words in (("half.png", "The picture half.png was not put into the SVG every time:"), ("half.png?{}", "The picture half.png?6 was not put into the SVG:")):
+            _, found, warnings = self.stored("".join(f'<image href="{use.format(i)}"/>' for i in range(9)) + '<image href="photo.png"/>')
+            self.assertEqual((found.count("base64,"), found.count("half.png")), (7, 3))
+            self.assertEqual(warnings[0], f"{words} the linked pictures are over 40 MB together.")
+
+    def test_warnings_are_few_short_and_safe_to_print(self):
+        _, _, warnings = self.stored("".join(f'<image href="{i}\u009b{"x" * 999}.png"/>' for i in range(50)))
+        self.assertEqual((len(warnings), warnings[-1]), (21, "30 more pictures were not put into the SVG."))
+        self.assertTrue(all(warning.isprintable() and len(warning) < 300 for warning in warnings))
+
+    def test_other_encodings(self):
+        text, found, warnings = self.stored('<title>\u7268\u6665</title><image href="photo.png"/>', "utf-16")
+        self.assertEqual((found, len(warnings)), (text, 1))
+        self.assertIn("save it as UTF-8", warnings[0])
+        text = '<?xml version="1.0" encoding="{}"?><svg><title>{}</title><image href="photo.png"/></svg>'
+        latin = text.format("ISO-8859-1", "\u00e9")
+        self.assertEqual(self.stored(latin, "latin-1", whole=True)[1:], (latin.replace("photo.png", self.uri(self.png)), []))
+        for broken, encoding in ((text.format("Shift_JIS", "\u65e5"), "shift_jis"), (text.format("UTF-8", "&nbsp;"), "utf-8"), ('<svg><image href="photo.png">', "utf-8")):
+            with self.subTest(broken=broken):
+                _, found, warnings = self.stored(broken, encoding, whole=True)
+                self.assertEqual((found, len(warnings)), (broken, 1))
+                self.assertIn("not valid XML", warnings[0])
+
+    def test_a_linked_svg_is_embedded_only_when_it_needs_no_other_file(self):
+        def warnings(logo):
+            self.save("logo.svg", logo)
+            _, found, warnings = self.stored('<image href="logo.svg"/>')
+            self.assertEqual(self.uri(logo.encode(), "image/svg+xml") in found, not warnings)
+            return warnings
+
+        for body in ('<use href="#a"/>', '<image xlink:href=" DATA:image/png;base64,AA"/>', '<a href="https://example.com"/>', '<path fill="url(#a)"/>',
+                     '<path style="fill:url( \'#a\' )"/>', "<style>@font-face{src:url(data:font/ttf;base64,AA)}</style>",
+                     "<style>@namespace s url(http://www.w3.org/2000/svg);</style>", "<title>url(x.png) @import</title>",
+                     '<animate attributeName="x" to="a.png"/>', '<animate attributeName="href" values="#a;#b"/>', "<style>a{font-family:'A\\20 B\\110000 '}</style>",
+                     f'<style>{"/" * 8176} a{{fill:url(data:,)}}</style>'):
+            with self.subTest(body=body[:80]):
+                self.assertEqual(warnings(f'<svg xmlns:xlink="x">{body}</svg>'), [])
+        self.assertEqual(warnings('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg/>'), [])
+        for logo in ('<svg><image href="card.svg"/></svg>', '<svg><image href="logo.svg"/></svg>', '<svg><use x:href="https://example.com/a.svg#a"/></svg>',
+                     '<svg><image href="/etc/hostname"/></svg>', '<svg><path fill="url(a.svg#b)"/></svg>', '<svg><path style="fill:URL( &quot;a.svg&quot; )"/></svg>',
+                     '<svg><g aria-label="(see *.png /*)"/><path fill="url(a.svg#b)"/></svg>', '<svg><style>a{content:"/*"}b{fill:url(a.svg#b)}</style></svg>',
+                     "<svg><style>@import 'a.css';</style></svg>", "<svg><style>a{b:u\\72 l(a.png)}</style></svg>", "<svg><style><![CDATA[a{b:url(a.png)}]]></style></svg>",
+                     "<svg><style>a{b:u<?x y?>rl(a.png)}</style></svg>", '<svg><style>a{b:image-set("a.png" 1x)}</style></svg>',
+                     f'<svg><style>{"/" * 8180} a{{fill:url(a.svg#b)}}</style></svg>', f'<svg><style>{"/" * 8187}url(a.svg#b)</style></svg>',
+                     '<svg><set attributeName="xlink:href" to="a.png"/></svg>', '<?xml-stylesheet href="a.css"?><svg/>', '<svg xml:base="sub/"/>',
+                     '<!DOCTYPE svg [<!ENTITY a SYSTEM "a.txt">]><svg>&a;</svg>', '<!DOCTYPE svg SYSTEM "a.dtd"><svg/>', '<svg><video poster="a.png"/></svg>',
+                     '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg>&nbsp;</svg>'):
+            with self.subTest(logo=logo[:120]):
+                self.assertEqual(warnings(logo), ["The picture logo.svg was not put into the SVG: it is an SVG that needs other files itself."])
+
+
 class Cache(unittest.TestCase):
     def test_failed_write_preserves_cached_results(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -830,6 +1054,47 @@ class Cache(unittest.TestCase):
             self.assertEqual((plan["input"], plan["output"]), (kind, kind))
             step = plan["steps"][0]
             self.assertEqual((step["in_type"], step["out_type"]), (kind, kind))
+
+    def test_every_run_warns_about_a_picture_that_stays_a_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [os.path.join(folder, name) for name in ("card.svg", "plain.svg")]
+            for path, body in zip(paths, ('<image href="gone.png"/>', "")):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>')
+            s = system_with(state_dir=folder)
+
+            def execute(step, inputs):
+                return {"outputs": {step["out_port"]: inputs[step["in_port"]]}, "cached": True, "seconds": 0, "provider": "x", "upstream_version": "1"}
+
+            with mock.patch.object(s["executor"], "execute", side_effect=execute), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(s["interface"].main(["run", "vector.svg.normalize", *paths, "-o", os.path.join(folder, "out")]), 0)
+            self.assertEqual(out.getvalue().count("was not put into the SVG"), 1)
+            self.assertIn("card.svg: The picture gone.png was not put into the SVG: there is no such file.", out.getvalue())
+
+    def test_only_svg_tools_get_the_pictures_and_edits_are_noticed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(FIXTURE, os.path.join(folder, "photo.png"))
+            svg = os.path.join(folder, "card.svg")
+            with open(svg, "w", encoding="utf-8") as f:
+                f.write('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image href="photo.png" width="9" height="9"/></svg>')
+            s = system_with(state_dir=folder)
+
+            def key(target):
+                with mock.patch.object(s["executor"], "lookup", wraps=s["executor"].lookup) as lookup:
+                    s["pipeline"].plan(target, [svg])
+                return next(iter(lookup.call_args.args[1].values()))["hash"]
+
+            with open(svg, "rb") as f:
+                original = "sha256:" + hashlib.sha256(f.read()).hexdigest()
+            self.assertEqual(key("media.hash.checksum"), original)
+            before = key("vector.render.raster")
+            self.assertNotEqual(before, original)
+            self.assertEqual(key("vector.render.raster"), before)
+            with open(os.path.join(folder, "photo.png"), "ab") as f:
+                f.write(b"edited")
+            self.assertNotEqual(key("vector.render.raster"), before)
+            self.assertEqual(key("media.hash.checksum"), original)
+            self.assertEqual(os.listdir(s["store"].work), [])
 
     def test_signing_credentials_stay_out_of_the_store(self):
         with tempfile.TemporaryDirectory() as folder:
