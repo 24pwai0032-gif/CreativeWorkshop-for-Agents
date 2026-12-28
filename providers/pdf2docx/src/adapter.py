@@ -69,6 +69,33 @@ def _turn_upright(page):
         page.set_rotation((page.rotation - 90 * turn) % 360)
 
 
+def _blank(span):
+    return not any(char["c"].strip() for char in span["chars"])
+
+
+def _keep_spaces(line):
+    """Give spaces between words to the piece of text before them.
+
+    A space in another font than its neighbours is a piece of its own, and pdf2docx leaves out blank pieces. The space
+    gets the height of the words, for a larger one would push the lines apart.
+    """
+    level = abs(line["dir"][0]) > 0.5
+    spans, spaces = [], []
+    for span in line["spans"]:
+        if _blank(span):
+            spaces += span["chars"]
+            continue
+        if spaces and spans:
+            words = _box({"spans": spans[-1:]})
+            for char in spaces:
+                x0, y0, x1, y1 = char["bbox"]
+                char["bbox"] = (x0, words.y0, x1, words.y1) if level else (words.x0, y0, words.x1, y1)
+            spans[-1] = {**spans[-1], "chars": spans[-1]["chars"] + spaces}
+        spans.append(span)
+        spaces = []
+    line["spans"] = spans or line["spans"]
+
+
 def _box(line):
     box = fitz.Rect(line["spans"][0]["chars"][0]["bbox"])
     for span in line["spans"]:
@@ -171,6 +198,7 @@ class _Page(RawPageFitz):
         self._keep_slanted(blocks, slanted)
         for block in blocks:
             for line in block["lines"]:
+                _keep_spaces(line)
                 for span in line["spans"]:
                     span["bbox"] = tuple(_box({"spans": [span]}))
         return [block for block in blocks if block["lines"]]
