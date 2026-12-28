@@ -58,6 +58,7 @@ bindings:
   - audio.restore.dehum@1
   - audio.restore.denoise@1
   - audio.synthesize.tone@1
+  - image.effects.camera-move@1
   - video.analyze.compare-quality@1
   - video.analyze.color-scopes@1
   - video.analyze.detect-scenes@1
@@ -77,6 +78,7 @@ bindings:
   - video.composite.overlay@1
   - video.composite.stack@1
   - video.composite.text-overlay@1
+  - video.effects.camera-move@1
   - video.effects.fade@1
   - video.effects.hide-areas@1
   - video.encode.change-frame-rate@1

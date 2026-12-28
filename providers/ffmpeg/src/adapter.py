@@ -30,6 +30,7 @@ import sound_mix  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
+import camera_move as moves  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -1054,6 +1055,153 @@ def video_color_spotlight(inp, s, out_dir):
         else:
             args += ["-c:a", "aac", "-b:a", "192k"]
     _run(args + [out])
+    return {"video": _video_out(out, "mp4")}
+
+
+def _camera_picture_frames(source):
+    """Distinguish a still image from an animation by decoding up to two frames."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", *source, "-map", "0:V:0",
+         "-frames:v", "2", "-fps_mode", "passthrough", "-progress", "pipe:1", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    counts = re.findall(r"^frame=\s*(\d+)$", result.stdout, re.MULTILINE)
+    return int(counts[-1]) if result.returncode == 0 and counts else 0
+
+
+def image_effects_camera_move(inp, s, out_dir):
+    return video_effects_camera_move(inp, s, out_dir, image_input=True)
+
+
+def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
+    preset = s.get("preset", "crash-zoom-in")
+    easing = s.get("easing")
+    strength = s.get("strength", 0.5)
+    fps = s.get("fps", 30)
+    preserve_audio = s.get("preserve_audio", True)
+
+    keyframes = None
+    given_keys = s.get("keyframes", [])
+    if preset == "custom-path":
+        try:
+            keyframes = moves.read_keyframes(given_keys)
+        except ValueError as exc:
+            raise Stop("video.camera-keyframes", str(exc),
+                       "Give 2 to 64 positions with increasing t, such as "
+                       "[{\"t\":0,\"zoom\":1},{\"t\":2,\"x\":0.3,\"zoom\":1.6}]")
+    elif given_keys not in ([], "", None):
+        raise Stop("video.camera-keyframes", "keyframes are only used with preset custom-path",
+                   "Set preset to custom-path, or remove keyframes")
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video or a still picture")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input",
+                   "Choose a video or a still picture")
+    if min(info["width"], info["height"]) < 32:
+        raise Stop("video.picture-too-small", "The picture must be at least 32 pixels wide and 32 pixels high",
+                   "Use a larger video or picture")
+
+    source = _picture(inp, info)
+    still = False
+    if image_input:
+        frames = _camera_picture_frames(source)
+        if not frames:
+            raise Stop("video.missing-picture", "No picture could be read from the input", "Choose another picture")
+        still = frames == 1
+    if still:
+        length = s.get("duration", 3)
+    else:
+        length = info["duration"]
+        if not length or length <= 0:
+            length = _measure(inp)
+        if not length or length <= 0:
+            raise Stop("video.unknown-length", "Cannot read how long the video is",
+                       "Convert the video to MP4 first")
+
+    width = max(2, _even(_shown_width(info)))
+    height = max(2, _even(info["height"]))
+
+    move = moves.build(preset, strength, easing, length, keyframes)
+
+    if preset == "dutch-angle":
+        max_rotation = 15 * strength
+    elif preset == "handheld":
+        max_rotation = 1.2 * strength
+    elif keyframes:
+        max_rotation = max(abs(k["rotation"]) for k in keyframes)
+    else:
+        max_rotation = 0.0
+    cover = moves.cover_zoom(max_rotation, width, height)
+    fish_cover = moves.fisheye_cover(strength) if preset == "fisheye" else 1.0
+
+    base = max(1.0, min(2.0, moves.WORK_EDGE / max(width, height)))
+    work_w, work_h = _even(width * base), _even(height * base)
+
+    def timed(expr):
+        return re.sub(r"\bt\b", "time", expr)
+
+    zoom = f"({timed(move.zoom)})"
+    canvas = max(cover, fish_cover)
+    canvas_w, canvas_h = 2 * math.ceil(work_w * canvas / 2), 2 * math.ceil(work_h * canvas / 2)
+    cx = f"clip({timed(move.x)},0,1)"
+    cy = f"clip({timed(move.y)},0,1)"
+    # zoompan keeps the look-at point centred while the picture size changes per frame
+    pan = (
+        f"zoompan=z='{zoom}':"
+        f"x='clip(({cx})*iw-(iw/zoom)/2,0,iw-iw/zoom)':"
+        f"y='clip(({cy})*ih-(ih/zoom)/2,0,ih-ih/zoom)':"
+        f"d=1:s={canvas_w}x{canvas_h}:fps={fps:.6f}"
+    )
+    chain = []
+    if still:
+        chain += ["trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB", f"setpts=N/({fps:.6f}*TB)"]
+    chain += [
+        _sdr(info).rstrip(","),
+        _square(info).rstrip(","),
+        "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+        f"scale={work_w}:{work_h}:flags=lanczos",
+        "setsar=1",
+        f"fps={fps:.6f}",
+        "setpts=PTS-STARTPTS",
+        pan,
+    ]
+    if move.rotation != "0":
+        chain.append(f"rotate=a='({move.rotation})*PI/180':ow=iw:oh=ih:c=black")
+    if move.fisheye and strength > 0:
+        # sendcmd evaluates each coefficient at the frame time T. Escape
+        # expression commas for both the filter and command parsers.
+        amount = re.sub(r"\bt\b", "T", move.fisheye).replace(",", r"\\,")
+        chain += [f"sendcmd=c='0 [expr] lenscorrection k1 {moves.FISHEYE_K1}*{amount},"
+                  f"[expr] lenscorrection k2 {moves.FISHEYE_K2}*{amount}'",
+                  "lenscorrection=i=bilinear"]
+    if (canvas_w, canvas_h) != (work_w, work_h):
+        chain.append(f"crop={work_w}:{work_h}:(iw-{work_w})/2:(ih-{work_h})/2")
+    chain.append(f"scale={width}:{height}:flags=lanczos")
+    if move.blur:
+        chain.append("tmix=frames=3")
+    chain += ["format=yuv420p", "setsar=1"]
+    filters = ",".join(part for part in chain if part)
+
+    out = os.path.join(out_dir, "camera-move.mp4")
+    args = source + ["-map", "0:V:0"]
+    keep_audio = not image_input and preserve_audio and info["has_audio"]
+    if keep_audio:
+        args += ["-map", "0:a:0?"]
+    args += ["-t", f"{length:.6f}",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart"]
+    if keep_audio:
+        args += ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        args += ["-an"]
+    # A 64-key path can exceed the entire Windows command line limit.
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        graph = os.path.join(work, "camera.ffgraph")
+        with open(graph, "w", encoding="utf-8") as stream:
+            stream.write(filters)
+        _run(args + ["-/filter:v", graph, out], even_frame=False)
     return {"video": _video_out(out, "mp4")}
 
 
@@ -3245,6 +3393,7 @@ HANDLERS = {
     "audio.restore.dehum": ("audio", audio_restore_dehum),
     "audio.restore.denoise": ("audio", audio_restore_denoise),
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
+    "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
@@ -3264,6 +3413,7 @@ HANDLERS = {
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
+    "video.effects.camera-move": ("video", video_effects_camera_move),
     "video.effects.fade": ("video", video_effects_fade),
     "video.effects.hide-areas": ("video", video_effects_hide_areas),
     "video.encode.change-frame-rate": ("video", video_encode_change_fps),

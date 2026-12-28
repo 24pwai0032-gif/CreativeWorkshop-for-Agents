@@ -315,6 +315,30 @@ class Tools(unittest.TestCase):
         self.assertTrue(all(os.path.isfile(m["output"]) for m in made.values()))
         self.assertIn("width", made["facts"]["data"])
 
+    def test_run_accepts_a_pipeline_result_without_warnings(self):
+        source = os.path.join(self.work, "photo.png")
+        ref = {"path": source, "format": "png"}
+        result = {"input": source, "output": ref, "outputs": {"image": ref}, "steps": []}
+        with mock.patch.object(self.mcp.pipeline, "run", return_value=[result]):
+            data, error = self.call("run", target="image.adjust.invert", files=["photo.png"], output_dir="legacy")
+        self.assertFalse(error, data)
+        self.assertNotIn("warnings", data["results"][0])
+        self.assertTrue(os.path.isfile(data["results"][0]["output"]))
+
+    def test_run_reports_pictures_that_stay_links(self):
+        for name, body in (("card.svg", '<image href="gone.png"/><image href="photo.png"/>'), ("plain.svg", "")):
+            with open(os.path.join(self.work, name), "w", encoding="utf-8") as f:
+                f.write(f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>')
+
+        def execute(step, inputs):
+            return {"outputs": {step["out_port"]: inputs[step["in_port"]]}, "cached": True, "seconds": 0, "provider": "x", "upstream_version": "1"}
+
+        with mock.patch.object(self.mcp.pipeline.executor, "execute", side_effect=execute):
+            data, error = self.call("run", target="vector.svg.normalize", files=["card.svg", "plain.svg"])
+        self.assertFalse(error, data)
+        self.assertEqual(data["results"][0]["warnings"], ["The picture gone.png was not put into the SVG: there is no such file."])
+        self.assertNotIn("warnings", data["results"][1])
+
     def test_run_a_recipe_file(self):
         recipe = os.path.join(ROOT, "recipes", "image", "social", "retro-avatar.yaml")
         data, error = self.call("run", target=recipe, files=["photo.png"], output_dir="avatars")
