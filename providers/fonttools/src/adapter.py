@@ -20,6 +20,7 @@ from fontTools.ttLib import TTCollection, TTFont
 from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import combine_layout  # noqa: E402
 import icon_font  # noqa: E402
 
 PROVIDER = "fonttools"
@@ -493,13 +494,17 @@ def merge_combine(inp, s, out_dir, other):
                              "so there is nothing to add")
         created = min(main["head"].created, added["head"].created)
         modified = max(main["head"].modified, added["head"].modified)
+        for part in (main, added):
+            combine_layout.kerning_to_gpos(part)
         _prepare_part(main, "main")
         _prepare_part(added, "second", extra)
         for part in (main, added):
+            heights = combine_layout.origins(part)
             _as_truetype(part)
+            combine_layout.hang(part, heights)
             part.flavor = None
-        # The second font's hints and legacy kerning refer to its original grid and glyph indices.
-        for tag in ("cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH", "kern"):
+        # The second font's hints refer to its original grid and glyph indices.
+        for tag in ("cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH"):
             if tag in added:
                 del added[tag]
         grid = main["head"].unitsPerEm
@@ -507,9 +512,12 @@ def merge_combine(inp, s, out_dir, other):
         if added["head"].unitsPerEm != size:
             scale_upem(added, size)
         added["head"].unitsPerEm = grid
+        combine_layout.prepare(main, added)
         options = MergeOptions()
-        options.drop_tables = ["DSIG", "vhea", "vmtx", "MATH", "FFTM", "PCLT", "meta"]
+        options.drop_tables = ["DSIG", "BASE", "MATH", "FFTM", "PCLT", "meta"]
         merged = Merger(options=options).merge([main, added])
+        combine_layout.sort_features(merged)
+        combine_layout.join_rights(merged, added)
     # The merger normally stamps the result with the wall clock.
     merged["head"].created = created
     merged["head"].modified = modified
