@@ -1650,6 +1650,15 @@ class ExtractAttachmentsTests(AdapterTestCase):
                 self.assertIn("would overwrite", reply["error"]["message"])
                 self.assertEqual(os.listdir(self.out), [])
 
+    def test_refuses_names_windows_would_replace_or_reserve(self):
+        for name in ("price?.csv", "price*.csv", 'price".csv', "price<.csv", "price>.csv", "price|.csv",
+                     "NUL", "con.txt", "Com1.data.csv", "lpt\u00b2.txt", "aux .pdf", "prn", "price.csv. "):
+            with self.subTest(name=name):
+                source = self.attached([("price_.csv", b"one"), (name, b"two")])
+                reply = self.extract(source)
+                self.assertIn("Windows", reply["error"]["message"])
+                self.assertEqual(os.listdir(self.out), [])
+
     def test_keeps_one_copy_of_a_file_attached_twice(self):
         reply = self.extract(self.attached([("logo.svg", b"<svg/>")], [(1, "logo.svg", b"<svg/>")]))
         with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as zf:

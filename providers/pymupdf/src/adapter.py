@@ -13,6 +13,7 @@ import tempfile
 import unicodedata
 import zipfile
 import zlib
+from pathlib import PureWindowsPath
 from urllib.parse import unquote, unquote_plus
 
 import fitz
@@ -692,6 +693,11 @@ def extract_attachments(inp, s, out_dir):
                                      "extracted files. Rename it in a PDF editor and try again")
                 raise ValueError(f"the attached files {first!r} and {name!r} would overwrite each other once "
                                  "extracted. Rename one of them in a PDF editor and try again")
+            # Windows ZIP extraction replaces illegal characters with underscores,
+            # so even two different member names may target the same file.
+            if re.search(r'[<>"|?*]', name) or name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved():
+                raise ValueError(f"the attached file {name!r} cannot keep its name on Windows. "
+                                 "Rename it in a PDF editor and try again")
             taken[key] = (name, digest)
             files.append({"name": name, "bytes": len(data), "sha256": digest, "description": description,
                           "page": page, "data": data})
