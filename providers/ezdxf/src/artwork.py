@@ -316,30 +316,34 @@ class Shape:
 
     def lines(self, tolerance):
         """[(points, closed)]: the edge of a filled shape, or the middle of a line. A dot is a single point."""
+        edges = []
         if self.fill:
             area = self.fill_area(tolerance)
             if area.area > 1e-6 * area.length ** 2:            # a plain line has a fill that shows nothing
                 if self.visible is not None:
                     area = area_of(area & self.visible)
-                    return [(np.array(ring.coords), True) for part in polygons(area)
-                            for ring in (part.exterior, *part.interiors)]
-                return [(points if (points[0] == points[-1]).all() else np.vstack([points, points[:1]]), True)
-                        for points, _ in _contours(self.element, self.matrix, tolerance) if len(points) > 2]
+                    edges = [(np.array(ring.coords), True) for part in polygons(area)
+                             for ring in (part.exterior, *part.interiors)]
+                else:
+                    edges = [(points if (points[0] == points[-1]).all() else np.vstack([points, points[:1]]), True)
+                             for points, _ in _contours(self.element, self.matrix, tolerance) if len(points) > 2]
         if not self.stroke:
-            return []
+            return edges
         pattern, offset = self._dash()
         found = []
         if pattern:
             fine = tolerance / max(np.linalg.norm(self.matrix[:, :2], 2), 1e-12)
             for points, closed in _contours(self.element, IDENTITY, fine):
-                if len(points) == 1:
+                if len(points) == 1 or (edges and len(points) > 2):
                     continue
                 found += [(_place(piece, self.matrix), False) for piece in _dashes(points, closed, pattern, offset)]
         else:
             found = _contours(self.element, self.matrix, tolerance)
+            if edges:   # A filled compound path may also include standalone strokes.
+                found = [(points, closed) for points, closed in found if len(points) <= 2]
         if self.visible is None:
-            return found
-        kept = []
+            return edges + found
+        kept = edges
         for points, closed in found:
             line = LineString(points if len(points) > 1 else np.repeat(points, 2, axis=0))
             if self.visible.covers(line):

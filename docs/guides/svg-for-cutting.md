@@ -12,7 +12,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 ## What is cut
 
 - `along-lines`, the default, is for drawings made for cutting. The machine follows the edge of every filled shape and the middle of every line, whatever its thickness. A dashed line stays dashed, for perforating.
-- `around-shapes` is for logos and lettering. Overlapping shapes are joined, so script letters come out in one piece. Lines keep their thickness, and white counts as empty.
+- `around-shapes` is for logos and lettering. Overlapping shapes are joined, so script letters come out in one piece. Lines keep their thickness, and pure white creates holes in coloured artwork. In an all-white drawing, the white shapes are kept.
 
 ## Size
 

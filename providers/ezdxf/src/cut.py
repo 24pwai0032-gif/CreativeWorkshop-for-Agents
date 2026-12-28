@@ -5,10 +5,10 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Polygon
 
-from artwork import area_of, join, light, polygons, quarter
+from artwork import area_of, join, polygons
 
 MEET = 0.05             # millimetres between line ends that count as touching
-WHITE = 0.95
+WHITE = (255, 255, 255)
 STURDY = 12             # times the length of its neighbour: a straight edge beside the short pieces of a curve
 
 
@@ -56,8 +56,8 @@ def around_shapes(shapes, mode, tolerance):
                for area, color, alpha in shape.areas(tolerance)]
     solid = [entry for entry in painted if entry[3] >= 0.5] or painted
     faint = len(solid) < len(painted)
-    if any(light(color) <= WHITE for _, _, color, _ in solid):
-        solid = [(area, None if light(color) > WHITE else layer, color, alpha) for area, layer, color, alpha in solid]
+    if any(color != WHITE for _, _, color, _ in solid):
+        solid = [(area, None if color == WHITE else layer, color, alpha) for area, layer, color, alpha in solid]
     tree = shapely.STRtree([area for area, *_ in solid])
     layers, colors = {}, {}
     for index, (area, layer, color, _) in enumerate(solid):
@@ -130,7 +130,7 @@ def drop_repeats(cuts, tolerance):
     for a, b in sorted(zip(first.tolist(), second.tolist())):
         if (a < b and a not in gone and b not in gone and cuts[a].layer == cuts[b].layer
                 and cuts[a].closed == cuts[b].closed and np.abs(boxes[a] - boxes[b]).max() <= tolerance
-                and shapely.hausdorff_distance(lines[a], lines[b]) <= tolerance):
+                and shapely.hausdorff_distance(lines[a], lines[b], densify=0.25) <= tolerance):
             gone.add(b)
     return [cut for index, cut in enumerate(cuts) if index not in gone], len(gone)
 
@@ -150,7 +150,7 @@ def _depths(cuts):
     return depth
 
 
-def widen(cuts, kerf, tolerance):
+def widen(cuts, kerf):
     """(moved cuts, names of what could not be moved). A cut inside another one is the edge of a hole."""
     moved, lost, crossed = [], 0, 0
     radius = kerf / 2

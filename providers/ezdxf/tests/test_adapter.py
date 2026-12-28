@@ -157,6 +157,19 @@ class DxfTests(unittest.TestCase):
         self.assertTrue(cut.closed)
         self.assertAlmostEqual(cut.area, 1600, delta=3)
 
+    def test_outlines_that_share_corners_can_still_have_different_edges(self):
+        cuts = self.cuts(f'<path d="M10 10H60V60H10Z" {RED}/><path d="M10 10L60 60V10L10 60Z" {RED}/>')
+        self.assertEqual(len(cuts), 2)
+
+    def test_a_stroked_path_keeps_a_separate_open_score_line(self):
+        cuts = self.cuts('<path d="M10 10H40V40H10Z M50 20H80" fill="red" stroke="red"/>')
+        self.assertEqual(sorted(c.closed for c in cuts), [False, True])
+
+    def test_pale_yellow_is_a_colour(self):
+        cuts = self.cuts('<rect width="20" height="20"/><rect x="40" width="20" height="20" fill="#ffff80"/>',
+                         cut="around-shapes")
+        self.assertEqual(len(cuts), 2)
+
     def test_a_line_drawn_twice_is_cut_once(self):
         drawing = f'<circle cx="50" cy="50" r="10" {RED}/><rect width="9" height="9" {RED}/><path d="M9 9H0V0H9Z" {RED}/>'
         cuts, props, _ = self.make(drawing + f'<circle cx="50" cy="50" r="10" {RED}/>')

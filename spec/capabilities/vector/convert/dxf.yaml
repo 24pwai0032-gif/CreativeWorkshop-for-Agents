@@ -4,9 +4,9 @@ summary: Convert an SVG to a DXF for a laser cutter, CNC router, vinyl cutter or
 inputs:
   vector: { type: Vector, primary: true }
 outputs:
-  drawing: { type: Vector, primary: true, description: "a DXF with one layer per colour or group, inner cuts before outer ones" }
+  drawing: { type: Drawing, primary: true, description: "a DXF with one layer per colour or group, inner cuts before outer ones" }
 settings:
-  cut:      { type: string, enum: [along-lines, around-shapes], default: along-lines, description: "along-lines follows the edge of every filled shape and the middle of every line, for a drawing made for cutting. around-shapes cuts out what the picture shows, for a logo or lettering: overlapping shapes are joined, lines keep their thickness and white counts as empty" }
+  cut:      { type: string, enum: [along-lines, around-shapes], default: along-lines, description: "along-lines follows the edge of every filled shape and the middle of every line, for a drawing made for cutting. around-shapes cuts out what the picture shows, for a logo or lettering: overlapping shapes are joined, lines keep their thickness and pure white counts as empty in a multicolour design" }
   width:    { type: number, minimum: 0, maximum: 100000, default: 0, description: "width of the artwork in millimetres; 0 keeps the size written in the SVG" }
   kerf:     { type: number, minimum: 0, maximum: 50, default: 0, description: "width of the material the laser or tool burns away, in millimetres. Outer cuts move out and holes move in by half of it, so parts come out at their drawn size" }
   layers:   { type: string, enum: [color, group, single], default: color, description: "one layer per colour, one per named group (layer) of the design app, or everything on one layer" }

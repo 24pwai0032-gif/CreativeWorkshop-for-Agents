@@ -108,7 +108,7 @@ def convert_dxf(inp, s, out_dir):
     low, high = _bounds(cuts)
     size = high - low
     if kerf:
-        cuts, remarks = cut.widen(cuts, kerf, fine)
+        cuts, remarks = cut.widen(cuts, kerf)
         notes += remarks
         if not cuts:
             raise ValueError("every shape is narrower than the kerf")
@@ -193,10 +193,13 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             continue
-        req = json.loads(line)
-        rid = req.get("id")
-        method = METHODS.get(req.get("method"))
+        rid = None
         try:
+            req = json.loads(line)
+            if not isinstance(req, dict) or not isinstance(req.get("method"), str):
+                raise ValueError("expected a request object with a method")
+            rid = req.get("id")
+            method = METHODS.get(req["method"])
             if method is None:
                 resp = _error(rid, "protocol.unknown-method", f"unknown method {req.get('method')!r}", "use describe or invoke")
             else:
