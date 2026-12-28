@@ -1,6 +1,6 @@
 recipe: video.reference.director-kit
 version: 1.0.0
-summary: "Analyze a reference video with sound into separate edit, color-look and sound blueprints, plus a visual contact sheet."
+summary: "Review a video’s editing, color and sound with three reports and a contact sheet."
 inputs: { clip: Video }
 outputs:
   edit-blueprint: { type: Data, from: $edit }
