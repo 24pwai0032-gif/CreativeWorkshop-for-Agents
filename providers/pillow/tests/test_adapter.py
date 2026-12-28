@@ -1174,5 +1174,57 @@ class Adapter(unittest.TestCase):
             self.assertGreater(b, r)
 
 
+    def _playback(self, path):
+        """What a viewer plays: each frame's time and colour, and the loop count (None plays once)."""
+        with Image.open(path) as im:
+            frames = []
+            for index in range(im.n_frames):
+                im.seek(index)
+                im.load()                             # WebP knows a frame's time only after this
+                frames.append((int(im.info["duration"]), im.convert("RGB").getpixel((8, 8))))
+            return frames, im.info.get("loop")
+
+    def test_animated_color_adjust_keeps_webp_timing(self):
+        path = os.path.join(self.dir, "timed.webp")
+        times = [40, 60, 80, 500]
+        for alpha in (255, 128):
+            frames = [Image.new("RGBA", (16, 16), (*color, alpha)) for color in
+                      ((200, 60, 60), (60, 200, 60), (60, 60, 200), (200, 200, 60))]
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=times, loop=3, lossless=True)
+            with self.subTest(alpha=alpha):
+                out = self.invoke("image.animated.color-adjust", {"brightness": 10}, path)["result"]["outputs"]["image"]
+                played, loop = self._playback(out["path"])
+                self.assertEqual([time for time, _ in played], times)
+                self.assertEqual(loop, 3)
+
+    def test_animated_color_adjust_keeps_the_gif_loop_count(self):
+        path = os.path.join(self.dir, "loops.gif")
+        for alpha in (255, 0):
+            frames = [Image.new("RGBA", (16, 16), color) for color in ("red", "green", "blue")]
+            for frame in frames:
+                frame.putpixel((0, 0), (0, 0, 0, alpha))
+            for loop in (None, 0, 3):                 # no loop count plays once, 0 plays forever
+                options = {} if loop is None else {"loop": loop}
+                frames[0].save(path, save_all=True, append_images=frames[1:], duration=[80, 140, 220], disposal=2,
+                               **options)
+                self.assertEqual(self._playback(path)[1], loop)
+                with self.subTest(alpha=alpha, loop=loop):
+                    out = self.invoke("image.animated.color-adjust", {"contrast": 10}, path)["result"]["outputs"]["image"]
+                    played, kept = self._playback(out["path"])
+                    self.assertEqual([time for time, _ in played], [80, 140, 220])
+                    self.assertEqual(kept, loop)
+                    self.assertEqual(out["props"]["loop"], loop)
+
+    def test_animated_color_adjust_leaves_out_the_apng_poster(self):
+        poster, red, blue = [Image.new("RGB", (16, 16), color) for color in ("white", "red", "blue")]
+        for separate in (True, False):
+            frames = [poster, red, blue] if separate else [red, blue]
+            frames[0].save(self.rgba, save_all=True, append_images=frames[1:], default_image=separate,
+                           duration=[120, 300], loop=0)
+            with self.subTest(default_image=separate):
+                out = self.invoke("image.animated.color-adjust", {})["result"]["outputs"]["image"]
+                self.assertEqual(out["props"]["frames"], 2)
+                self.assertEqual(self._playback(out["path"]), ([(120, (255, 0, 0)), (300, (0, 0, 255))], 0))
+
 if __name__ == "__main__":
     unittest.main()
