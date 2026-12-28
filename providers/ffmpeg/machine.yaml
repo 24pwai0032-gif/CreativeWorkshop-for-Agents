@@ -102,6 +102,7 @@ bindings:
   - video.timeline.replace-range@1
   - video.timeline.cut-out@1
   - video.timeline.split@1
+  - video.timeline.split-scenes@1
   - video.timeline.trim@1
   - video.transform.crop@1
   - video.transform.reframe@1

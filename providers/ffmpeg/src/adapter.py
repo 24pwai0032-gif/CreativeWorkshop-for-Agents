@@ -2079,6 +2079,59 @@ def video_frames_extract(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
 
 
+def _scene_boundaries(inp, info, threshold, minimum):
+    duration = info["duration"]
+    boundaries = [0.0]
+    for cut in _scene_cuts(inp, threshold):
+        if cut <= boundaries[-1] or cut >= duration:
+            continue
+        # Ignore a boundary rather than dropping footage from a short shot.
+        if min(cut - boundaries[-1], duration - cut) + 1e-6 < minimum:
+            continue
+        boundaries.append(cut)
+    return boundaries + [duration]
+
+
+def _export_scene(inp, info, start, end, path):
+    # Seek close to the shot, then trim on the same microsecond clock as the detector.
+    # Input seeking alone can round a fractional-rate cut onto the adjacent frame.
+    first = round(info["start"] * 1_000_000)
+    begin = first + round(start * 1_000_000)
+    stop = first + round(end * 1_000_000)
+    seek = max(0, begin - 1_000_000)
+    args = ["-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
+            "-copyts", "-start_at_zero", "-ss", f"{seek}us", "-i", inp,
+            "-map", "0:V:0", "-vf",
+            f"settb=AVTB,trim=start_pts={begin}:end_pts={stop},setpts=PTS-STARTPTS,"
+            f"{_sdr(info)}format=yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "filter"]
+    if info["has_audio"]:
+        # Anchor audio to the picture, retaining silence when the soundtrack starts late.
+        args += ["-map", "0:a:0", "-af",
+                 f"asetpts=PTS-({begin}/1000000)/TB,aresample=48000:async=1:first_pts=0,"
+                 f"apad,atrim=duration={stop - begin}us"]
+    _run(args + _video_encode_args() + [path])
+
+
+def video_timeline_split_scenes(inp, s, out_dir):
+    threshold = float(s.get("threshold", 10))
+    minimum = float(s.get("min_seconds", 0))
+    if not 1 <= threshold <= 100:
+        raise ValueError("threshold must be between 1 and 100")
+    if not 0 <= minimum <= 3600:
+        raise ValueError("min_seconds must be between 0 and 3600")
+    info = _edit_video_info(inp)
+    times = _scene_boundaries(inp, info, threshold, minimum)
+    digits = max(4, len(str(len(times) - 1)))
+    out = os.path.join(out_dir, "scenes.zip")
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        for index, (start, end) in enumerate(zip(times, times[1:]), 1):
+            path = os.path.join(stage, f"scene_{index:0{digits}d}.mp4")
+            _export_scene(inp, info, start, end, path)
+        files = _pack_zip(stage, out, {"cuts_seconds": times[1:-1], "duration_seconds": times[-1]})
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
+
+
 def video_timeline_split(inp, s, out_dir):
     seg = max(0.5, float(s.get("segment_seconds", 1.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
@@ -3414,6 +3467,7 @@ HANDLERS = {
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
+    "video.timeline.split-scenes": ("video", video_timeline_split_scenes),
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
     "video.transform.crop": ("video", video_transform_crop),
