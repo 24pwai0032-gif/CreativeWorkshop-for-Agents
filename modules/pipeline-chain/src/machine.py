@@ -492,6 +492,36 @@ def _is_inside(folder, file):
         return False
 
 
+def _raster_kind(body):
+    """Check the header, image data and end marker or declared size without decoding pixels."""
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        data = body.find(b"IDAT", 37)
+        if (body[8:16] == b"\0\0\0\rIHDR" and data >= 37
+                and b"\0\0\0\0IEND\xaeB\x60\x82" in body[data + 8:]):
+            return "image/png"
+    elif body.startswith(b"\xff\xd8\xff"):
+        scan = body.find(b"\xff\xda", 2)
+        if (scan >= 13 and re.search(rb"\xff[\xc0-\xc3\xc5-\xc7\xc9-\xcb\xcd-\xcf]", body[:scan])
+                and body.find(b"\xff\xd9", scan + 11) >= 0):
+            return "image/jpeg"
+    elif body.startswith(b"GIF8"):
+        if len(body) >= 27 and body[:6] in (b"GIF87a", b"GIF89a"):
+            # The image descriptor follows the optional global color table.
+            palette = 3 * (2 << (body[10] & 7)) if body[10] & 128 else 0
+            frame = body.find(b"\x2c", 13 + palette)
+            if frame >= 0 and body.find(b"\x00\x3b", frame + 13) >= 0:
+                return "image/gif"
+    elif body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        end = 8 + int.from_bytes(body[4:8], "little")
+        size = int.from_bytes(body[16:20], "little")
+        if (size >= 5 and 20 + size <= end <= len(body) and body[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
+                and re.search(rb"VP8[ L]", body[12:end])):
+            return "image/webp"
+    else:
+        return None
+    raise _Skipped("the picture is incomplete or damaged")
+
+
 def _read_picture(path, room):
     """The type and content of a picture. The type comes from the content, because files often have another type's ending."""
     try:
@@ -499,12 +529,9 @@ def _read_picture(path, room):
             body = f.read(PICTURE_BYTES + 1)
     except OSError:
         raise _Skipped("it cannot be read") from None
-    kind = next((kind for start, kind in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
-                 if body.startswith(start)), None)
-    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
-        kind = "image/webp"
     if len(body) > PICTURE_BYTES:
         raise _Skipped(f"it is over {PICTURE_BYTES // 1_000_000} MB")
+    kind = _raster_kind(body)
     if not kind:
         _check_linked_svg(body)
     if len(body) > room:

@@ -125,6 +125,14 @@ class Pyramid(unittest.TestCase):
                          ["image.adjust.invert", "image.filter.blur", "image.analyze.properties"])
         self.assertEqual(steps[-1]["out_type"], "Data")
 
+    def test_cli_accepts_a_pipeline_result_without_warnings(self):
+        ref = {"path": FIXTURE, "format": "png"}
+        result = {"input": FIXTURE, "output": ref, "outputs": {"image": ref}, "steps": []}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.s["pipeline"], "run", return_value=[result]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.s["interface"].main(["run", "image.adjust.invert", FIXTURE, "-o", folder]), 0)
+            self.assertEqual(os.listdir(folder), ["landscape.invert.png"])
+
     def test_cli_search_ranks_format_conversions_first(self):
         for query, expected in (("PNG to JPG", "image.format.convert"), ("tif to webp", "image.format.convert"),
                                 ("wav to mp3", "audio.format.convert"), ("pdf to png", "document.render.pages"),
@@ -792,9 +800,27 @@ class LinkedPictures(unittest.TestCase):
                     self.assertEqual(found, text.replace(tag.format(link), before + self.uri(self.png) + after))
                     self.assertEqual(warnings, [])
 
+    # Complete one-pixel images, also used to test truncation.
+    JPEG = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIs"
+                            "IxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAA"
+                            "AAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z")
+    GIF = base64.b64decode("R0lGODdhAQABAIEAAICAgAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==")
+    WEBP = base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAdQwAIWsP+BiOh/AAA=")
+
+    def test_truncated_pictures_stay_linked_with_a_warning(self):
+        for content, size in ((self.png, 8), (self.JPEG, 3), (self.GIF, 4), (self.WEBP, 12)):
+            for truncated in (content[:size], content[:16], content[:-1]):
+                with self.subTest(signature=content[:4], length=len(truncated)):
+                    self.save("broken.png", truncated)
+                    text, found, warnings = self.stored('<image href="broken.png"/>')
+                    self.assertEqual(found, text)
+                    self.assertEqual(len(warnings), 1)
+                    self.assertIn("broken.png", warnings[0])
+                    self.assertIn("incomplete", warnings[0])
+
     def test_every_kind_of_picture(self):
-        for name, content, kind in (("a.jpg", b"\xff\xd8\xff\xe0", "image/jpeg"), ("a.gif", b"GIF89a", "image/gif"),
-                                    ("a.webp", b"RIFF\0\0\0\0WEBPVP8 ", "image/webp"), ("a.svg", b"<svg/>", "image/svg+xml")):
+        for name, content, kind in (("a.jpg", self.JPEG, "image/jpeg"), ("a.gif", self.GIF, "image/gif"),
+                                    ("a.webp", self.WEBP, "image/webp"), ("a.svg", b"<svg/>", "image/svg+xml")):
             self.save(name, content)
             with self.subTest(name=name):
                 self.assertIn(f'href="{self.uri(content, kind)}"/>', self.stored(f'<image href="{name}"/>')[1])
@@ -810,14 +836,14 @@ class LinkedPictures(unittest.TestCase):
         self.assertEqual((found, warnings), (text.replace('="photo.png"/>', f'="{self.uri(self.png)}"/>'), []))
 
     def test_xml_base_uses_the_inherited_relative_directory(self):
-        self.save("sub/photo.png", b"GIF89a")
-        self.save("sub/50% sample.png", b"GIF89a")
+        self.save("sub/photo.png", self.GIF)
+        self.save("sub/50% sample.png", self.GIF)
         body = ('<svg xmlns="http://www.w3.org/2000/svg" xml:base="sub/">'
                 '<g xml:base="drawing.svg?v=1"><image href="photo.png"/>'
                 '<image href="50%25%20sample.png?revision=2"/></g>'
                 '<g xml:base="../"><image href="photo.png"/></g></svg>')
         text, found, warnings = self.stored(body, whole=True)
-        gif = self.uri(b"GIF89a", "image/gif")
+        gif = self.uri(self.GIF, "image/gif")
         self.assertEqual(found, text.replace("photo.png", gif, 1).replace("50%25%20sample.png?revision=2", gif)
                          .replace("photo.png", self.uri(self.png)))
         self.assertEqual(warnings, [])

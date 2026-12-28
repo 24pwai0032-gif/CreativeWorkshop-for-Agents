@@ -283,6 +283,16 @@ class Tools(unittest.TestCase):
         self.assertTrue(all(os.path.isfile(m["output"]) for m in made.values()))
         self.assertIn("width", made["facts"]["data"])
 
+    def test_run_accepts_a_pipeline_result_without_warnings(self):
+        source = os.path.join(self.work, "photo.png")
+        ref = {"path": source, "format": "png"}
+        result = {"input": source, "output": ref, "outputs": {"image": ref}, "steps": []}
+        with mock.patch.object(self.mcp.pipeline, "run", return_value=[result]):
+            data, error = self.call("run", target="image.adjust.invert", files=["photo.png"], output_dir="legacy")
+        self.assertFalse(error, data)
+        self.assertNotIn("warnings", data["results"][0])
+        self.assertTrue(os.path.isfile(data["results"][0]["output"]))
+
     def test_run_reports_pictures_that_stay_links(self):
         for name, body in (("card.svg", '<image href="gone.png"/><image href="photo.png"/>'), ("plain.svg", "")):
             with open(os.path.join(self.work, name), "w", encoding="utf-8") as f:
