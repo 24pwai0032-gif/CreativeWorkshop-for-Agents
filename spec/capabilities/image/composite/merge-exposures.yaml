@@ -3,7 +3,7 @@ version: 1.0.0
 summary: Merge dark and bright photos of one view into a single picture with detail in both the sky and the shadows (HDR look).
 inputs:
   image: { type: Image, primary: true, description: "one photo of the view; the order does not matter" }
-  following: { type: Image, description: "the same view, taken darker or brighter, at the same size" }
+  following: { type: Image, description: "the same view, taken darker or brighter, with matching dimensions and color profile" }
 outputs:
   image: { type: Image, primary: true, description: "an ordinary picture that needs no HDR screen" }
 settings:

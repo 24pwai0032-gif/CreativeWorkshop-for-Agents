@@ -859,7 +859,7 @@ class MergeExposures(unittest.TestCase):
         self.assertLess(closeness(self.merge(*shaken, align=False)["image"]["path"]), 0.97)
 
     def test_the_same_photos_give_the_same_file(self):
-        first, second = (self.merge(self.dark, self.bright)["image"]["path"] for _ in range(2))
+        first, second = (self.merge(self.dark, self.normal, self.bright)["image"]["path"] for _ in range(2))
         with open(first, "rb") as one, open(second, "rb") as two:
             self.assertEqual(one.read(), two.read())
 
@@ -877,6 +877,7 @@ class MergeExposures(unittest.TestCase):
         for path in (self.dark, self.bright):
             tagged.append(path[:-4] + "-icc.png")
             photos.write(tagged[-1], cv2.imread(path), icc)
+        self.assertIn("same colour profile", self.merge(tagged[0], self.bright)["message"])
         with open(self.merge(*tagged)["image"]["path"], "rb") as f:
             self.assertEqual(photos.profile(f.read()), icc)
 

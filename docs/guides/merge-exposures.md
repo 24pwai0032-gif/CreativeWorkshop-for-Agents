@@ -16,6 +16,5 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 | `contrast` | `1` | How much the photo with the clearest detail wins at each place. |
 | `color` | `1` | How much the photo with the strongest colours wins at each place. |
 
-All photos need the same size. The result is an ordinary picture that looks the
-same on every screen. People, leaves and cars that move between the photos can
+Use photos with matching dimensions and color profiles. The merged PNG works on standard screens. People, leaves and cars that move between the photos can
 show faintly more than once.

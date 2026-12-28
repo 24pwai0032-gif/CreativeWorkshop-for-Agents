@@ -80,6 +80,9 @@ def merge(paths, settings, out_dir):
     if len(paths) < 2:
         raise Unsuitable("merging needs at least two photos of the same view")
     loaded = [photos.read(path) for path in paths]
+    profiles = {icc for _, icc in loaded}
+    if len(profiles) != 1:
+        raise Unsuitable("export all exposures with the same colour profile before merging")
     pictures = [picture for picture, _ in loaded]
     sizes = {picture.shape[:2] for picture in pictures}
     if len(sizes) > 1:
@@ -90,10 +93,15 @@ def merge(paths, settings, out_dir):
         rows, columns = _trim(covered)
         pictures = [np.ascontiguousarray(picture[rows, columns]) for picture in pictures]
     fusion = cv2.createMergeMertens(float(settings.get("contrast", 1)), float(settings.get("color", 1)), 1.0)
-    merged = fusion.process(pictures)
+    # Parallel summation can round a channel differently for the same three exposures.
+    threads = cv2.getNumThreads()
+    try:
+        cv2.setNumThreads(1)
+        merged = fusion.process(pictures)
+    finally:
+        cv2.setNumThreads(threads)
     merged = np.rint(np.clip(np.nan_to_num(merged), 0, 1) * 255).astype(np.uint8)
     out = os.path.join(out_dir, "merged.png")
-    profiles = {icc for _, icc in loaded}
-    photos.write(out, merged, profiles.pop() if len(profiles) == 1 else None)
+    photos.write(out, merged, profiles.pop())
     return {"path": out, "format": "png", "props": {"width": merged.shape[1], "height": merged.shape[0],
                                                     "photos": len(paths), "format": "png"}}
