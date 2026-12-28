@@ -1550,7 +1550,9 @@ def _goes_on(line, following, width):
 
 def _joined(title, following):
     # A word can go on in the next line. A hyphen that is only there for the break goes.
-    if title.endswith(("\u2010", "\u00ad")):
+    if title.endswith("\u2010"):
+        return title + following
+    if title.endswith("\u00ad"):
         return title[:-1] + following
     return title + (" " if re.search(r"[^\w]-$|[^-]$", title) else "") + following
 
@@ -1743,11 +1745,14 @@ def _csv_rows(path):
     def read(separator):
         return csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=separator)
 
-    header = next(read(","), [])
-    if len(header) == 1:
-        for separator in ";\t":
-            if separator in header[0] and len(next(read(separator), [])) > 1:
-                return read(separator)
+    # A quoted semicolon or tab header can be invalid under the comma dialect.
+    for separator in ",;\t":
+        try:
+            header = next(read(separator), [])
+        except csv.Error:
+            continue
+        if len(header) > 1:
+            return read(separator)
     return read(",")
 
 

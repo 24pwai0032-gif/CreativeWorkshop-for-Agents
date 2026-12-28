@@ -135,6 +135,17 @@ class TrimeshTests(unittest.TestCase):
                         self.assertEqual(os.listdir(os.path.dirname(mesh["path"])), [f"mesh.{fmt}"])
                         self.assertEqual(self.corner_colors(self.moved_alone(mesh)), {color})
 
+    def test_obj_texture_respects_explicit_diffuse_tint(self):
+        path = os.path.join(self.tmp, "tinted.obj")
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(os.path.join(self.tmp, "tile.png"))
+        with open(os.path.join(self.tmp, "tile.mtl"), "w") as f:
+            f.write("newmtl tile\nKd 0.4 0.4 0.4\nmap_Kd tile.png\n")
+        with open(path, "w") as f:
+            f.write("mtllib tile.mtl\nusemtl tile\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                    "vt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n")
+        mesh = self.invoke("3d.format.convert@1", {"format": "ply"}, path)["result"]["outputs"]["mesh"]
+        self.assertEqual(self.corner_colors(mesh["path"]), {(102, 0, 0)})
+
     def test_obj_keeps_texture_coordinates_and_names_no_missing_file(self):
         mesh = self.invoke("3d.format.convert@1", {"format": "obj"}, self.textured())["result"]["outputs"]["mesh"]
         with open(mesh["path"], encoding="utf-8") as f:

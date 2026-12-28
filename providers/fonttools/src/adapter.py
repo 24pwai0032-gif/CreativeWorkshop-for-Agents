@@ -260,7 +260,7 @@ def subset_characters(inp, s, out_dir):
         raise ValueError(f"unicodes needs codes such as U+0041 or U+0020-007E, got {unicodes!r}") from None
     with TTFont(inp, recalcTimestamp=False) as font:
         cmap = _characters(font)
-        if ranges and text == "ABC" and not {*map(ord, text)} & set(cmap):
+        if ranges and text == "ABC" and not set(map(ord, text)).issubset(cmap):
             text = ""       # only the default: an icon font has no letters
         wanted = {*map(ord, text), *ranges}
         if _symbols(font):

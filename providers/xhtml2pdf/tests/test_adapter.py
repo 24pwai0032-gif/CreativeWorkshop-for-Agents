@@ -277,6 +277,7 @@ class Xhtml2PdfTests(unittest.TestCase):
         page = '<html><head><meta charset="{}"></head><body><p>Caf\u00e9 \u201ctea\u201d 5 \u20ac</p></body></html>'
         path = os.path.join(self.tmp, "old.html")
         for declared, encoding, setting in (("windows-1252", "cp1252", "utf-8"), ("iso-8859-1", "cp1252", "utf-8"), ("nonsense", "cp1252", "utf-8"),
+                                            ("utf-8", "utf-8-sig", "windows-1252"),
                                             ("utf-8", "utf-8-sig", "utf-8"), ("utf-8", "utf-16", "utf-8"), ("x", "cp1252", "windows-1252")):
             with self.subTest(declared=declared, encoding=encoding, setting=setting):
                 with open(path, "w", encoding=encoding) as f:

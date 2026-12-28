@@ -28,6 +28,7 @@ def _layout(inp, text, direction):
         raise ValueError("font contains no readable glyphs")
     font = hb.Font(face)
     buf = hb.Buffer()
+    buf.cluster_level = hb.BufferClusterLevel.MONOTONE_CHARACTERS
     buf.add_str(text)
     buf.guess_segment_properties()
     if direction in ("ltr", "rtl"):

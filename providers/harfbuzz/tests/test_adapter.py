@@ -49,7 +49,7 @@ class HarfBuzzTests(unittest.TestCase):
         self.assertEqual(len(data["glyphs"]), 2)
 
     def test_names_letters_that_the_font_lacks(self):
-        for text, missing in (("ABC", ""), ("A\u00e9B\u4e2d\u00e9", "\u00e9\u4e2d")):
+        for text, missing in (("ABC", ""), ("A\u0301", "\u0301"), ("A\u00e9B\u4e2d\u00e9", "\u00e9\u4e2d")):
             for cap in ("font.shape.measure@1", "font.shape.text@1"):
                 with self.subTest(text=text, cap=cap):
                     reply = self.call({"method": "invoke", "params": {

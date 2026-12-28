@@ -1002,11 +1002,13 @@ def video_audio_mute(inp, s, out_dir):
     args = ["-i", inp, "-an", "-c:v", "copy"] + flags
     try:
         _run(args + [out])
-    except RuntimeError:
-        if fmt != "mp4":
+    except RuntimeError as error:
+        if fmt != "mp4" or not any(reason in str(error).lower() for reason in
+                                   ("could not find tag", "not currently supported in container", "codec not supported")):
             raise
         # MP4 refuses many editing formats, such as Animation, DNxHD and CineForm. MOV holds them.
-        os.path.exists(out) and os.remove(out)
+        if os.path.exists(out):
+            os.remove(out)
         fmt, out = "mov", os.path.join(out_dir, "video.mov")
         _run(args + [out])
     return {"video": _video_out(out, fmt)}
@@ -1255,29 +1257,30 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     return {"video": _video_out(out, "mp4")}
 
 
-def _track_end(inp, track, out_dir):
-    """When one track of a video ends, in seconds. The length in the header is that of the longest track."""
-    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        alone = os.path.join(stage, "track.mkv")
-        _run(["-i", inp, "-map", track, "-c", "copy", alone])
-        return _probe(alone)["duration"]
+def _track_end(inp, track):
+    """Read the selected stream clock, including late starts, without writing temporary media."""
+    timing = _run(["-loglevel", "error", "-i", inp, "-map", track, "-progress", "pipe:2", "-f", "null", "-"])
+    times = re.findall(r"^out_time_us=(\d+)$", timing, re.MULTILINE)
+    if not times or not int(times[-1]):
+        raise ValueError(f"could not measure the end of track {track}")
+    return int(times[-1]) / 1_000_000
 
 
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))
-    info = _probe(inp)
+    info = _probe(inp, exclude_cover_art=True)
     picture_end = sound_end = info["duration"]
     if fo > 0 and info["has_audio"]:
-        picture_end, sound_end = _track_end(inp, "0:V:0", out_dir), _track_end(inp, "0:a:0", out_dir)
+        picture_end, sound_end = _track_end(inp, "0:V:0"), _track_end(inp, "0:a:0")
     vf, af = [], []
     if fi > 0:
         vf.append(f"fade=t=in:st=0:d={fi}")
         af.append(f"afade=t=in:st=0:d={fi}")
     if fo > 0:
-        vf.append(f"fade=t=out:st={max(0.0, picture_end - fo):.4f}:d={fo}")
-        af.append(f"afade=t=out:st={max(0.0, sound_end - fo):.4f}:d={fo}")
+        vf.append(f"fade=t=out:st={max(0.0, picture_end - fo):.6f}:d={min(fo, picture_end)}")
+        af.append(f"afade=t=out:st={max(0.0, sound_end - fo):.6f}:d={min(fo, sound_end)}")
     out = os.path.join(out_dir, "video.mp4")
-    args = ["-i", inp]
+    args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0?"]
     if vf:
         args += ["-vf", ",".join(vf)]
     if info["has_audio"] and af:
@@ -2158,12 +2161,12 @@ def _export_scene(inp, info, start, end, path):
     first = round(info["start"] * 1_000_000)
     begin = first + round(start * 1_000_000)
     stop = first + round(end * 1_000_000)
-    seek = max(0, begin - 1_000_000)
+    seek, _ = _seek(info, (begin - 1_000_000) / 1_000_000)
     height = _even(info["height"])
     width = _even(height * info["aspect"])
     picture = _repair_canvas(info, width, height, "contain")
     args = ["-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
-            "-copyts", "-start_at_zero", "-ss", f"{seek}us", "-i", inp,
+            "-copyts", "-start_at_zero", *seek, "-i", inp,
             "-map", "0:V:0", "-vf",
             f"settb=AVTB,trim=start_pts={begin}:end_pts={stop},setpts=PTS-({begin}),{picture}",
             "-fps_mode", "passthrough", "-enc_time_base:v", "filter"]
@@ -2182,10 +2185,6 @@ def _export_scene(inp, info, start, end, path):
 def video_timeline_split_scenes(inp, s, out_dir):
     threshold = float(s.get("threshold", 10))
     minimum = float(s.get("min_seconds", 0))
-    if not 1 <= threshold <= 100:
-        raise ValueError("threshold must be between 1 and 100")
-    if not 0 <= minimum <= 3600:
-        raise ValueError("min_seconds must be between 0 and 3600")
     info = _edit_video_info(inp)
     times = _scene_boundaries(inp, info, threshold, minimum)
     digits = max(4, len(str(len(times) - 1)))

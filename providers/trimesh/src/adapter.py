@@ -97,7 +97,8 @@ def _corner_colors(mesh):
         picture, tint = getattr(material, "image", None), None
         plain = getattr(material, "diffuse", None)
         # The library fills in its own grey when a file names no colour.
-        if picture is None and plain is not None and list(plain) != list(trimesh.visual.material.SimpleMaterial().diffuse):
+        explicit = "kd" in getattr(material, "kwargs", {})
+        if plain is not None and (explicit or list(plain) != list(trimesh.visual.material.SimpleMaterial().diffuse)):
             tint = plain
     colors = trimesh.visual.color.uv_to_color(mesh.visual.uv, picture)
     if tint is None:

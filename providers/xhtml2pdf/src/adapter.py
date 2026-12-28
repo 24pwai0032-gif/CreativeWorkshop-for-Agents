@@ -331,9 +331,11 @@ _CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", re.I)
 
 
 def _read_page(path, encoding):
-    """The text of a page. Its first bytes decide, then the setting, then what the page says about itself, as in a browser."""
+    """The text of a page. Prefer a byte-order mark, an explicit legacy encoding, valid UTF-8, then the declared charset."""
     with open(path, "rb") as f:
         data = f.read()
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig", "replace")
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return data.decode("utf-16", "replace")
     try:

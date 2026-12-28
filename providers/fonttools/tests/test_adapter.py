@@ -93,7 +93,7 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("'Z'", self.invoke("font.subset.characters@1", font, {"text": "Z"})["error"]["message"])
 
     def test_subset_by_code_from_a_font_without_letters(self):
-        font = self.icon_font([0xE001, 0xE002])
+        font = self.icon_font([0x41, 0xE001, 0xE002])
         small = self.outputs("font.subset.characters@1", font, {"text": "ABC", "unicodes": "U+E002", "format": "ttf"})
         with TTFont(small["path"]) as subset:
             self.assertEqual(list(subset.getBestCmap()), [0xE002])

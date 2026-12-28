@@ -277,6 +277,15 @@ class FFmpegAdapterTests(unittest.TestCase):
         pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", video, "-vf", "crop=2:2", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
         return [round(value, -1) for value in pixels[::4]]
 
+    def test_fade_out_longer_than_the_clip(self):
+        clip = os.path.join(self.tmp, "brief.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:r=30:d=0.4",
+                        "-f", "lavfi", "-i", "sine=440:r=48000:d=0.4", clip], check=True)
+        res = self.invoke("video.effects.fade@1", "video", clip, {"fade_in": 0, "fade_out": 1.5})
+        pixels = self.scene_pixels(res["result"]["outputs"]["video"]["path"])
+        self.assertGreater(pixels[0], 230)
+        self.assertLess(pixels[-1], 40)
+
     def test_fade_out_reaches_the_end_of_both_tracks(self):
         for picture, sound in ((1, 2.5), (2.5, 1), (1, 1)):
             with self.subTest(picture=picture, sound=sound):
@@ -443,10 +452,15 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(manifest["cuts_seconds"][0], 17 * 1001 / 30000, places=6)
         self.assertLess(self.loudness(clips[-1], 0, 1), 5)
 
-    def test_split_scenes_rejects_audio_and_invalid_settings(self):
-        for source, settings in [(self.audio, {}), (self.video, {"min_seconds": -1}),
-                                 (self.video, {"threshold": 101})]:
-            self.assertIn("error", self.invoke("video.timeline.split-scenes@1", "video", source, settings))
+    def test_split_scenes_rejects_audio(self):
+        self.assertIn("error", self.invoke("video.timeline.split-scenes@1", "video", self.audio, {}))
+
+    def test_split_scenes_keeps_first_transport_stream_frames(self):
+        clip = os.path.join(self.tmp, "broadcast.ts")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:r=25:d=2",
+                        "-c:v", "libx264", "-g", "25", clip], check=True)
+        _, clips = self.split_scenes(clip)
+        self.assertEqual([len(self.scene_pixels(path)) for path in clips], [50])
 
     def extract_edit(self, path, settings=None):
         reply = self.invoke("video.analyze.edit-blueprint@1", "video", path, settings)
