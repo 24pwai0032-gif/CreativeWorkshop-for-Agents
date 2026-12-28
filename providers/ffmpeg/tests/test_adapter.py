@@ -2354,6 +2354,81 @@ class FFmpegAdapterTests(unittest.TestCase):
         bad = self.invoke("video.nope@1", "video", self.video)
         self.assertEqual(bad["error"]["data"]["code"], "provider.unsupported")
 
+    def test_subtitle_conversion_keeps_every_character(self):
+        def converted(text, ext, fmt):
+            path = os.path.join(self.tmp, f"plain.{ext}")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            out = self.invoke("video.subtitle.convert@1", "subtitle", path, {"format": fmt})["result"]["outputs"]["subtitle"]["path"]
+            with open(out, encoding="utf-8") as f:
+                return f.read()
+
+        shown = "C:\\new\\hat {x} A & B < C 5 > 3 <3 x --> y\n<b>bold</b>"
+        srt, vtt = "1\n00:00:01,000 --> 00:00:02,000\n{}\n", "WEBVTT\n\n00:01.000 --> 00:02.000\n{}\n"
+        escaped = shown.replace("&", "&amp;").replace("< C", "&lt; C").replace("<3", "&lt;3").replace("5 >", "5 &gt;").replace("-->", "--&gt;")
+        ass = converted(srt.format(shown), "srt", "ass")
+        self.assertIn("C:\\\u2060new\\\u2060hat \\{x\\} A & B < C 5 > 3 <3 x --> y\\N{\\b1}bold{\\b0}", ass)
+        for text, ext in (srt.format(shown), "srt"), (vtt.format(escaped), "vtt"), (ass, "ass"), (ass, "ssa"):
+            with self.subTest(ext=ext):
+                self.assertEqual(converted(text, ext, "srt").strip(), srt.format(shown).strip())
+                self.assertEqual(converted(text, ext, "vtt").strip(), vtt.format(escaped).strip())
+        # A valid prefix does not make the rest of a name or number a character reference.
+        names = "&notepad; &copying; &#123foo; &#x41zz; &copy; &#169; &#xA9;"
+        literal = "&amp;notepad; &amp;copying; &amp;#123foo; &amp;#x41zz; © © ©"
+        converted_vtt = converted(srt.format(names), "srt", "vtt")
+        self.assertIn(literal, converted_vtt)
+        self.assertIn(literal, converted(converted_vtt, "vtt", "srt"))
+        # names of characters, voices and positions
+        self.assertIn("\n'q' a\u00a0b & Hi", converted(vtt.format("&#39;q&#x27; a&nbsp;b &amp; <v Ali>Hi</v>"), "vtt", "srt"))
+        self.assertIn("\n'q' &amp;lt; top", converted(vtt.format("&#39;q' &amp;lt; top"), "vtt", "vtt"))
+        self.assertIn("\nA &amp; B\n", converted(srt.format("{\\an8}A &amp; B"), "srt", "vtt"))
+        self.assertIn("\n{\\an8}Top", converted(srt.format("{\\an8}Top"), "srt", "srt"))
+        # tags that FFmpeg knows or drops still do their work
+        self.assertIn("\none\ntwo\nthree s\n", converted(srt.format("one<br>two<br/>three <strong>s</strong>{Y:i}"), "srt", "vtt"))
+        self.assertIn("\nq hi\n", converted(vtt.format("<x>q</x> <v\nAli>hi</v>"), "vtt", "srt"))
+        self.assertIn("\na  b \U0010ff00\n", converted(vtt.format("a&#10;&#10;b \U0010ff00"), "vtt", "srt"))
+        literal = "Click &lt;b&gt;Bold&lt;/b&gt; and &lt;br&gt; &amp;lt; <i>styled</i>"
+        subrip = converted(vtt.format(literal), "vtt", "srt")
+        self.assertIn(literal, subrip)
+        self.assertIn(literal, converted(subrip, "srt", "vtt"))
+
+    def test_an_added_track_keeps_every_character(self):
+        srt = "1\n00:00:00,000 --> 00:00:01,000\n{\\an8}C:\\new {x} a < b and c > d <i>it</i>\nR&D <3\n"
+        vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nC:\\new {x} a &lt; b and c &gt; d <i>it</i>\nR&amp;D &lt;3\n"
+        ass = os.path.join(self.tmp, "track.ass")
+        for ext, text in ("srt", srt), ("vtt", vtt):
+            with open(os.path.join(self.tmp, f"track.{ext}"), "w", encoding="utf-8") as f:
+                f.write(text)
+        made = self.invoke("video.subtitle.convert@1", "subtitle", os.path.join(self.tmp, "track.srt"), {"format": "ass"})
+        shutil.copyfile(made["result"]["outputs"]["subtitle"]["path"], ass)
+        for ext in ("srt", "vtt", "ass"):
+            for fmt in ("mp4", "mkv"):
+                with self.subTest(ext=ext, fmt=fmt):
+                    track = os.path.join(self.tmp, f"track.{ext}")
+                    res = self.run_with("video.subtitle.add-track@1", {"video": self.video, "subtitle": track}, {"format": fmt})
+                    stored = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["video"]["path"],
+                                                      "-map", "0:s:0", "-c", "copy", "-f", "data", "-"]).decode("utf-8", "replace")
+                    shown = re.sub("\u2060|\r|</?i>|{.an8}|{.i[01]}", "", stored).replace("\\{", "{").replace("\\}", "}").replace("\\N", "\n")
+                    self.assertIn("C:\\new {x} a < b and c > d it\nR&D <3", shown)
+
+    def test_a_track_without_captions_can_be_added(self):
+        empty = os.path.join(self.tmp, "empty.vtt")
+        for text in "WEBVTT\n", "WEBVTT\n\nNOTE nobody speaks\n":
+            with open(empty, "w", encoding="utf-8") as f:
+                f.write(text)
+            for fmt in ("mp4", "mkv"):
+                with self.subTest(text=text, fmt=fmt):
+                    res = self.run_with("video.subtitle.add-track@1", {"video": self.video, "subtitle": empty}, {"format": fmt})
+                    self.assertIn("result", res)
+
+    def test_subtitle_conversion_never_writes_to_the_input(self):
+        path = os.path.join(self.tmp, "captions.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+        self.invoke("video.subtitle.convert@1", "subtitle", path, {"format": "vtt"})
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Hi", f.read())
+
     def test_subtitle_encodings(self):
         cues = "1\n00:00:00,000 --> 00:00:01,000\nCaf\u00e9\n\n2\n00:00:01,000 --> 00:00:02,000\nplain\n"
         ass = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"

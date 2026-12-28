@@ -1301,13 +1301,105 @@ def video_stabilize_deshake(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+# FFmpeg reads \ and { as commands, also in a caption such as C:\new, and writes & and < to WebVTT as they are, where they are commands.
+# Private characters stand for them meanwhile, and end up as these. ASS has no way to write a plain \, so an invisible joiner
+# keeps it from being a command.
+_CAPTION_TEXT = {"srt": {}, "vtt": {"&": "&amp;", "<": "&lt;", ">": "&gt;"}, "ass": {"\\": "\\\u2060", "{": "\\{", "}": "\\}"}}
+_ASS_COMMANDS = r"\{[^{}]*\}|\\[Nn]"
+_CHARACTER_REFERENCE = r"(?:\w+|#\w+);"
+_CAPTION_COMMANDS = {
+    ".srt": (r"\{\\[^{}]*\}|\{[YyFfSsCcPp]:[^{}]*\}"
+             r"|</?(?:[abiu]|br|big|center|code|div|em|font|lang|rb|rt|ruby|s|small|span|strike|strong|sub|sup|tt)(?:\s*/?>|\s+[a-z-]+\s*=[^<>]*>)"),
+    ".vtt": r"</?[a-z][^<>]*>|<[\d:.]+>", ".ass": _ASS_COMMANDS, ".ssa": _ASS_COMMANDS}
+
+
+def _free_characters(text):
+    """Private characters that this text does not use itself, to stand for the ones FFmpeg would act on."""
+    start = next(start for start in range(0x10FF00, 0x100000, -6) if not re.search(f"[{chr(start)}-{chr(start + 5)}]", text))
+    return {char: chr(start + n) for n, char in enumerate("\\{}&<>")}
+
+
+def _shield_captions(text, ext, shields):
+    """Hide the characters that a caption shows but FFmpeg would take for commands."""
+    commands, hidden = re.compile(f"({_CAPTION_COMMANDS[ext]})", re.IGNORECASE), str.maketrans(shields)
+
+    def character(entity):
+        # html.unescape also accepts prefixes of unknown names and malformed numbers.
+        token = entity[0]
+        if re.fullmatch(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);", token):
+            char = html.unescape(token)
+        else:
+            char = html.entities.html5.get(token[1:], token)
+        return " " if char in "\r\n" else char.translate(hidden)
+
+    def shield(caption):
+        if ext in (".srt", ".vtt"):
+            caption = re.sub("&" + _CHARACTER_REFERENCE, character, caption)
+        else:     # undo what is written for ASS above, and \h is a space that does not break
+            for written, char in ("\\\u2060", "\\"), ("\\{", "{"), ("\\}", "}"):
+                caption = caption.replace(written, shields[char])
+            caption = caption.replace("\\h", "\u00a0")
+        parts = commands.split(caption)     # every second part is a command
+        parts[::2] = [part.translate(hidden) for part in parts[::2]]
+        return "".join(parts)
+
+    if ext == ".vtt":       # a tag can go on in the next line
+        text = re.sub(r"(<[a-z][^<>\n]*)\n([^<>\n-]*>)", r"\1 \2", text, flags=re.IGNORECASE)
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
+        if ext in (".ass", ".ssa"):
+            head = re.match(r"Dialogue:(?:[^,]*,){9}", line)
+            lines[n] = head[0] + shield(line[head.end():]) if head else line
+        elif not CUE_TIMES.match(line.strip()):
+            lines[n] = shield(line)
+    return "\n".join(lines)
+
+
 def video_subtitle_convert(inp, s, out_dir):
     fmt = s.get("format", "vtt")
     codec = {"srt": "srt", "vtt": "webvtt", "ass": "ass"}[fmt]
     out = os.path.join(out_dir, f"subtitles.{fmt}")
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        _run(["-i", _utf8_subtitles(inp, stage), "-c:s", codec, out])
+        source, ext, shields = inp, os.path.splitext(inp)[1].lower(), {}
+        if ext in _CAPTION_COMMANDS:
+            text, source = _read_subtitles(inp), os.path.join(stage, f"subtitles{ext}")
+            shields = _free_characters(text)
+            with open(source, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_shield_captions(text, ext, shields))
+        _run(["-i", source, "-c:s", codec, out])
+    with open(out, encoding="utf-8", newline="") as f:
+        text = f.read()
+    if fmt == "srt" and shields:
+        # Escape shielded text that looks like markup. Actual styling tags from FFmpeg are already literal.
+        amp, left, right = (shields[char] for char in "&<>")
+        text = re.sub(rf"{amp}(?={_CHARACTER_REFERENCE})", "&amp;", text)
+        text = re.sub(rf"{left}(/?[A-Za-z][^{left}{right}\r\n]*){right}", r"&lt;\1&gt;", text)
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write(text.translate({ord(shield): _CAPTION_TEXT[fmt].get(char, char) for char, shield in shields.items()}))
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
+def _track_subtitles(path, folder):
+    """A copy of the subtitles in which FFmpeg only finds the commands that are meant as such.
+
+    A track inside a video cannot be corrected afterwards, so an invisible joiner keeps the others from being one.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".vtt":       # FFmpeg adds its own marks when it reads this format
+        plain = video_subtitle_convert(path, {"format": "srt"}, folder)["subtitle"]["path"]
+        if not os.path.getsize(plain):      # nobody speaks, and FFmpeg refuses an empty SRT file
+            return _utf8_subtitles(path, folder)
+        path, ext = plain, ".srt"
+    if ext not in _CAPTION_COMMANDS:
+        return _utf8_subtitles(path, folder)
+    text = _read_subtitles(path)
+    shields = _free_characters(text)
+    text = _shield_captions(text, ext, shields)
+    text = re.sub(rf"{shields['&']}(?={_CHARACTER_REFERENCE})", "&\u2060", text)
+    copy = os.path.join(folder, f"track{ext}")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.translate({ord(shield): char + "\u2060" * (char in "\\{<") for char, shield in shields.items()}))
+    return copy
 
 
 def video_subtitle_add_track(inp, s, out_dir, subtitle):
@@ -1327,7 +1419,9 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     else:
         args += ["-c", "copy", "-c:s", codec]
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
-        _run(["-i", inp, "-i", _utf8_subtitles(subtitle, stage)] + args
+        # a track that stays ASS is copied as it is
+        source = (_utf8_subtitles if codec == "ass" else _track_subtitles)(subtitle, stage)
+        _run(["-i", inp, "-i", source] + args
              + ["-metadata:s:s:0", f"language={language}", out])
     return {"video": _video_out(out, fmt)}
 
