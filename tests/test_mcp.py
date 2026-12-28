@@ -256,8 +256,15 @@ class Tools(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, "conformance", "fixtures", "raw", "landscape.dng"), os.path.join(self.work, raw))
         for method in ("plan", "run"):
             with self.subTest(method=method):
-                for files, settings in (([raw], {}), (["photo.png"], {"extra_images": f"photo.png, {raw}"})):
-                    data, error = self.call(method, target="image.composite.grid", files=files, settings=settings)
+                for target, files, settings in (
+                    ("image.composite.grid", [raw], {}),
+                    ("image.composite.grid", ["photo.png"], {"extra_images": f"photo.png, {raw}"}),
+                    ("image.composite.blend", ["photo.png"], {"top_path": raw}),
+                    ("image.composite.overlay", ["photo.png"], {"overlay_path": raw}),
+                    ("image.composite.mask", ["photo.png"], {"mask_path": raw}),
+                    ("image.analyze.compare", ["photo.png"], {"reference": raw}),
+                ):
+                    data, error = self.call(method, target=target, files=files, settings=settings)
                     self.assertTrue(error)
                     self.assertEqual(data["code"], "wire.type-mismatch")
                     self.assertIn("image.format.develop-raw", data["fix"])

@@ -271,8 +271,9 @@ class Pipeline:
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {name}", step["where"])
                     kind = self.registry.type_for_file(path)
-                    if name == "extra_images" and kind == "RawImage":
-                        raise _error("wire.type-mismatch", f"{path} is RawImage, but {name} takes Image files",
+                    # Legacy image settings carry paths rather than typed input ports.
+                    if kind == "RawImage" and name in ("extra_images", "overlay_path", "top_path", "mask_path", "reference"):
+                        raise _error("wire.type-mismatch", f"{path} is RawImage, but {name} needs a rendered file",
                                      DEVELOP_RAW, step["where"])
                     if step["deterministic"]:
                         path = self.store.put(path, kind or "Any")["path"]
