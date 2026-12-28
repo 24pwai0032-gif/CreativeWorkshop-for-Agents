@@ -63,6 +63,14 @@ class ImageHashTests(unittest.TestCase):
         self.assertEqual(report["skipped"], ["broken.jpg", "notes.txt"])
         self.assertEqual(report["images"], 3)
 
+    def test_skips_animations_and_documents_in_a_photo_collection(self):
+        still = Image.new("RGB", (16, 16), "red")
+        moving = self.photo(still, "GIF", save_all=True, append_images=[Image.new("RGB", still.size, "blue")])
+        report = self.find_duplicates([("still.png", self.photo(still)), ("animation.gif", moving),
+                                       ("drawing.eps", self.photo(still, "EPS"))])
+        self.assertEqual(report["skipped"], ["animation.gif", "drawing.eps"])
+        self.assertEqual(report["unique"], ["still.png"])
+
     def test_duplicates_use_visible_color_and_orientation(self):
         red = self.photo(Image.new("RGB", (64, 64), "red"))
         blue = self.photo(Image.new("RGB", (64, 64), "blue"))

@@ -23,6 +23,7 @@ directly with that reference.
   undetected. Lower `--distance` from 6 for stricter matches. Even at zero,
   a visual match can differ from the reference file.
 
+The scanner reads JPEG, PNG, GIF, BMP, TIFF, WebP, AVIF, JPEG 2000, PPM and TGA.
 Use at most 2,000 files and 2 GiB uncompressed per ZIP. Give each entry a
 distinct path. Encrypted entries, unreadable files, animations, multipage
 images and photos above 100 MiB or 50 megapixels are skipped.

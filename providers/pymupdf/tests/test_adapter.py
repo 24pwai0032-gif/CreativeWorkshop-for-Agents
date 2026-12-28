@@ -1128,6 +1128,21 @@ class ChapterTests(AdapterTestCase):
                         if depth == 1 and i == 2:
                             self.assertEqual(part.get_toc(), [[1, "../Start", 1], [2, "Tools", 2]])
 
+    def test_chapter_links_keep_rotated_targets_and_omit_other_chapters(self):
+        path = os.path.join(self.tmp, "linked.pdf")
+        with fitz.open(self.book([[1, "Chapter", 2], [1, "End", 5]])) as doc:
+            for page, top in ((2, 40), (5, 100)):
+                doc[1].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(10, top, 100, top + 20),
+                                    "page": page, "to": fitz.Point(30, 75)})
+            doc.save(path)
+        with fitz.open(path) as doc:
+            expected = doc[1].get_links()[0]
+        result = self.split(path)["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(result["path"]) as bundle:
+            with fitz.open(stream=bundle.read("0002 - Chapter.pdf"), filetype="pdf") as part:
+                link, = part[0].get_links()
+                self.assertEqual((link["page"], link["from"], link["to"]), (1, expected["from"], expected["to"]))
+
     def test_repeated_titles_and_out_of_order_bookmarks(self):
         path = self.book([[1, "Café", 4], [1, "Café", 1], [1, "///", 6]])
         result = self.split(path)["result"]["outputs"]["archive"]

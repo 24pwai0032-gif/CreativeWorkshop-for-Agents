@@ -54,8 +54,12 @@ def perceptual_hash(inp, s, out_dir):
     return {"hashes": {"path": out, "format": "json", "props": data}}
 
 
+# Read raster images directly. Ignore documents such as EPS that could start an external renderer.
+PHOTO_FORMATS = ("JPEG", "PNG", "GIF", "BMP", "TIFF", "WEBP", "AVIF", "JPEG2000", "PPM", "TGA")
+
+
 def _photo_signature(archive, entry):
-    with archive.open(entry) as stream, Image.open(stream) as source:
+    with archive.open(entry) as stream, Image.open(stream, formats=PHOTO_FORMATS) as source:
         if getattr(source, "n_frames", 1) != 1 or source.width * source.height > 50_000_000:
             raise ValueError("expected a single still photo up to 50 megapixels")
         image = _visible_image(source).convert("RGB")
@@ -101,7 +105,7 @@ def duplicates(inp, s, out_dir):
                 continue
             try:
                 photos.append(_photo_signature(archive, entry))
-            except (OSError, ValueError, Image.DecompressionBombError, zipfile.BadZipFile):
+            except (OSError, ValueError, NotImplementedError, Image.DecompressionBombError, zipfile.BadZipFile):
                 skipped.append(entry.filename)
     if not photos:
         raise ValueError("no readable still photos found in the ZIP")
@@ -170,7 +174,10 @@ def main():
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"imagehash does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
-            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid image")
+            fix = "check that the input is a valid image"
+            if req.get("params", {}).get("capability", "").split("@")[0] == "image.analyze.duplicates":
+                fix = "use a ZIP of still photos with unique names and no password"
+            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
 

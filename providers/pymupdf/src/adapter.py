@@ -640,21 +640,24 @@ def _bake_for_print(doc):
         doc.bake(annots=True, widgets=True)
 
 
-def _insert_scan(result, source):
-    first = len(result)
-    result.insert_pdf(source)
+def _insert_pages(result, source, start=0, stop=None):
+    """Copy a page range, translating internal links into the destination's page numbers."""
+    if stop is None:
+        stop = len(source)
+    offset = len(result) - start
+    result.insert_pdf(source, from_page=start, to_page=stop - 1)
     # insert_pdf translates the destination with the matrix of the linking page.
     # Retain the PDF coordinates and fit mode from the original target instead.
-    for index, page in enumerate(source):
-        originals = [link for link in page.get_links() if link["kind"] == fitz.LINK_GOTO
-                     and 0 <= link["page"] < len(source)]
+    for index in range(start, stop):
+        originals = [link for link in source[index].get_links() if link["kind"] == fitz.LINK_GOTO
+                     and start <= link["page"] < stop]
         if not originals:
             continue
-        copied = [link for link in result[first + index].get_links() if link["kind"] == fitz.LINK_GOTO]
+        copied = [link for link in result[offset + index].get_links() if link["kind"] == fitz.LINK_GOTO]
         for original, link in zip(originals, copied, strict=True):
             if not link.get("xref"):
                 continue
-            target = result[first + original["page"]]
+            target = result[offset + original["page"]]
             destination = None
             if original.get("xref"):
                 for key in ("Dest", "A/D"):
@@ -690,8 +693,8 @@ def pdf_interleave(inp, s, out_dir, backs):
                              "Check for missed scans. Only the last front may lack a back")
 
         # Copy each whole scan before rearranging pages so its internal links keep their targets.
-        _insert_scan(result, front)
-        _insert_scan(result, back)
+        _insert_pages(result, front)
+        _insert_pages(result, back)
         pages = []
         for i in range(len(front)):
             pages.append(i)
@@ -1673,7 +1676,7 @@ def pdf_split_bookmarks(inp, s, out_dir):
         with zipfile.ZipFile(staged, "w") as archive:
             for chapter, outline in _chapter_ranges(doc, depth):
                 with fitz.open() as part:
-                    part.insert_pdf(doc, from_page=chapter["first_page"] - 1, to_page=chapter["last_page"] - 1)
+                    _insert_pages(part, doc, chapter["first_page"] - 1, chapter["last_page"])
                     if outline:
                         part.set_toc(outline)
                     path = os.path.join(work, "part.pdf")
