@@ -258,12 +258,16 @@ class Pipeline:
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {port}", step["where"])
                     step["wires"][port] = ("ref", self.store.put(path, wire[2]))
+                    if step["block_id"] in ("image.composite.panorama", "3d.mesh.boolean"):
+                        step.setdefault("input_names", []).append(os.path.basename(path))
             step["display_settings"] = step["settings"].copy()
             for name, value in step["settings"].items():
                 if not isinstance(value, str) or not value.strip():
                     continue
                 if name in ("extra_audio", "extra_images", "extra_pdfs", "extra_videos"):
                     paths = _split_paths(value, locate)
+                    if name == "extra_images" and step["block_id"] == "image.composite.panorama":
+                        step.setdefault("input_names", []).extend(os.path.basename(p.strip()) for p in paths if p.strip())
                     if name == "extra_pdfs" and step["settings"].get("bookmarks"):
                         step["extra_titles"] = [_title(item) for item in paths]
                 elif name.endswith("_path") or name in ("reference", "second_video"):
@@ -622,6 +626,9 @@ def _title(path):
 
 def _for_source(step, source):
     """Bookmarked merges depend on the original names, even when the stored bytes are identical."""
+    if "input_names" in step:
+        names = [os.path.basename(source), *step["input_names"]]
+        return {**step, "settings": {**step["settings"], "_input_names": names}}
     if step["block_id"] != "document.pdf.merge" or not step["settings"]["bookmarks"]:
         return step
     titles = [_title(source), *step.get("extra_titles", ())]
