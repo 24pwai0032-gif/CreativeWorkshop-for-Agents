@@ -25,6 +25,10 @@ class Unsuitable(Exception):
     pass
 
 
+class Crowded(Unsuitable):
+    pass
+
+
 def area(text, size):
     """Two opposite corners of a box, as x,y pairs. Up to 1 they are shares of the picture, otherwise pixels."""
     numbers = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text)]
@@ -162,37 +166,45 @@ class Follower:
         sizes[0] = 0                                # the background itself
         return names, sizes
 
-    def pick(self, i, near, share):
-        """(mask, size): the patches that lie at least 'share' in the area to look in, and how big they are in all."""
+    def pick(self, i, near, share, local):
+        """Find the patches within the area to look in, and estimate their size."""
         away = self.differs(i)
         names, sizes = self.patches(away > self.clear)
         within = np.bincount(names[near > 0], minlength=len(sizes))
         chosen = (sizes >= self.least) & (within > share * sizes)
         mask = chosen[names].astype(np.uint8) & near
-        # A large patch can graze the search area without being part of the subject.
-        # Count the part we track plus a limited amount beyond the search boundary.
-        whole = int(np.minimum(sizes[chosen], 2 * within[chosen]).sum())
+        # In the narrower search, a distant patch grazing the search area has limited weight.
+        counted = np.minimum(sizes, 2 * within) if local else sizes
+        whole = int(counted[chosen].sum())
         if mask.any():         # parts that hardly differ from what is behind them, next to parts that clearly do
-            around = cv2.dilate(mask, self.round(12)) & near
+            around = cv2.dilate(mask, self.round(12)) & near if local else near
             names, sizes = self.patches((away > 0.55 * self.clear) & (around > 0))
             touches = np.bincount(names[cv2.dilate(mask, self.round(3)) > 0], minlength=len(sizes)) > 0
-            mask |= (touches & (sizes >= self.least))[names].astype(np.uint8) & around
+            edge = (touches & (sizes >= self.least))[names].astype(np.uint8)
+            mask |= (edge & around) if local else edge
         return mask, whole
 
     def follow(self, start, box):
+        try:
+            return self._follow(start, box, local=False)
+        except Crowded:
+            # A moving subject can drag nearby changes along with it. Track tighter and check again.
+            return self._follow(start, box, local=True)
+
+    def _follow(self, start, box, local):
         masks = [None] * self.frames.count
         near = np.zeros(self.size[::-1], np.uint8)
         x0, y0, x1, y1 = np.rint(box).astype(int)
         near[y0:y1, x0:x1] = 1
-        first, whole = self.pick(start, near, 0.5)
+        first, whole = self.pick(start, near, 0.5, local)
         if not first.any():
             raise Unsuitable("nothing that moves was found in the box")
         masks[start] = first
         for step, end in ((1, self.frames.count), (-1, -1)):
-            self._walk(masks, start, step, end, whole)
+            self._walk(masks, start, step, end, whole, local)
         return self._together(masks)
 
-    def _walk(self, masks, start, step, end, whole):
+    def _walk(self, masks, start, step, end, whole, local):
         last, speed, middle = masks[start], np.zeros(2), _middle(masks[start])
         spans, wholes, missing, crowded = [cv2.boundingRect(last)[2:]], [whole], 0, 0
         for i in range(start + step, end, step):
@@ -205,7 +217,7 @@ class Follower:
             reach = 0.75 * (np.median(spans[-9:], axis=0) * 1.15 + (8 + 3 * missing) * self.unit)
             gate = np.zeros_like(near)
             cv2.rectangle(gate, *(tuple(int(v) for v in still + speed + side * reach) for side in (-1, 1)), 1, -1)
-            mask, whole = self.pick(i, near & gate, 0.02)
+            mask, whole = self.pick(i, near & gate, 0.02, local)
             if mask.sum() < self.least:
                 missing += 1
                 middle = still + speed
@@ -219,13 +231,13 @@ class Follower:
             cut = x == 0 or y == 0 or x + w == self.size[0] or y + h == self.size[1]      # more of it comes into view
             crowded = crowded + 1 if not cut and whole > CROWD * usual else 0
             if crowded > 1 or crowded and i + step == end:
-                raise Unsuitable(f"it runs into something else that moves, or stands in one place for too long, at {i / self.fps:.2f} s")
+                raise Crowded(f"it runs into something else that moves, or stands in one place for too long, at {i / self.fps:.2f} s")
             now = _middle(mask)
             speed = 0.6 * speed + 0.4 * (now - still)
             last, middle, missing = mask, now, 0
             masks[i] = mask
             if not crowded:
-                spans.append(cv2.boundingRect(mask)[2:])
+                spans.append((w, h))
                 wholes.append(whole)
 
     def _inside(self, middle, spans):
