@@ -4647,5 +4647,75 @@ class ReverseTests(unittest.TestCase):
         self.assertFalse(self.play(self.counting(sound=False))["props"]["has_audio"])
 
 
+class Flatten360Tests(unittest.TestCase):
+    """The scene is red ahead, green to the right, blue behind, yellow to the left, white above and black below."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    COLORS = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255), "yellow": (255, 255, 0),
+              "white": (255, 255, 255), "black": (0, 0, 0)}
+
+    def scene(self):
+        boxes = [("blue", 0, 45), ("yellow", 45, 90), ("red", 135, 90), ("green", 225, 90), ("blue", 315, 45)]
+        draw = ",".join(f"drawbox=x={x}:y=0:w={w}:h=180:c={color}:t=fill" for color, x, w in boxes)
+        return self.clip("scene.mp4", "-f", "lavfi", "-i", f"color=black:s=360x180:d=1:r=10,{draw},"
+                         "drawbox=y=0:h=35:c=white:t=fill,drawbox=y=145:h=35:c=black:t=fill", "-f", "lavfi", "-i", "sine=d=1",
+                         "-pix_fmt", "yuv444p")
+
+    def look(self, **settings):
+        return adapter.video_transform_flatten_360(self.path, {"size": 240, **settings}, tempfile.mkdtemp(dir=self.dir))["video"]
+
+    def seen(self, color):
+        return min(self.COLORS, key=lambda name: sum((a - b) ** 2 for a, b in zip(color, self.COLORS[name])))
+
+    def middle(self, video, picture=0):
+        return self.seen(self.pixels(video["path"], 9, 9)[picture][40])
+
+    def test_the_camera_looks_where_it_is_told(self):
+        self.path = self.scene()
+        for settings, color in (({}, "red"), ({"pan": 90}, "green"), ({"pan": -90}, "yellow"), ({"pan": 180}, "blue"),
+                                ({"tilt": 90}, "white"), ({"tilt": -90}, "black")):
+            with self.subTest(settings):
+                self.assertEqual(self.middle(self.look(**settings)), color)
+
+    def test_turning_during_the_video(self):
+        self.path = self.scene()
+        video = self.look(turn=180)
+        self.assertEqual([self.middle(video, n) for n in (0, 5, -1)], ["red", "green", "blue"])
+        self.assertEqual(os.listdir(os.path.dirname(video["path"])), ["video.mp4"])
+
+    def test_shape_size_and_sound(self):
+        self.path = self.scene()
+        for aspect, size in (("16:9", (240, 134)), ("9:16", (134, 240)), ("1:1", (240, 240))):
+            props = self.look(aspect=aspect)["props"]
+            self.assertEqual((props["width"], props["height"], props["has_audio"]), (*size, True))
+
+    def test_little_planet_has_the_ground_in_the_middle_and_the_sky_around(self):
+        self.path = self.scene()
+        picture = self.pixels(self.look(look="little-planet", view=140, aspect="1:1")["path"], 9, 9)[0]
+        self.assertEqual(self.seen(picture[40]), "black")
+        self.assertNotEqual(self.seen(picture[4]), "black")
+
+    def test_an_ordinary_video_is_refused(self):
+        self.path = self.clip("flat.mp4", "-f", "lavfi", "-i", "color=red:s=320x180:d=0.3", "-pix_fmt", "yuv420p")
+        with self.assertRaisesRegex(adapter.Stop, "twice as wide"):
+            self.look()
+
+
 if __name__ == "__main__":
     unittest.main()

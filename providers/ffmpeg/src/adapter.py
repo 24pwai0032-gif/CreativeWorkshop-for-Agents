@@ -2578,6 +2578,48 @@ def video_timeline_reverse(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def video_transform_flatten_360(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a 360 video")
+    shape = _shown_width(info) / max(1, info["height"])
+    if abs(shape - 2) > 0.02:
+        raise Stop("video.not-360", f"a full 360 video is exactly twice as wide as it is high, and this one is "
+                   f"{_shown_width(info)}x{info['height']}",
+                   "export it from the camera's app as a 360 (equirectangular) MP4, not as raw camera files")
+    across, up = (int(n) for n in str(s.get("aspect", "16:9")).split(":"))
+    long = int(s.get("size", 1920))
+    wide, high = _even(long * min(1, across / up)), _even(long * min(1, up / across))
+    planet = str(s.get("look", "camera")) == "little-planet"
+    view = float(s.get("view", 90))
+    # The angle counts along the longer side, so an upright video does not zoom in.
+    half = math.tan(math.radians(view / (4 if planet else 2)))
+    angles = [math.degrees(math.atan(half * side / max(wide, high))) * (4 if planet else 2) for side in (wide, high)]
+    pan, pitch, tilt = (float(s.get(name, 0)) for name in ("pan", "tilt", "roll"))
+    if planet:
+        pitch -= 90                 # look straight down: the ground becomes a globe with the sky around it
+    turn = float(s.get("turn", 0))
+
+    def wrapped(angle):
+        return (angle + 180) % 360 - 180
+
+    look = (f"v360=input=equirect:output={'sg' if planet else 'flat'}:h_fov={angles[0]:.4f}:v_fov={angles[1]:.4f}:"
+            f"yaw={wrapped(pan):.4f}:pitch={wrapped(pitch):.4f}:roll={tilt:.4f}:w={wide}:h={high}:interp=lanczos:reset_rot=1")     # each new angle counts from the start, not from the last
+    if turn:
+        fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+        steps = max(1, round(info["duration"] * fps))
+        script = os.path.join(out_dir, "turn.cmd")
+        with open(script, "w", encoding="ascii") as f:
+            f.writelines(f"{n / fps:.6f} v360 yaw {wrapped(pan + turn * n / steps):.4f};\n" for n in range(steps + 1))
+        look = f"fps={fps:g}:start_time=0,sendcmd=f=turn.cmd,{look}"
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", os.path.abspath(inp), "-map", "0:V:0", "-map", "0:a:0?", "-vf", f"{_sdr(info)}{look},setsar=1",
+          *_video_encode_args("mp4"), os.path.abspath(out)], cwd=out_dir)
+    if turn:
+        os.remove(script)
+    return {"video": _video_out(out, "mp4")}
+
+
 CAPTION_FONT = "Poppins ExtraBold"
 
 
@@ -3987,6 +4029,7 @@ HANDLERS = {
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
     "video.transform.crop": ("video", video_transform_crop),
+    "video.transform.flatten-360": ("video", video_transform_flatten_360),
     "video.transform.reframe": ("video", video_transform_reframe),
     "video.transform.rotate": ("video", video_transform_rotate),
     "video.transform.scale": ("video", video_transform_scale),
