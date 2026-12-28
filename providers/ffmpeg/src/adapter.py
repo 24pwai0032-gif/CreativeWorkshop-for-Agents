@@ -997,7 +997,16 @@ def video_audio_mute(inp, s, out_dir):
     fmt = {"vp8": "webm", "prores": "mov"}.get(_probe(inp)["video_codec"], "mp4")
     out = os.path.join(out_dir, f"video.{fmt}")
     flags = ["-movflags", "+faststart"] if fmt != "webm" else []
-    _run(["-i", inp, "-an", "-c:v", "copy"] + flags + [out])
+    args = ["-i", inp, "-an", "-c:v", "copy"] + flags
+    try:
+        _run(args + [out])
+    except RuntimeError:
+        if fmt != "mp4":
+            raise
+        # MP4 refuses many editing formats, such as Animation, DNxHD and CineForm. MOV holds them.
+        os.path.exists(out) and os.remove(out)
+        fmt, out = "mov", os.path.join(out_dir, "video.mov")
+        _run(args + [out])
     return {"video": _video_out(out, fmt)}
 
 
