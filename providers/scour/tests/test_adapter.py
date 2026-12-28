@@ -425,6 +425,15 @@ class TestScourAdapter(unittest.TestCase):
             self.assertCrops(self.DOT + seen, "0 0 90 90")
         self.assertCrops('<path d="M20 20h50v50H20z" fill="none"/>', "20 20 50 50")  # nothing to see at all, so go by what is there
 
+    def test_crop_retains_css_drop_shadows_without_the_invisible_guide(self):
+        guide = '<path d="M0 0h100v100H0z" fill="none"/>'
+        shape = '<rect x="20" y="20" width="15" height="10"/>'
+        self.assertCrops(guide + '<g style="filter:drop-shadow(20px 10px 0 red)">' + shape + '</g>', '20 20 35 20')
+        self.assertCrops(guide + '<style>.s{filter:drop-shadow(20px 10px rgb(255,0,0))}</style>'
+                         '<g class="s" transform="scale(2)">' + shape + '</g>', '40 40 70 40')
+        stroke = '<rect x="20" y="20" width="15" height="10" fill="none" stroke="red" stroke-width="4" '
+        self.assertCrops(guide + stroke + 'style="filter:drop-shadow(-10px -5px blue)"/>', '8 13 29 19')
+
     def test_crop_keeps_what_may_show_up_later(self):
         for lively in ('<rect width="90" height="90" opacity="0"><animate attributeName="opacity" to="1" dur="1s"/></rect>',
                        '<style>.a{opacity:0} .a:hover{opacity:1}</style><rect class="a" width="90" height="90"/>',

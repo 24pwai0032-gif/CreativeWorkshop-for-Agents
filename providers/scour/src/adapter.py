@@ -431,7 +431,7 @@ def _inherit(parent, own):
 
 _NON_RENDERED = {"defs", "symbol", "clippath", "mask", "pattern", "marker", "lineargradient",
                  "radialgradient", "filter"}
-_SHAPES = {"path", "line", "polyline", "polygon", "rect", "circle", "ellipse"}
+_CROP_SHAPES = {"path", "line", "polyline", "polygon", "rect", "circle", "ellipse"}
 _MAX_USES = 50_000
 
 
@@ -581,6 +581,31 @@ def _clear(paint, opacity="1"):
     return paint in ("none", "transparent") or _gone(opacity) or bool(alpha) and _gone("".join(filter(None, alpha.groups())).strip())
 
 
+_DROP_SHADOW = re.compile(r"\bdrop-shadow\(((?:[^()]|\([^()]*\))*)\)", re.I)
+
+
+def _shadow_offsets(value, em):
+    """Read the offsets and blur of CSS shadows. An unknown filter chain needs the original viewport."""
+    if not re.search(r"\bdrop-shadow\(", value, re.I):
+        return ()
+    if re.search(r"\b(?:blur|drop-shadow)\(", _DROP_SHADOW.sub("", value), re.I):
+        return None
+    shadows = []
+    for shadow in _DROP_SHADOW.finditer(value):
+        if re.search(r"\b(?:var|env|calc|min|max|clamp)\(", shadow[1], re.I):
+            return None
+        parts = re.findall(r"[\w-]+\([^()]*\)|[^\s()]+", shadow[1].lower())
+        offsets = [_length(part, em) for part in parts]
+        dimensions = [offset for offset in offsets if offset is not None]
+        if not 2 <= len(dimensions) <= 3 or len(parts) - len(dimensions) > 1 or not all(map(math.isfinite, dimensions)):
+            return None
+        dx, dy, blur = (dimensions + [0])[:3]
+        if blur < 0:
+            return None
+        shadows.append((dx, dy, blur))
+    return shadows
+
+
 def _angle(text):
     found = re.fullmatch(rf"({_NUM_RE.pattern})(deg|rad|grad|turn)?", text)
     if not found or not found[2] and float(found[1]) or not math.isfinite(float(found[1])):
@@ -714,7 +739,7 @@ def _pin_shares(root, ids, fixed):
             if next((item.get(units) for item in chain if item.get(units)), "") == "userSpaceOnUse":
                 for name, default in defaults.items():
                     pin(elem, name, next((item.get(name) for item in chain if item.get(name)), default))
-        elif inside and (tag.lower() in _SHAPES or tag in ("image", "use", "foreignObject") or tag.startswith("fe")):
+        elif inside and (tag.lower() in _CROP_SHAPES or tag in ("image", "use", "foreignObject") or tag.startswith("fe")):
             for name in _SIZES.intersection(elem.keys()):
                 pin(elem, name, elem.get(name))
 def _walk(root, media, fixed, hide, freeze):
@@ -870,7 +895,7 @@ def _walk(root, media, fixed, hide, freeze):
                     continue
                 matrix = _compose(matrix, placed(child, style, style, drawing, view))
             tag = child.tag.split("}")[-1].lower()
-            if tag in _SHAPES:
+            if tag in _CROP_SHAPES:
                 _cover(box, _shape_points(child, reader(child, style, view))[0], matrix)
             elif tag not in ("title", "desc", "metadata", "style"):
                 return None
@@ -978,23 +1003,53 @@ def _walk(root, media, fixed, hide, freeze):
             parts = [own(part) for part in elem.iter() if part is not elem]
             seen = seen or any("visibility" in part for part in parts)
             inked = inked or any("fill" in part or "stroke" in part for part in parts)
-        if pts and (not hide or shown and seen and inked):
-            yield pts, outline, matrix, style, clip
-        if tag in _SHAPES and (not hide or shown and seen):
-            yield from markers(outline, matrix, style, drawing, clip)
+        def paint():
+            if pts and (not hide or shown and seen and inked):
+                yield pts, outline, matrix, style, clip
+            if tag in _CROP_SHAPES and (not hide or shown and seen):
+                yield from markers(outline, matrix, style, drawing, clip)
 
-        for child in elem if tag != "foreignobject" else ():
-            yield from walk(child, matrix, style, drawing, active, view, clip, shown)
-        if tag == "use":
-            link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
-            target = ids.get(link[1:]) if link.startswith("#") else None
-            if target is not None and link not in drawing:
-                if next(uses) > _MAX_USES:  # <use> inside <use> can double at every level
-                    raise ValueError(f"this SVG repeats its artwork through <use> more than {_MAX_USES} times, too many to measure")
-                yield from walk(target, matrix, style, drawing, active, view, clip, shown, elem)
-        for flt, box in regions:
-            if box[0] <= box[2] and (shown or not hide):
-                yield _filter_region(flt, ids, box, *view), "", matrix, style, room
+            for child in elem if tag != "foreignobject" else ():
+                yield from walk(child, matrix, style, drawing, active, view, clip, shown)
+            if tag == "use":
+                link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+                target = ids.get(link[1:]) if link.startswith("#") else None
+                if target is not None and link not in drawing:
+                    if next(uses) > _MAX_USES:  # <use> inside <use> can double at every level
+                        raise ValueError(f"this SVG repeats its artwork through <use> more than {_MAX_USES} times, too many to measure")
+                    yield from walk(target, matrix, style, drawing, active, view, clip, shown, elem)
+            for flt, box in regions:
+                if box[0] <= box[2] and (shown or not hide):
+                    yield _filter_region(flt, ids, box, *view), "", matrix, style, room
+
+        shadows = _shadow_offsets(style["filter"], style["font-size"]) if shown or not hide else ()
+        if not shadows:
+            yield from paint()
+            if shadows is None:
+                x, y, w, h = _view_box(root) or (0, 0, *_canvas(root))
+                yield _box(x, y, x + w, y + h), "", _IDENTITY, _STYLE, None
+            return
+
+        bounds = _empty_box()
+        for marks, path, position, ink, clipped in paint():
+            yield marks, path, position, ink, clipped
+            # The filter can move a piece of paint back inside the output clip.
+            _cover(bounds, marks, position)
+            if path and not _clear(ink["stroke"], ink["stroke-opacity"]) and ink["stroke-width"]:
+                _cover(bounds, _stroke_points(_path_points(path)[1], position, ink, bounds), position)
+                if ink["vector-effect"] == "non-scaling-stroke":
+                    edge = ink["stroke-width"] * ink["stroke-miterlimit"] / 2
+                    x0, y0, x1, y1 = _region(marks, position)
+                    _cover(bounds, _box(x0 - edge, y0 - edge, x1 + edge, y1 + edge), _IDENTITY)
+        if bounds[0] <= bounds[2]:
+            a, b, c, d, _, _ = matrix
+            for dx, dy, blur in shadows:
+                x, y = a * dx + c * dy, b * dx + d * dy
+                bx, by = 4 * blur * math.hypot(a, c), 4 * blur * math.hypot(b, d)
+                x0, y0, x1, y1 = bounds
+                shadow = (x0 + x - bx, y0 + y - by, x1 + x + bx, y1 + y + by)
+                yield _box(*shadow), "", _IDENTITY, _STYLE, room
+                _cover(bounds, _box(*shadow), _IDENTITY)
 
     em_of_root = _inherit(_STYLE, own(root))["font-size"]
     return walk(root, _IDENTITY, _STYLE, frozenset(), (), (_canvas(root), fixed if _known_size(root) else {}))
@@ -1410,6 +1465,9 @@ def _measure(root, media, hide, freeze):
 
 def _crop_svg(svg_text, padding):
     root = ET.fromstring(svg_text)
+    if re.search(r"\bdrop-shadow\(", svg_text, re.I) and not _plain_css(root):
+        # A selector this cropper cannot follow may still paint a shadow.
+        return svg_text, root.get("viewBox", "")
     media = {False, "@media" in svg_text}  # such rules depend on the viewer, so fit the artwork with and without them
     freeze = not _LIVELY.search(svg_text) and not _REACTS.search(svg_text)
     bounds, fixed = _measure(root, media, _still(root, svg_text), freeze)
