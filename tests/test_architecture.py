@@ -345,6 +345,24 @@ class Graphs(unittest.TestCase):
                          "wire.type-mismatch")
         self.assertFalse(error_code(lambda: pipeline.plan("video.subtitle.burn-in", [self.CLIP], {"subtitle": self.SRT})))
 
+    def test_color_look_blueprint_can_feed_match_look(self):
+        pipeline = self.s["pipeline"]
+        steps = pipeline.compile({
+            "name": "color look round trip",
+            "inputs": {"clip": "Video"},
+            "outputs": {"video": {"type": "Video", "from": "$matched"}},
+            "steps": {
+                "look": {"use": "video.analyze.color-look-blueprint", "in": "$inputs.clip"},
+                "matched": {"use": "video.color.match-look",
+                            "in": {"video": "$inputs.clip", "reference": "$look.blueprint"}},
+            },
+        })
+        self.assertEqual(steps[1]["wires"]["reference"], ("step", 0, "blueprint"))
+        for reference, kind in (("reference.mp4", "Video"), ("color-look.zip", "Archive")):
+            with self.subTest(reference=reference):
+                steps = pipeline.compile(pipeline.load("video.color.match-look", {"reference": reference}))
+                self.assertEqual(steps[0]["wires"]["reference"], ("file", reference, kind))
+
 
 class Errors(unittest.TestCase):
     def setUp(self):

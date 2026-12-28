@@ -3,7 +3,7 @@ version: 1.0.0
 summary: Match a video to the cinema color and lighting look of a reference video, keeping its own timing and sound.
 inputs:
   video:     { type: Video, primary: true }
-  reference: { type: Video, description: "the video whose color and lighting look should be matched" }
+  reference: { type: Any, description: "reference video or the ZIP produced by video.analyze.color-look-blueprint (other inputs are rejected)" }
 outputs:
   video: { type: Video, primary: true }
 settings:
