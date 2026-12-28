@@ -73,7 +73,7 @@ def from_template(inp, s, out_dir):
         return f'#sys.inputs.at("{key}")'
 
     title = text(data.get("title") or fallback_title)
-    subtitle = data.get("subtitle")
+    subtitle = text(data["subtitle"]) if data.get("subtitle") else ""
 
     def table(columns, body):
         return f"#table(columns: {columns}, inset: 6pt, stroke: 0.5pt + luma(200),\n{body}\n)"
@@ -106,7 +106,7 @@ def from_template(inp, s, out_dir):
         "#set text(size: 11pt)\n"
         f"{_set_language(language)}"
         f"= {title}\n"
-        + (f"_{text(subtitle)}_\n\n" if subtitle else "\n")
+        + (f"_{subtitle}_\n\n" if subtitle else "\n")
         + body + "\n"
     )
     src_path = os.path.join(out_dir, "template.typ")

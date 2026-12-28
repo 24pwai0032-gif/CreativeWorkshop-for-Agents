@@ -69,6 +69,8 @@ class TypstTests(unittest.TestCase):
     def test_right_to_left_data_mirrors_the_template(self):
         for data, lang in (({"title": "رپورٹ", "نام": "چائے"}, "ur"), ({"title": "דוח", "שם": "תה"}, "he"),
                            ({"title": "گزارش", "نام": "علی"}, "fa"), ({"title": "تقرير", "rows": "علي وأحمد"}, "ar"),
+                           ({"title": "Report", "subtitle": "تقرير كامل باللغة العربية عن الورشة الأسبوعية"}, "ar"),
+                           ({"title": "דוח קיץ", "subtitle": "Detailed report and summary for the project"}, None),
                            ({"title": "Report", "name": "שלום"}, None)):
             with self.subTest(lang=lang):
                 with open(self.data, "w", encoding="utf-8") as f:
@@ -84,7 +86,7 @@ class TypstTests(unittest.TestCase):
 
     def test_numbers_in_right_to_left_data_are_not_turned_around(self):
         with open(self.data, "w", encoding="utf-8") as f:
-            json.dump({"title": "رسید", "فون": "0300 1234567", "نام": "علی 2", "رقم": -5}, f)
+            json.dump({"title": "رسید", "subtitle": "0300 1234567", "فون": "092 12345", "نام": "علی 2", "رقم": -5}, f)
         self.call({"method": "invoke", "params": {
             "capability": "document.generate.from-template@1", "settings": {},
             "inputs": {"data": {"path": self.data, "format": "json"}}, "output_dir": self.tmp}})
@@ -93,7 +95,8 @@ class TypstTests(unittest.TestCase):
         with mock.patch.object(adapter.typst, "compile", return_value=b"") as compiled:
             adapter.from_template(self.data, {}, self.tmp)
         values = compiled.call_args.kwargs["sys_inputs"].values()
-        self.assertIn("\u20660300 1234567\u2069", values)
+        self.assertEqual(compiled.call_args.kwargs["sys_inputs"]["1"], "\u20660300 1234567\u2069")
+        self.assertIn("\u2066092 12345\u2069", values)
         self.assertIn("\u2066-5\u2069", values)
         self.assertIn("علی 2", values)
 
