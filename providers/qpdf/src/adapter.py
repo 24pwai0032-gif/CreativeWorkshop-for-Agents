@@ -138,10 +138,65 @@ def decrypt(inp, s, out_dir):
                                    "was_encrypted": locked}}}
 
 
+def _crop_pages(spec, total):
+    if not spec:
+        return list(range(total))
+    selected = set()
+    for part in str(spec).split(","):
+        part = part.strip().lower()
+        if part == "odd":
+            selected.update(range(0, total, 2))
+        elif part == "even":
+            selected.update(range(1, total, 2))
+        elif re.fullmatch(r"\d+", part):
+            start = end = int(part)
+            if start < 1 or end > total:
+                raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
+            selected.update(range(start - 1, end))
+        elif re.fullmatch(r"\d+-\d+", part):
+            start, end = map(int, part.split("-"))
+            if start < 1 or end < start or end > total:
+                raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
+            selected.update(range(start - 1, end))
+        else:
+            raise ValueError(f"invalid page selection {part!r}")
+    return sorted(selected)
+
+
+def crop(inp, s, out_dir):
+    out = os.path.join(out_dir, "cropped.pdf")
+    left, bottom = float(s.get("left", 0)), float(s.get("bottom", 0))
+    right, top = float(s.get("right", 0)), float(s.get("top", 0))
+    if not all(map(lambda n: n == n and abs(n) != float("inf"), (left, bottom, right, top))):
+        raise ValueError("crop coordinates must be finite numbers")
+    if left < 0 or bottom < 0 or right < 0 or top < 0:
+        raise ValueError("crop coordinates must be non-negative")
+    with _open(inp) as pdf:
+        selected = _crop_pages(s.get("pages", ""), len(pdf.pages))
+        if not selected:
+            raise ValueError("page selection does not match any pages")
+        for index in selected:
+            page = pdf.pages[index]
+            box = page.MediaBox
+            x0, y0, x1, y1 = map(float, box)
+            page_right = right or x1 - x0
+            page_top = top or y1 - y0
+            if page_right <= left or page_top <= bottom:
+                raise ValueError("crop rectangle must have right greater than left and top greater than bottom")
+            if page_right > x1 - x0 or page_top > y1 - y0:
+                raise ValueError(f"crop rectangle exceeds page {index + 1}")
+            page.CropBox = [x0 + left, y0 + bottom, x0 + page_right, y0 + page_top]
+        pdf.save(out)
+        count = len(pdf.pages)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"pages": count, "cropped_pages": len(selected), "bytes": os.path.getsize(out)}}}
+
+
 HANDLERS = {
     "document.pdf.repair": repair,
     "document.pdf.flatten": flatten,
     "document.pdf.decrypt": decrypt,
+    "document.pdf.crop": crop,
 }
 
 
