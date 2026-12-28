@@ -2814,6 +2814,150 @@ class HideAreasTests(unittest.TestCase):
         self.assertEqual(self.hide([], key="other")["error"]["data"]["code"], "video.no-areas-given")
 
 
+class ColorLookTests(unittest.TestCase):
+    """A reference look is reverse-engineered into a LUT and blueprint, and matched onto other footage."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.gray = os.path.join(cls.tmp, "gray.mp4")
+        cls.reference = os.path.join(cls.tmp, "reference.mp4")
+        cls.neutral = os.path.join(cls.tmp, "neutral.mp4")
+        cls.raw = os.path.join(cls.tmp, "raw.mp4")
+        run = lambda args: subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, capture_output=True)
+        run(["-f", "lavfi", "-i", "nullsrc=s=320x240:r=12:d=3,geq=lum='16+219*X/W':cb=128:cr=128",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.gray])
+        grade = "colorbalance=rs=-0.3:bs=0.35:rh=0.35:bh=-0.3,eq=contrast=1.2"
+        run(["-i", cls.gray, "-vf", grade, "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.reference])
+        run(["-f", "lavfi", "-i", "testsrc2=s=320x240:r=12:d=3", "-f", "lavfi", "-i", "sine=d=3",
+             "-vf", "eq=saturation=0.35", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+             cls.neutral])
+        run(["-i", cls.neutral, "-vf", grade, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", cls.raw])
+        cls.reference_color = os.path.join(cls.tmp, "reference-color.mp4")
+        os.replace(cls.raw, cls.reference_color)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, capability, inputs, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": capability, "settings": settings or {},
+            "inputs": {name: {"path": path} for name, path in inputs.items()},
+            "output_dir": out_dir,
+        }}
+        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        return json.loads(out.splitlines()[0])
+
+    def blueprint(self, video, settings=None):
+        reply = self.call("video.analyze.color-look-blueprint@1", {"video": video}, settings)
+        self.assertIn("result", reply, reply)
+        path = reply["result"]["outputs"]["blueprint"]["path"]
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(zf.namelist())
+            data = json.loads(zf.read("color-look.json"))
+            cube = zf.read("color-look.cube").decode("utf-8")
+        return path, names, data, cube
+
+    def chroma(self, video):
+        text = subprocess.run([FFMPEG, "-v", "error", "-i", video, "-vf", "signalstats,metadata=print:file=-",
+                               "-f", "null", "-"], check=True, capture_output=True, text=True).stdout
+        u = [float(v) for v in re.findall(r"signalstats\.UAVG=([\d.]+)", text)]
+        v = [float(v) for v in re.findall(r"signalstats\.VAVG=([\d.]+)", text)]
+        return sum(u) / len(u), sum(v) / len(v)
+
+    def apply_cube(self, video, cube_text, name):
+        lut = os.path.join(self.tmp, name + ".cube")
+        with open(lut, "w", encoding="utf-8") as f:
+            f.write(cube_text)
+        out = os.path.join(self.tmp, name + ".mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", video, "-vf", f"lut3d=file={lut}",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", out], check=True, capture_output=True)
+        return out
+
+    def distance(self, a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    def test_blueprint_zip_holds_a_valid_cube_and_the_look(self):
+        _, names, data, cube = self.blueprint(self.reference, {"lut_size": 17})
+        self.assertEqual(names, ["color-look.cube", "color-look.json"])
+        self.assertEqual(data["kind"], "color-look-blueprint")
+        self.assertEqual(data["version"], 1)
+        lines = cube.strip().splitlines()
+        self.assertIn("LUT_3D_SIZE 17", lines)
+        rows = [line for line in lines if re.match(r"^-?[\d.]+ ", line)]
+        self.assertEqual(len(rows), 17 ** 3)
+        for row in rows:
+            values = [float(v) for v in row.split()]
+            self.assertEqual(len(values), 3)
+            self.assertTrue(all(0.0 <= v <= 1.0 for v in values), row)
+        look = data["look"]
+        for key in ("tone", "zones", "saturation", "temperature", "tint", "key_palette", "luma"):
+            self.assertIn(key, look)
+        for zone in ("shadows", "midtones", "highlights"):
+            self.assertIn("cast_rgb", look["zones"][zone])
+        for key in ("black_point", "white_point", "gamma"):
+            self.assertIn(key, look["tone"])
+        self.assertGreater(look["temperature"], 0.1)
+        shadows = look["zones"]["shadows"]["cast_rgb"]
+        highlights = look["zones"]["highlights"]["cast_rgb"]
+        self.assertGreater(shadows[2], shadows[0])
+        self.assertGreater(highlights[0], highlights[2])
+
+    def test_extracted_lut_gives_neutral_footage_the_reference_look(self):
+        _, _, _, cube = self.blueprint(self.reference)
+        graded = self.apply_cube(self.gray, cube, "gray-look")
+        before, after, want = self.chroma(self.gray), self.chroma(graded), self.chroma(self.reference)
+        self.assertLess(self.distance(after, want), 0.5 * self.distance(before, want))
+        self.assertLess(after[0], before[0] - 5)
+        self.assertGreater(after[1], before[1] + 5)
+
+    def test_match_moves_a_target_toward_the_reference_look(self):
+        reply = self.call("video.color.match-look@1", {"video": self.neutral, "reference": self.reference_color})
+        self.assertIn("result", reply, reply)
+        out = reply["result"]["outputs"]["video"]
+        self.assertTrue(out["props"]["has_audio"])
+        self.assertAlmostEqual(out["props"]["duration"], 3.0, delta=0.2)
+        before, after, want = self.chroma(self.neutral), self.chroma(out["path"]), self.chroma(self.reference_color)
+        self.assertLess(self.distance(after, want), 0.6 * self.distance(before, want))
+
+    def test_match_accepts_the_blueprint_zip_as_the_reference(self):
+        path, _, _, _ = self.blueprint(self.reference_color)
+        reply = self.call("video.color.match-look@1", {"video": self.neutral, "reference": path})
+        self.assertIn("result", reply, reply)
+        after = self.chroma(reply["result"]["outputs"]["video"]["path"])
+        want = self.chroma(self.reference_color)
+        self.assertLess(self.distance(after, want), self.distance(self.chroma(self.neutral), want))
+
+    def test_zero_strength_keeps_the_target_colors(self):
+        reply = self.call("video.color.match-look@1", {"video": self.neutral, "reference": self.reference_color},
+                          {"strength": 0})
+        self.assertIn("result", reply, reply)
+        before = self.chroma(self.neutral)
+        after = self.chroma(reply["result"]["outputs"]["video"]["path"])
+        self.assertLess(self.distance(before, after), 2.0)
+
+    def test_blueprint_and_match_are_repeatable(self):
+        first, _, _, cube_a = self.blueprint(self.reference)
+        second, _, _, cube_b = self.blueprint(self.reference)
+        self.assertEqual(cube_a, cube_b)
+        self.assertTrue(filecmp.cmp(first, second, shallow=False))
+        a = self.call("video.color.match-look@1", {"video": self.neutral, "reference": self.reference_color})
+        b = self.call("video.color.match-look@1", {"video": self.neutral, "reference": self.reference_color})
+        self.assertTrue(filecmp.cmp(a["result"]["outputs"]["video"]["path"],
+                                    b["result"]["outputs"]["video"]["path"], shallow=False))
+
+    def test_a_reference_that_is_not_video_or_blueprint_is_refused(self):
+        bad = os.path.join(self.tmp, "bad.mp4")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("not a video")
+        reply = self.call("video.color.match-look@1", {"video": self.neutral, "reference": bad})
+        self.assertIn("error", reply, reply)
+        self.assertEqual(reply["error"]["data"]["code"], "video.color-look-reference")
+
+
 class PackageStreamTests(unittest.TestCase):
     """Adaptive streaming bundles from a short clip."""
 
@@ -3007,7 +3151,6 @@ class PackageStreamTests(unittest.TestCase):
         for setting in ("format", "ladder", "segment_duration", "audio_bitrate"):
             self.assertIn(setting + ":", text)
         self.assertIn("default: [1080, 720, 480]", text)
-
 
 
 class SpriteSheetTests(unittest.TestCase):

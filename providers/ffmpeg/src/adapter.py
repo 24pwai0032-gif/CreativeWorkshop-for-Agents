@@ -23,6 +23,7 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
+import color_look  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
@@ -3060,6 +3061,126 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
+
+def _color_look_samples(path, info, frames):
+    """Sample evenly spaced SDR frames as small rgb24 pictures."""
+    duration = max(float(info.get("duration") or 0), 0.04)
+    rate = frames / duration
+    filters = _sdr(info) + f"fps={rate:.6f},scale=64:64:flags=area,format=rgb24"
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+         "-i", path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(frames),
+         "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "-"],
+        capture_output=True,
+    )
+    if result.returncode or not result.stdout:
+        raise Stop("video.color-look-unreadable", "The video colors could not be sampled",
+                   "Check that the video decodes correctly")
+    return result.stdout, len(result.stdout) // (64 * 64 * 3)
+
+
+def _color_look_profile(path, frames):
+    info = _probe(path)
+    pixels, sampled = _color_look_samples(path, info, frames)
+    try:
+        return color_look.measure(pixels, sampled)
+    except ValueError as exc:
+        raise Stop("video.color-look-unreadable", str(exc), "Use a video with at least one picture") from exc
+
+
+def video_analyze_color_look_blueprint(inp, s, out_dir):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    profile = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(profile)
+    stage = os.path.join(out_dir, "color-look")
+    os.makedirs(stage, exist_ok=True)
+    blueprint = {
+        "version": 1,
+        "kind": "color-look-blueprint",
+        "look": color_look.public(profile),
+        "neutral_grade": {
+            "description": "the grade that gives neutral footage this look, baked into color-look.cube",
+            "contrast_curve": color_look.curve_report(transform),
+            "saturation_scale": round(transform["saturation"], 6),
+            "zone_casts_rgb": {k: [round(v, 6) for v in c] for k, c in transform["casts"].items()},
+        },
+        "lut": {"file": "color-look.cube", "size": size},
+    }
+    with open(os.path.join(stage, "color-look.json"), "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    color_look.write_cube(os.path.join(stage, "color-look.cube"), transform, size, "Color look")
+    out = os.path.join(out_dir, "color-look-blueprint.zip")
+    _pack_zip(stage, out)
+    return {"blueprint": {"path": out, "format": "zip",
+                          "props": {"format": "zip", "files": ["color-look.cube", "color-look.json"],
+                                    "lut_size": size}}}
+
+
+def _read_look_blueprint(path):
+    """Read a color look blueprint from its ZIP or from the JSON inside it."""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            names = [n for n in zf.namelist() if n.endswith("color-look.json")]
+            if not names:
+                raise ValueError("the ZIP has no color-look.json")
+            data = json.loads(zf.read(names[0]).decode("utf-8"))
+    else:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    if not isinstance(data, dict) or data.get("kind") != "color-look-blueprint":
+        raise ValueError("not a color look blueprint")
+    look = data["look"]
+    pct = {int(k): float(v) for k, v in look["luma"]["percentiles"].items()}
+    if any(p not in pct for p in color_look.CURVE_POINTS):
+        raise ValueError("missing luma percentiles")
+    zones = {}
+    for name in ("shadows", "midtones", "highlights"):
+        zone = look["zones"][name]
+        cast = [float(v) for v in zone.get("content_cast_rgb", zone["cast_rgb"])]
+        if len(cast) != 3:
+            raise ValueError("bad zone cast")
+        zones[name] = {"content_cast_rgb": cast, "cast_rgb": cast}
+    return {"_percentiles": pct, "saturation": float(look["saturation"]), "zones": zones}
+
+
+def video_color_match_look(inp, s, out_dir, reference):
+    frames = int(s.get("samples", 12))
+    size = int(s.get("lut_size", 33))
+    strength = max(0.0, min(1.0, float(s.get("strength", 1.0))))
+    if not os.path.isfile(reference):
+        raise Stop("video.color-look-missing", "The reference video or color look blueprint does not exist",
+                   "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint")
+    ref = None
+    try:
+        ref = _read_look_blueprint(reference)
+    except Exception:
+        ref = None
+    if ref is None:
+        try:
+            ref = _color_look_profile(reference, frames)
+        except Stop:
+            raise Stop("video.color-look-reference",
+                       "The reference is neither a readable video nor a color look blueprint",
+                       "Supply a reference video, or the ZIP from video.analyze.color-look-blueprint") from None
+    source = _color_look_profile(inp, frames)
+    transform = color_look.look_transform(ref, source, strength)
+    lut = os.path.join(out_dir, "matched-look.cube")
+    color_look.write_cube(lut, transform, size, "Matched color look")
+    ff_lut = re.sub(r"([\\':])", r"\\\1", lut.replace("\\", "/"))
+    ff_lut = re.sub(r"([\\'\[\],;])", r"\\\1", ff_lut)
+    out = os.path.join(out_dir, "matched-look.mp4")
+    info = _probe(inp)
+    args = ["-i", inp, "-vf", f"lut3d=file={ff_lut}:interp=tetrahedral", "-map", "0:v:0"]
+    if info["has_audio"]:
+        args += ["-map", "0:a?", "-c:a", "copy"]
+    args += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", "-map_metadata", "-1", out]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 def _check_hls(stage, count):
     """Short clips can produce a master with no renditions even when encoding succeeds."""
     fix = "Try a longer video or use DASH"
@@ -3395,6 +3516,7 @@ HANDLERS = {
     "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
+    "video.analyze.color-look-blueprint": ("video", video_analyze_color_look_blueprint),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
     "video.analyze.review-flags": ("video", video_analyze_review_flags),
@@ -3405,6 +3527,7 @@ HANDLERS = {
     "video.audio.mute": ("video", video_audio_mute),
     "video.audio.replace": ("video", video_audio_replace),
     "video.color.adjust": ("video", video_color_adjust),
+    "video.color.match-look": ("video", video_color_match_look),
     "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
