@@ -195,7 +195,6 @@ def look_transform(reference, source=None, strength=1.0):
     else:
         src_pct = source["_percentiles"]
         curve = [(src_pct[p], ref_pct[p]) for p in CURVE_POINTS]
-        curve = [(min(src_pct[0], curve[0][0]), curve[0][1])]
         source_saturation = max(source["saturation"], 1e-3)
         source_zones = {name: source["zones"][name]["content_cast_rgb"] for name in source["zones"]}
         reference_zones = {name: reference["zones"][name]["content_cast_rgb"] for name in source_zones}

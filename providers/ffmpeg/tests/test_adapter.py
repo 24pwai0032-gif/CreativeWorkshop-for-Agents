@@ -4067,6 +4067,16 @@ class SubtitleSyncTests(unittest.TestCase):
         self.assertIn("result", reply, reply)
         return reply["result"]["outputs"]["subtitle"]["path"]
 
+    def test_late_audio_does_not_lose_leading_silence(self):
+        late = os.path.join(self.tmp, "delayed-speech.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.talk, "-itsoffset", "1", "-i", self.talk,
+                        "-map", "0:v", "-map", "1:a", "-c", "copy", late], check=True, capture_output=True)
+        text = self.write("exact.srt", "1\n00:00:02,000 --> 00:00:03,500\nOne\n\n"
+                         "2\n00:00:04,500 --> 00:00:06,000\nTwo\n\n"
+                         "3\n00:00:07,000 --> 00:00:08,500\nThree\n")
+        got = self.cues(self.result_path(self.sync(text, video=late)))
+        self.assertAlmostEqual(got[0][0], 2, delta=0.15)
+
     def test_late_captions_move_back_onto_the_speech(self):
         srt = self.write("late.srt", (
             "1\n00:00:02,200 --> 00:00:03,700\nHello <i>there</i>\n\n"
@@ -4263,6 +4273,9 @@ class AutoClipTests(unittest.TestCase):
     def test_find_clips_respects_length_limits_and_count(self):
         _, data = self.found({"min_duration": 15, "max_duration": 20, "max_clips": 2})
         self.assertLessEqual(len(data["clips"]), 2)
+        ordered = sorted(data["clips"], key=lambda clip: clip["start"])
+        for first, second in zip(ordered, ordered[1:]):
+            self.assertLessEqual(first["end"], second["start"])
         for clip in data["clips"]:
             self.assertGreaterEqual(clip["duration"], 15 - 0.05)
             self.assertLessEqual(clip["duration"], 20 + 0.05)

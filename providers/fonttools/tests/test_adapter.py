@@ -376,6 +376,22 @@ class FontToolsTests(unittest.TestCase):
             self.assertNotIn("GSUB", font)
             self.assertNotIn(ord("a"), font.getBestCmap())
 
+    def test_same_filename_in_a_new_folder_does_not_renumber_icons(self):
+        files, _ = self.files({"solid/home.svg": SQUARE})
+        first = json.loads(files["icons.json"])
+        both, _ = self.files({"solid/home.svg": SQUARE, "outline/home.svg": SQUARE}, codes=first)
+        current = json.loads(both["icons.json"])
+        self.assertEqual(current["icons"], {"home": "e000", "outline-home": "e001"})
+        last, _ = self.files({"outline/home.svg": SQUARE}, codes=current)
+        self.assertEqual(json.loads(last["icons.json"])["icons"], {"outline-home": "e001"})
+
+    def test_new_root_icon_cannot_take_a_previous_code(self):
+        files, _ = self.files({"solid/home.svg": SQUARE})
+        codes = json.loads(files["icons.json"])
+        self.assertIn("Rename one", self.error({"solid/home.svg": SQUARE, "home.svg": SQUARE}, codes=codes))
+        codes["paths"] = {"solid/home.svg": "missing"}
+        self.assertIn("icons.json", self.error({"home.svg": SQUARE}, codes=codes))
+
     def test_icons_with_one_name_are_told_apart_by_folder(self):
         files, _ = self.files({"set/solid/home.svg": SQUARE, "set/outline/home.svg": SQUARE, "set/solid/star.svg": SQUARE})
         self.assertEqual(list(json.loads(files["icons.json"])["icons"]), ["outline-home", "solid-home", "star"])

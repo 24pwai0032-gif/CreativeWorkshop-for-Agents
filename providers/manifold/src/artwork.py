@@ -5,7 +5,6 @@ usvg first resolves styles, units, symbols, text and nested pictures, so only pa
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -28,7 +27,9 @@ def _usvg():
     name = "usvg.exe" if os.name == "nt" else "usvg"
     folder = os.environ.get("CW_BIN_DIR") or os.path.join(os.path.dirname(os.path.dirname(sys.executable)), "bin")
     path = os.path.join(folder, name)
-    return path if os.path.isfile(path) else shutil.which(name) or path
+    if not os.path.isfile(path):
+        raise ValueError("the verified SVG reader is missing. Prepare this tool again")
+    return path
 
 
 def _flatten(path, out, *options):

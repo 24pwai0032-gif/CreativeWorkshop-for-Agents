@@ -33,7 +33,7 @@ def envelope(ffmpeg, path, start=0.0, length=None):
     if length is not None:
         args += ["-t", f"{length:.4f}"]
     proc = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-v", "error"] + args +
-                          ["-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-acodec", "pcm_f32le", "-"],
+                          ["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-acodec", "pcm_f32le", "-"],
                           capture_output=True)
     data = array.array("f")
     usable = len(proc.stdout) - (len(proc.stdout) % 4)
@@ -114,37 +114,6 @@ def _peak_db(levels, start, end):
     return max(window) if window else FLOOR_DB
 
 
-def _overlap(a, b):
-    left = max(a[0], b[0])
-    right = min(a[1], b[1])
-    if right <= left:
-        return 0.0
-    shorter = min(a[1] - a[0], b[1] - b[0])
-    return (right - left) / shorter if shorter > 0 else 0.0
-
-
-def _split_long(span, levels, pauses, max_duration, min_duration):
-    """Cut a stretch of speech longer than max_duration at its quietest inner moments."""
-    start, end = span
-    pieces = []
-    while end - start > max_duration:
-        # look for the quietest window in the later part of the allowed range
-        low = start + max(min_duration, max_duration * 0.5)
-        high = start + max_duration
-        best, best_level = None, None
-        index = int(low / HOP)
-        while index * HOP <= high and index < len(levels):
-            level = levels[index]
-            if best_level is None or level < best_level:
-                best, best_level = index * HOP, level
-            index += 1
-        cut = best if best is not None else high
-        pieces.append((start, cut))
-        start = cut
-    pieces.append((start, end))
-    return pieces
-
-
 def find_clips(ffmpeg, path, duration, settings):
     min_duration = float(settings.get("min_duration", 15.0))
     max_duration = float(settings.get("max_duration", 60.0))
@@ -174,13 +143,8 @@ def find_clips(ffmpeg, path, duration, settings):
     except Exception:
         cuts = []
 
-    # Units are stretches of speech; a stretch longer than max_duration is split at quiet moments.
-    units = []
-    for span in spans:
-        if span[1] - span[0] > max_duration:
-            units.extend(_split_long(span, levels, pauses, max_duration, min_duration))
-        else:
-            units.append(span)
+    # Do not manufacture a boundary in uninterrupted speech.
+    units = spans
 
     def pause_before(t):
         for s, e in pauses:
@@ -267,7 +231,7 @@ def find_clips(ffmpeg, path, duration, settings):
     scored.sort(key=lambda c: (-c["score"], c["start"]))
     chosen = []
     for clip in scored:
-        if all(_overlap((clip["start"], clip["end"]), (c["start"], c["end"])) <= 0.5 for c in chosen):
+        if all(clip["end"] <= c["start"] or c["end"] <= clip["start"] for c in chosen):
             chosen.append(clip)
         if len(chosen) >= max_clips:
             break

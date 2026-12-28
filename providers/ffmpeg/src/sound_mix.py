@@ -264,8 +264,7 @@ def process_filters(move, duration):
     if abs(move["gain_db"]) >= 0.01:
         parts.append(f"volume={move['gain_db']:.3f}dB")
     limit = 10 ** (PEAK_CEILING_DB / 20)
-    parts.append(f"alimiter=limit={limit:.4f}:level=0:attack=5:release=50")
-    parts.append("apad")
+    parts.append(f"alimiter=limit={limit:.4f}:level=0:attack=5:release=50:latency=1")
     if duration > 0:
-        parts.append(f"atrim=0:{duration:.3f}")
+        parts.extend(["apad", f"atrim=0:{duration:.6f}"])
     return ",".join(parts)

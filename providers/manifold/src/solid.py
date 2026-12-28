@@ -99,7 +99,7 @@ def _write_glb(path, parts):
     """glTF 2.0 in one file. Without normals a viewer shades every face flat, which keeps the edges crisp."""
     data, views, accessors, meshes, materials = b"", [], [], [], []
     for index, (name, color, (corners, faces)) in enumerate(parts):
-        corners = corners.astype("<f4")
+        corners = (corners / 1000).astype("<f4")  # GLB uses metres. The print settings use millimetres.
         for array, target, kind, shape in ((corners, 34962, 5126, "VEC3"), (faces.astype("<u4"), 34963, 5125, "SCALAR")):
             views.append({"buffer": 0, "byteOffset": len(data), "byteLength": array.nbytes, "target": target})
             accessors.append({"bufferView": len(views) - 1, "componentType": kind, "type": shape,

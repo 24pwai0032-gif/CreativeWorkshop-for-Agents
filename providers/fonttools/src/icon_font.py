@@ -11,7 +11,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,7 +55,9 @@ def _usvg():
     name = "usvg.exe" if os.name == "nt" else "usvg"
     folder = os.environ.get("CW_BIN_DIR") or os.path.join(os.path.dirname(os.path.dirname(sys.executable)), "bin")
     path = os.path.join(folder, name)
-    return path if os.path.isfile(path) else shutil.which(name) or path
+    if not os.path.isfile(path):
+        raise ValueError("the verified SVG reader is missing. Prepare this tool again")
+    return path
 
 
 def _simplify(data, folder):
@@ -355,7 +356,7 @@ def outline(data):
 
 # Names and codes
 
-def read_zip(path):
+def read_zip(path, previous):
     """{icon name: SVG data}. Two files with one name are told apart by their folder."""
     files = {}
     with zipfile.ZipFile(path) as archive:
@@ -368,12 +369,15 @@ def read_zip(path):
         if sum(entry.file_size for _, entry in entries) > MOST_BYTES:
             raise ValueError("the SVG files in this ZIP are over 256 MB together")
         for parts, entry in entries:
+            if tuple(parts) in files:
+                raise ValueError(f"{entry.filename} appears twice in the ZIP. Rename one")
             files[tuple(parts)] = archive.read(entry)
     if not files:
         raise ValueError("found no SVG files in this ZIP")
     if len(files) > LAST - FIRST + 1:
         raise ValueError(f"a font has room for {LAST - FIRST + 1} icons, this ZIP has {len(files)}")
-    names, depth = {parts: slug(parts[-1][:-4]) for parts in files}, 1
+    # Keep an earlier name when a second folder adds (or removes) a namesake.
+    names, depth = {parts: previous.get("/".join(parts), slug(parts[-1][:-4])) for parts in files}, 1
     while True:
         taken = {}
         for parts, name in names.items():
@@ -386,29 +390,45 @@ def read_zip(path):
             break
         depth += 1
         for group in same:
-            if all(len(parts) < depth for parts in group):
+            if all(len(parts) < depth or "/".join(parts) in previous for parts in group):
                 raise ValueError(f"{' and '.join('/'.join(parts) for parts in group[:2])} would both be named "
                                  f"{names[group[0]]}. Rename one")
             for parts in group:
+                if "/".join(parts) in previous:
+                    continue
                 names[parts] = slug("-".join([*parts[-depth:-1], parts[-1][:-4]]))
-    return {names[parts]: files[parts] for parts in sorted(files, key=lambda parts: names[parts])}
+    ordered = sorted(files, key=lambda parts: names[parts])
+    return {names[key]: files[key] for key in ordered}, {"/".join(key): names[key] for key in ordered}
 
 
-def assign_codes(names, path):
+def read_codes(path):
+    """Read a previous icon map once. Older maps have no path associations."""
+    if not path:
+        return {}, {}
+    try:
+        with open(path, encoding="utf-8-sig") as file:
+            saved = json.load(file)
+        icons, retired = saved["icons"], saved.get("retired", {})
+        known = {name: int(code, 16) for name, code in (retired | icons).items()}
+        paths = saved.get("paths", {})
+        if not isinstance(paths, dict) or set(icons).intersection(retired):
+            raise ValueError()
+        if any(not isinstance(name, str) or name not in icons for name in paths.values()):
+            raise ValueError()
+        if len(set(paths.values())) != len(paths) or any(not name or slug(name) != name for name in known):
+            raise ValueError()
+    except (KeyError, ValueError, AttributeError, TypeError) as exc:
+        raise ValueError("codes must be the icons.json of an earlier run, "
+                         'such as {"icons": {"home": "e000"}}') from exc
+    if len(set(known.values())) < len(known):
+        raise ValueError("codes gives the same code to two icons")
+    if any(not FIRST <= code <= LAST for code in known.values()):
+        raise ValueError(f"codes must lie between {FIRST:x} and {LAST:x}, the range set aside for icons")
+    return known, paths
+
+
+def assign_codes(names, known):
     """({name: code}, {name: code of an icon that is gone}). A code is never given to another icon."""
-    known = {}
-    if path:
-        try:
-            with open(path, encoding="utf-8-sig") as file:
-                saved = json.load(file)
-            known = {name: int(code, 16) for part in ("retired", "icons") for name, code in saved.get(part, {}).items()}
-        except (ValueError, AttributeError, TypeError) as exc:
-            raise ValueError("codes must be the icons.json of an earlier run, "
-                             'such as {"icons": {"home": "e000"}}') from exc
-        if len(set(known.values())) < len(known):
-            raise ValueError("codes gives the same code to two icons")
-        if any(not FIRST <= code <= LAST for code in known.values()):
-            raise ValueError(f"codes must lie between {FIRST:x} and {LAST:x}, the range set aside for icons")
     used = set(known.values())
     free = (code for code in range(FIRST, LAST + 1) if code not in used)
     codes = {}
@@ -542,7 +562,8 @@ def convert(icons, known, settings, out_dir, set_names):
         raise ValueError("name needs a letter or a digit")
     if not prefix or prefix[0].isdigit():
         raise ValueError("prefix must start with a letter")
-    files = read_zip(icons)
+    known, previous = read_codes(known)
+    files, paths = read_zip(icons, previous)
     codes, retired = assign_codes(files, known)
 
     def draw(data):
@@ -569,7 +590,7 @@ def convert(icons, known, settings, out_dir, set_names):
     set_names(font, family, "Regular")
     ttf = _saved(font)
     woff2 = _saved(font, "woff2")
-    listing = {"font": family, "icons": {name: f"{code:x}" for name, code in codes.items()}}
+    listing = {"font": family, "paths": paths, "icons": {name: f"{code:x}" for name, code in codes.items()}}
     if retired:
         listing["retired"] = {name: f"{code:x}" for name, code in retired.items()}
     contents = {

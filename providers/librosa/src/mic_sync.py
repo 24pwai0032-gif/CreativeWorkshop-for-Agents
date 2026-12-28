@@ -278,8 +278,14 @@ def sync(video, recording, settings, out_dir):
         start, speed = -start / speed, 1 / speed
     # from here on: recording time = start + speed * video time
     start -= settings["nudge"] * speed
-    length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", streams)
-    length = int(length[1]) * 3600 + int(length[2]) * 60 + float(length[3]) if length else len(camera) / RATE
+    # The container can run longer than the picture. Use the clock of the video we keep.
+    timing = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", video, "-map", "0:V:0",
+                             "-fps_mode", "passthrough", "-progress", "pipe:1", "-f", "null", "-"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    times = re.findall(r"^out_time_us=(\d+)$", timing.stdout, re.MULTILINE)
+    if timing.returncode or not times or int(times[-1]) <= 0:
+        raise Stop("video.no-picture", "could not measure the camera picture", "export the video and try again")
+    length = int(times[-1]) / 1_000_000
     begins, ends = -start / speed, (len(mic) / RATE - start) / speed
     covered = max(0.0, begins), min(length, ends)
     if covered[1] - covered[0] <= 0:

@@ -67,6 +67,8 @@ CAPABILITY_FIXTURES = {
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "animation.sprite.unpack": {"atlas": os.path.join(ROOT, "conformance", "fixtures", "data", "sprites.json")},
     "document.pdf.mail-merge": {"data": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv")},
+    "video.color.match-look": {"reference": FIXTURES["Video"]},
+    "video.audio.match-mix": {"reference": FIXTURES["Video"]},
     "video.audio.sync": {"audio": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac")},
     "vector.convert.icon-font": {"codes": os.path.join(ROOT, "conformance", "fixtures", "data", "icons.json")},
     "video.effects.hide-areas": {"areas": os.path.join(ROOT, "conformance", "fixtures", "data", "areas.json")},

@@ -55,7 +55,7 @@ def read_stl(path):
     return Model(records["corners"].reshape(-1, 3), np.arange(3 * count).reshape(-1, 3))
 
 
-def read_glb(path):
+def read_glb(path, *, millimetres=True):
     """[(material, model)]"""
     with open(path, "rb") as f:
         data = f.read()
@@ -70,7 +70,8 @@ def read_glb(path):
             view = tree["bufferViews"][accessor["bufferView"]]
             raw = blob[view["byteOffset"]:view["byteOffset"] + view["byteLength"]]
             arrays.append(np.frombuffer(raw, "<f4" if accessor["type"] == "VEC3" else "<u4").reshape(-1, 3))
-        found.append((tree["materials"][part["material"]], Model(*arrays)))
+        # Convert glTF metres to the millimetres used in print settings.
+        found.append((tree["materials"][part["material"]], Model(arrays[0].astype(float) * (1000 if millimetres else 1), arrays[1])))
     return found
 
 
@@ -133,6 +134,11 @@ class ManifoldTests(unittest.TestCase):
         mesh = self.solid('<rect x="10" y="20" width="50" height="25"/>', size=80, depth=3)
         np.testing.assert_allclose(mesh.bounds, [[-40, -20, 0], [40, 20, 3]], atol=1e-4)
         self.assertAlmostEqual(mesh.volume, 80 * 40 * 3, delta=0.5)
+
+    def test_glb_positions_are_in_metres(self):
+        out = self.make('<rect width="100" height="50"/>', format="glb", size=100, depth=3)
+        (_, model), = read_glb(out["path"], millimetres=False)
+        np.testing.assert_allclose(np.ptp(model.bounds, axis=0), [0.1, 0.05, 0.003], atol=1e-7)
 
     def test_curves_are_smooth_at_any_drawing_scale(self):
         for unit in (0.01, 1, 1000):

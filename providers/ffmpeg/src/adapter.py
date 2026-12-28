@@ -3173,8 +3173,8 @@ def video_color_match_look(inp, s, out_dir, reference):
     ff_lut = re.sub(r"([\\':])", r"\\\1", lut.replace("\\", "/"))
     ff_lut = re.sub(r"([\\'\[\],;])", r"\\\1", ff_lut)
     out = os.path.join(out_dir, "matched-look.mp4")
-    info = _probe(inp)
-    args = ["-i", inp, "-vf", f"lut3d=file={ff_lut}:interp=tetrahedral", "-map", "0:v:0"]
+    info = _probe(inp, exclude_cover_art=True)
+    args = ["-i", inp, "-vf", _sdr(info) + f"lut3d=file={ff_lut}:interp=tetrahedral", "-map", "0:V:0"]
     if info["has_audio"]:
         args += ["-map", "0:a?", "-c:a", "copy"]
     args += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -3573,7 +3573,7 @@ def video_timeline_auto_clip(inp, s, out_dir):
         picture += ",setsar=1,format=yuv420p[v%d]" % index
         filters.append(picture)
         if info["has_audio"]:
-            filters.append(f"[0:a]atrim=start={a:.4f}:end={b:.4f},asetpts=PTS-STARTPTS[a%d]" % index)
+            filters.append(f"[0:a:0]aresample=async=1:first_pts=0,atrim=start={a:.4f}:end={b:.4f},asetpts=PTS-STARTPTS[a%d]" % index)
     count = len(segments)
     if info["has_audio"]:
         joined = "".join(f"[v{i}][a{i}]" for i in range(count))
@@ -3675,15 +3675,14 @@ def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
     target = _sound_reference(reference, blueprint)
     source = sound_mix.analyze(FFMPEG, inp, info)
     move = sound_mix.plan(source, target, strength)
-    fmt = {"vp8": "webm", "vp9": "webm", "prores": "mov"}.get(info["video_codec"], "mp4")
+    codec = info["video_codec"]
+    fmt = "webm" if codec in ("vp8", "vp9") else "mp4" if codec in ("h264", "hevc", "mpeg4", "av1") else "mov"
     out = os.path.join(out_dir, f"matched-mix.{fmt}")
-    picture = ["-c:v", "copy"] if fmt != "mp4" or info["video_codec"] in ("h264", "hevc", "mpeg4", "av1") else \
-        ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    picture = ["-c:v", "copy"]
     flags = ["-movflags", "+faststart"] if fmt != "webm" else []
     audio_codec = ["-c:a", "libopus", "-b:a", "192k"] if fmt == "webm" else ["-c:a", "aac", "-b:a", "192k"]
-    channels = int(info.get("channels") or 2)
     if strength == 0.0:
-        args = ["-i", inp, "-map", "0:v:0", "-map", "0:a:0"] + picture + ["-c:a", "copy"] + flags + [out]
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0"] + picture + ["-c:a", "copy"] + flags + [out]
     else:
         # Tone shaping changes loudness too, so measure the shaped sound before setting the final gain.
         shaped = os.path.join(out_dir, "shaped.wav")
@@ -3692,9 +3691,9 @@ def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
              + ["-c:a", "pcm_f32le", shaped], even_frame=False)
         shaped_lufs = sound_mix.loudness(FFMPEG, shaped)["lufs"]
         move = sound_mix.plan(source, target, strength, shaped_lufs)
-        chain = sound_mix.process_filters(move, float(info["duration"] or 0.0))
-        args = ["-i", inp, "-map", "0:v:0", "-map", "0:a:0", "-af", chain] + picture + audio_codec + \
-            ["-ac", str(channels)] + flags + [out]
+        chain = "aresample=async=1:first_pts=0," + sound_mix.process_filters(move, float(info["duration"] or 0.0))
+        args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0", "-af", chain] + picture + audio_codec + \
+            flags + [out]
     _run(args, even_frame=False)
     result = _video_out(out, fmt)
     result["props"].update({

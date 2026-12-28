@@ -229,6 +229,16 @@ class MicSyncTests(unittest.TestCase):
         video, report = self.sync(self.video(heard(scene, 4, 1, 25), "-itsoffset", "1.3"), self.sound("mic.wav", scene))
         self.assertAlmostEqual(report["recording_starts_at_seconds"], -2.7, delta=0.002)
 
+    def test_report_stops_with_the_picture_when_sound_runs_longer(self):
+        scene = talk(16, 1)
+        mic = self.sound("mic.wav", scene)
+        video = self.file("long-sound.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=10:d=10",
+                        "-i", mic, "-c:v", "libx264", "-c:a", "aac", video], check=True, capture_output=True)
+        _, report = self.sync(video, mic)
+        self.assertAlmostEqual(report["video_seconds"], 10, delta=0.05)
+        self.assertAlmostEqual(report["covered_seconds"][1], 10, delta=0.05)
+
     def test_nudge_and_camera_volume(self):
         scene = talk(40, 4)
         camera, mic = self.video(heard(scene, 5, 1, 25)), self.sound("mic.wav", scene)

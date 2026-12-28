@@ -39,7 +39,7 @@ def decode_loudness(ffmpeg, path):
     """RMS of each 20 ms window of the first audio stream, in dB."""
     command = [
         ffmpeg, "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
-        "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1",
+        "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1",
     ]
     proc = subprocess.run(command, capture_output=True)
     if proc.returncode != 0:
