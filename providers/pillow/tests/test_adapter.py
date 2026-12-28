@@ -1242,6 +1242,33 @@ class Adapter(unittest.TestCase):
                     for got, expected in zip(sharp.getpixel((x, y)), want):
                         self.assertAlmostEqual(got, expected, delta=3, msg=f"width {width} at {x},{y}")
 
+    def test_float_pictures_keep_their_brightness(self):
+        def saved(*values):
+            path = os.path.join(self.dir, "height.tif")
+            image = Image.new("F", (len(values), 1))
+            image.putdata(values)
+            image.save(path)
+            return path
+
+        def values(out):
+            image = _open_copy(out["result"]["outputs"]["image"]["path"])
+            return list((image if image.mode.startswith("I;16") else image.convert("L")).get_flattened_data())
+
+        for numbers in ((0, 0.25, 1), (0, 63.75, 255), (0, 16384, 65535), (-0.01, 0.25, 1.5)):
+            with self.subTest(numbers=numbers):
+                path = saved(*numbers)
+                self.assertEqual(values(self.invoke("image.adjust.grayscale@1", path=path)), [0, 64, 255])
+                self.assertEqual(values(self.invoke("image.adjust.invert@1", path=path)), [255, 191, 0])
+                out = values(self.invoke("image.format.convert@1", {"format": "png", "quality": 90}, path))    # 16 bits
+                for got, want in zip(out, (0, 16384, 65535)):
+                    self.assertAlmostEqual(got, want, delta=1)
+        path = saved(0, 0.25, 1)
+        same = _open_copy(self.invoke("image.format.convert@1", {"format": "tiff", "quality": 90}, path)["result"]["outputs"]["image"]["path"])
+        self.assertEqual((same.mode, list(same.get_flattened_data())), ("F", [0, 0.25, 1]))
+        for numbers in ((0, 1e9), (-1e9, 1), (float("nan"), 1)):
+            error = self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"]
+            self.assertIn("float values", error)
+
     def test_sharpen_keeps_flat_shapes_hidden_colours_and_gray(self):
         for size in (3, 20):
             image = Image.new("RGBA", (60, 60), (200, 150, 100, 0))
