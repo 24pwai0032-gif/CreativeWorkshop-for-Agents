@@ -2,11 +2,14 @@
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -281,6 +284,76 @@ class PandocTests(unittest.TestCase):
         for fmt in ("tex", "md", "html", "rst"):
             with self.subTest(fmt=fmt):
                 self.assertIn("cw-pictures/media/image1.png", self.text(packed, fmt))
+
+    def markdown_to(self, text, fmt="html"):
+        path = os.path.join(self.tmp, "notes.md")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        output = self.call({"method": "invoke", "params": {
+            "capability": "document.convert.markup@1", "settings": {"format": fmt, "standalone": False},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]["result"]["outputs"]["document"]
+        if fmt == "html":
+            with open(output["path"], encoding="utf-8") as f:
+                return f.read()
+        with zipfile.ZipFile(output["path"]) as package:
+            return package.read("word/document.xml" if fmt == "docx" else "content.xml").decode()
+
+    def test_lists_headings_and_quotes_need_no_empty_line_above(self):
+        for newline in ("\n", "\r\n"):
+            page = self.markdown_to("To buy:\n- tea\n- milk\n# Next\nSteps:\n1. open\n2. pour\n## Then\nHe said\n> hello\n".replace("\n", newline))
+            self.assertEqual(re.findall(r"<(ul|ol|li|h1|h2|blockquote)\b", page), ["ul", "li", "li", "h1", "ol", "li", "li", "h2", "blockquote"])
+            self.assertLess(page.index("</ul>"), page.index("<h1"))
+
+    def test_a_number_inside_a_paragraph_is_not_a_list(self):
+        text = "Written in\n1986. A good year for\nJ. Smith and\n(c) 2020 Others.\n"
+        page = self.markdown_to(text)
+        self.assertNotIn("<li>", page)
+        self.assertEqual(" ".join(re.sub("<[^>]*>", "", page).split()), " ".join(text.split()))
+        for text, items in (("5. five\n6. six\n", 2), ("a) one\nmore\nb) two\n", 2), ("Text\n\n3. three\n", 1)):
+            self.assertEqual(self.markdown_to(text).count("<li>"), items, text)
+        code = "```\ntext\n2. two\n# three\n```\n"
+        self.assertIn("text\n2. two\n# three", self.markdown_to(code))
+
+    def test_only_real_lists_and_headings_get_an_empty_line(self):
+        for text, expected in (("---\n# note\ntitle: X\n---\nBody\n", "<p>Body</p>"),
+                               ("$$\nx =\n- y\n$$\n", "\nx =\n- y\n"),
+                               ("No | b\n--- | ---\n# | 3\n", "<td>#</td>"),
+                               ("<pre>\na\n# b\n- c\n</pre>\n", "a\n# b\n- c"),
+                               ("Title\n=====\nText\n", '<h1 id="title">Title</h1>'),
+                               ("> Say\n> - a\n> - b\n", "<li>a</li>")):
+            self.assertIn(expected, self.markdown_to(text), text)
+        self.assertNotIn("<h1", self.markdown_to("---\n# note\ntitle: X\n---\nBody\n"))
+
+    def test_columns_of_right_to_left_tables_start_at_the_right(self):
+        table = "| {} | b |\n|---|---|\n| 1 | 2 |\n"
+        document = self.markdown_to(table.format("\u0646\u0627\u0645") + "\nText\n\n" + table.format("name"), "docx")
+        first, second = document.split("<w:tbl>")[1:]
+        self.assertIn("<w:bidiVisual", first)
+        self.assertNotIn("<w:bidiVisual", second)
+        ElementTree.fromstring(document)
+
+    def test_a_direction_set_by_the_author_stays(self):
+        self.assertIn('dir="ltr"', self.markdown_to("# \u06cc\u06c1 {dir=ltr}\n"))
+        centred = '<p align="center">\u06cc\u06c1 \u0645\u062a\u0646</p>'
+        self.assertNotIn("<div", self.markdown_to(centred + "\n"))
+
+    def test_right_to_left_text_is_laid_out_that_way(self):
+        text = ("# \u0631\u067e\u0648\u0631\u0679\n\n\u06cc\u06c1 **\u0627\u06c1\u0645** version 2.0\n\n- \u0627\u06cc\u06a9\n\n  ```\n  run()\n  ```\n\n"
+                "English \u0633\u0644\u0627\u0645 text\n\n```\ncode\n```\n\nWeb \u0634\u0627\u0645\u0644 \u06a9\u0631\u06cc\u06ba\n")
+        page = self.markdown_to(text)
+        self.assertRegex(page, r'<h1 [^>]*dir="rtl"')
+        self.assertRegex(page, r'(?s)<div dir="rtl">\s*<p>.*?</p>\s*<ul>.*<div dir="ltr">\s*<pre>.*</ul>\s*</div>\s*<p>English')
+        self.assertRegex(page, r'(?s)<pre><code>code</code></pre>\s*<div dir="rtl">\s*<p>Web')
+        document = self.markdown_to(text, "docx")
+        for paragraph in re.findall(r"(?s)<w:p>.*?</w:p>", document):
+            words = "".join(re.findall(r"<w:t[^>]*>([^<]*)", paragraph))
+            self.assertEqual("<w:bidi" in paragraph, words not in ("run()", "code") and not words.startswith("English"), words)
+        self.assertIn('writing-mode="rl-tb"', self.markdown_to(text, "odt"))
+
+    def test_left_to_right_text_gets_no_direction(self):
+        text = "# Caf\u00e9\n\nOne \u4f60\u597d \u043f\u0440\u0438\u0432\u0435\u0442 \u0939\u093f\n\n123\n\n- a\n"
+        self.assertNotIn("dir=", self.markdown_to(text))
+        self.assertNotIn("<w:bidi", self.markdown_to(text, "docx"))
 
     def test_accents_and_quotes_survive_older_text_files(self):
         text = "\u201ccaf\u00e9\u201d \u2013 \u20ac5"

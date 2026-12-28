@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import zipfile
 from urllib.parse import quote
 
 PROVIDER = "pandoc"
@@ -29,6 +30,7 @@ TO_FORMAT = {
 
 PACKED = (".docx", ".odt", ".epub", ".rtf")     # documents that carry their pictures inside
 MARKDOWN = (".md", ".markdown", ".txt")
+STARTS_BLOCK = re.compile(rb"[^\n]\r?\n[ >]*([-*+#>]|\d+[.)])")
 TEXT = (".md", ".markdown", ".html", ".htm", ".rst", ".tex", ".txt", ".org", ".csv")
 
 
@@ -73,6 +75,72 @@ def _as_utf8(inp, folder):
     with open(copy, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     return copy
+
+
+def _blocks_on_github(blocks, inside=b""):
+    """The line at which each block starts, its type, and what stands before it in a quote."""
+    for block in blocks:
+        kind, content, attributes = block["t"], block["c"] if "c" in block else None, []
+        if kind == "Div":
+            attributes, block = content[0][2], content[1][0] if content[1] else block
+            kind, content = block["t"], block.get("c")
+        elif kind == "Header":
+            attributes = content[1][2]
+        place = re.search(r"(?:^|@)(\d+):", dict(attributes).get("data-pos", ""))
+        if place:
+            yield int(place[1]) - 1, kind, inside
+        if kind == "BlockQuote":
+            yield from _blocks_on_github(content, inside + b">")
+
+
+def _with_empty_lines(source, folder):
+    """Put an empty line above each list, heading and quote that has none.
+
+    Pandoc needs it, else they become part of the text above. People write for GitHub, so let its rules say where they are.
+    """
+    with open(source, "rb") as f:
+        data = f.read()
+    if not STARTS_BLOCK.search(data):
+        return source
+    proc = subprocess.run([_bin(), "--sandbox", "-f", "gfm+sourcepos+yaml_metadata_block", "-t", "json", source], capture_output=True)
+    if proc.returncode:
+        return source
+    lines = data.split(b"\n")
+    before, open_formula = None, False
+    places = {}
+    for line, kind, quote in _blocks_on_github(json.loads(proc.stdout)["blocks"]):
+        if before and line > before[0]:
+            open_formula ^= b"\n".join(lines[before[0]:line]).count(b"$$") % 2 == 1
+        above = lines[line - 1].strip(b" \t\r>") if line else b""
+        if kind == "Header" and not lines[line].lstrip(b" \t>").startswith(b"#"):       # underlined, and this is the second line
+            above = b""
+        if above and not open_formula and (kind in ("Header", "BlockQuote") or kind.endswith("List") and not before[1].endswith("List")):
+            places[line] = quote[:-1] if kind == "BlockQuote" and not before[2] else quote
+        before = line, kind, quote
+    if not places:
+        return source
+    end = b"\r" if lines[0].endswith(b"\r") else b""
+    copy = os.path.join(folder, "with-empty-lines" + os.path.splitext(source)[1].lower())
+    with open(copy, "wb") as f:
+        f.write(b"\n".join(places[i] + end + b"\n" + line if i in places else line for i, line in enumerate(lines)))
+    return copy
+
+
+def _tables_from_the_right(path):
+    """Pandoc turns the text of a table around, but not its columns."""
+    with zipfile.ZipFile(path) as package:
+        parts = [(info, package.read(info)) for info in package.infolist()]
+    changed = False
+    with zipfile.ZipFile(path + ".new", "w", zipfile.ZIP_DEFLATED) as package:
+        for info, data in parts:
+            if info.filename == "word/document.xml":
+                tables = re.split(rb"(?=<w:tbl>)", data)
+                turned = [re.sub(rb"(<w:tblPr>\s*(?:<w:tblStyle [^>]*/>)?)", rb"\1<w:bidiVisual />", table, count=1)
+                          if b"<w:bidi />" in table[:table.find(b"</w:p>")] else table for table in tables]
+                changed = turned != tables
+                data = b"".join(turned)
+            package.writestr(info, data)
+    (os.replace if changed else lambda new, _: os.remove(new))(path + ".new", path)
 
 
 def _embed_pictures(path, folder, fmt, media):
@@ -127,9 +195,10 @@ def convert_markup(inp, s, out_dir):
         source = _as_utf8(os.path.abspath(inp), tmp)
         args = [_bin(), "--sandbox", "--log", log, source, "-t", to_fmt, "-o", staged]
         if source.lower().endswith(MARKDOWN):
+            args[args.index(source)] = _with_empty_lines(source, tmp)
             if fmt != "tex":        # else C:\new and all else that looks like LaTeX is taken for it, and dropped
                 args += ["-f", "markdown-raw_tex"]
-            args.append("--lua-filter=" + os.path.join(os.path.dirname(os.path.abspath(__file__)), "markdown.lua"))
+            args += ["--lua-filter=" + os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("markdown.lua", "direction.lua")]
         unpack = fmt in ("html", "md", "rst", "tex") and source.lower().endswith(PACKED)
         if unpack:
             # Only replace paths generated for this conversion, never literal paths in the author's text.
@@ -144,6 +213,8 @@ def convert_markup(inp, s, out_dir):
             _render([*args, "--metadata", "pagetitle=Document"], log)
         if unpack:
             _embed_pictures(staged, tmp, fmt, media)
+        if fmt == "docx" and source.lower().endswith(MARKDOWN):
+            _tables_from_the_right(staged)
         os.replace(staged, out)
     return {"document": {"path": out, "format": fmt,
                          "props": {"format": fmt, "bytes": os.path.getsize(out)}}}
