@@ -185,6 +185,46 @@ def crop(inp, s, out_dir):
                          "props": {"pages": count, "cropped_pages": len(selected), "bytes": os.path.getsize(out)}}}
 
 
+def letterhead(inp, s, out_dir, letterhead):
+    out = os.path.join(out_dir, "document.pdf")
+    following, on_top = str(s.get("following_pages", "auto")), str(s.get("placement", "behind")) == "on-top"
+    with _open(inp) as pdf, _open(letterhead) as paper:
+        if not len(paper.pages):
+            raise ValueError("the letterhead PDF has no pages")
+        if following == "second" and len(paper.pages) < 2:
+            raise ValueError("the letterhead has only one page. Add a second page for the following pages, "
+                             "or choose auto, same or plain")
+        if paper.Root.get("/AcroForm", {}).get("/Fields"):
+            paper.flatten_annotations("all")
+        chosen = _selected_pages(s.get("pages", ""), len(pdf.pages))
+        if not chosen:
+            raise ValueError("page selection does not match any pages")
+        # One copy of each design is shared by all pages, so a long document hardly grows.
+        designs = [pdf.copy_foreign(page.as_form_xobject()) for page in list(paper.pages)[:2]]
+        # Pages can share one list of resources, so each design has its own name, unused in this document.
+        used = {name for page in pdf.pages for name in page.resources.get("/XObject", {}).keys()}
+        free = (f"/Letterhead{n}" for n in range(1, len(used) + 3) if f"/Letterhead{n}" not in used)
+        designs = [(design, pikepdf.Name(name)) for design, name in zip(designs, free)]
+        rest = None if following == "plain" else designs[0 if following == "same" else -1]
+        stamped = 0
+        for place, index in enumerate(chosen):
+            design = designs[0] if place == 0 else rest
+            if design is None:
+                break
+            page = pdf.pages[index]
+            # Keep the shape of the design and centre it, when Letter paper meets A4.
+            name = page.add_resource(design[0], pikepdf.Name.XObject, design[1])
+            placed = page.calc_form_xobject_placement(design[0], name, pikepdf.Rectangle(page.cropbox))
+            page.contents_add(b"q\n", prepend=True)       # what the page itself sets up must not move the design
+            page.contents_add(b"\nQ\n")
+            page.contents_add(placed, prepend=not on_top)
+            stamped += 1
+        pdf.save(out, deterministic_id=True)
+        count = len(pdf.pages)
+    return {"document": {"path": out, "format": "pdf", "props": {
+        "pages": count, "pages_with_letterhead": stamped, "bytes": os.path.getsize(out)}}}
+
+
 def extract_annotations(inp, s, out_dir):
     out = os.path.join(out_dir, "annotations.json")
     annotations = []
@@ -225,6 +265,7 @@ HANDLERS = {
     "document.pdf.flatten": flatten,
     "document.pdf.decrypt": decrypt,
     "document.pdf.crop": crop,
+    "document.pdf.letterhead": letterhead,
     "document.extract.annotations": extract_annotations,
 }
 
@@ -233,8 +274,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != "document"}
     return {"outputs": HANDLERS[cap](params["inputs"]["document"]["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+                                     params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):
