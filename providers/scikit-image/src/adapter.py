@@ -211,7 +211,8 @@ def _marked(text, size, flat=False):
     if not np.isfinite(points).all():
         raise ValueError("corners must contain finite coordinates")
     if np.abs(points).max() <= 1:
-        points *= size
+        # Perspective maps the first and last pixel centres. Mockups use outer edges.
+        points *= np.subtract(size, 1) if flat else size
     quad, middles = (points[[0, 2, 3, 5]], points[[1, 4]]) if len(points) == 6 else (points, None)
     side = np.roll(quad, -1, 0) - quad
     after = np.roll(side, -1, 0)
@@ -221,7 +222,13 @@ def _marked(text, size, flat=False):
     area = abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
     if area < 0.0002 * size[0] * size[1]:
         raise ValueError("the marked area is too small")
-    if quad.max(0).min() <= 0 or (quad.min(0) >= size).any():
+    # A tilted selection can miss a photo even when the bounding boxes overlap.
+    # Test the separating axes of the rectangle and of the four clockwise edges.
+    w, h = size
+    box = np.array([[0, 0], [w, 0], [w, h], [0, h]])
+    normals = np.column_stack((-side[:, 1], side[:, 0]))
+    beyond = (box @ normals.T).max(axis=0) <= (quad * normals).sum(axis=1)
+    if quad.max(0).min() <= 0 or (quad.min(0) >= size).any() or beyond.any():
         raise ValueError("the marked area is outside the photo")
     return quad, middles
 

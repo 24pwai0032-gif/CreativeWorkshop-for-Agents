@@ -130,7 +130,7 @@ class PdfplumberTests(unittest.TestCase):
             self.assertGreaterEqual(response["result"]["outputs"]["tables"]["props"]["table_count"], 1, pages)
 
     def test_pages_are_chosen_as_in_other_pdf_utilities(self):
-        for pages, expected in (("odd", [1, 3, 5]), ("even", [2, 4]), ("l", [5]), ("4-l", [4, 5]), ("2\u20133", [2, 3]),
+        for pages, expected in (("١\u00a0-\u00a0۳", [1, 2, 3]), ("odd", [1, 3, 5]), ("even", [2, 4]), ("l", [5]), ("4-l", [4, 5]), ("2\u20133", [2, 3]),
                                 (" 1 , 3 - 4 ", [1, 3, 4]), ("Odd,2", [1, 3, 5, 2]), ("", [1, 2, 3, 4, 5]), (None, [1, 2, 3, 4, 5])):
             with self.subTest(pages=pages):
                 self.assertEqual(adapter._parse_pages(pages, 5), expected)

@@ -27,7 +27,7 @@ def _parse_pages(spec, total):
             start = 0 if part == "odd" else 1
             picked.extend(range(start, total, 2))
             continue
-        found = re.fullmatch(r"(\d+|l)?(?:\s*(-)\s*(\d+|l)?)?", part, re.ASCII)
+        found = re.fullmatch(r"(\d+|l)?(?:\s*(-)\s*(\d+|l)?)?", part)
         if not found or not (found[1] or found[3]):
             what = f"cannot read the page {'range' if '-' in part else 'selection'} {part!r}" if part else "there is an empty page in the selection"
             raise ValueError(f"{what}. Write pages and ranges with commas, such as 1,3-5. "

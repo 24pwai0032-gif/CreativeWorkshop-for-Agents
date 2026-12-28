@@ -77,13 +77,21 @@ class ScikitImageTests(AdapterTestCase):
         expected = pictures[0]
         self.assertEqual([expected.getpixel(at) for at in ((5, 5), (70, 5), (70, 55), (5, 55))],
                          [(255, 0, 0), (255, 255, 255), (0, 0, 255), (255, 255, 255)])
-        for corners, picture in zip(spellings[1:5], pictures[1:5]):
+        for corners, picture in zip(spellings[1:4], pictures[1:4]):
             with self.subTest(corners=corners):
                 self.assertLess(max(high for _, high in ImageChops.difference(picture, expected).getextrema()), 3)
+
+        # The normalized example maps to 10% and 90% of the distance between pixel centres.
+        res, full = self.straighten(photo, "7.9,5.9;71.1,5.9;71.1,53.1;7.9,53.1", "0,0;1,0;1,1;0,1")
+        with Image.open(res["result"]["outputs"]["image"]["path"]) as out:
+            self.assertLess(max(high for _, high in ImageChops.difference(pictures[4], out.convert("RGB")).getextrema()), 3)
+        with Image.open(full["result"]["outputs"]["image"]["path"]) as out:
+            self.assertIsNone(ImageChops.difference(im, out.convert("RGB")).getbbox())
 
     def test_corners_that_make_no_picture_are_explained(self):
         # Each of these gave one flat colour, a mirrored picture or an unclear error.
         cases = (
+                ("-32,-12;-12,-32;8,-12;-12,8", "outside"),
                 ("10,5;70,5;10,55;70,55", "clockwise"), ("70,5;10,5;10,55;70,55", "clockwise"), ("10,5;10,5;70,55;10,55", "clockwise"),
                 ("0,0;10,0;20,0;30,0", "clockwise"), ("5000,5000;6000,5000;6000,6000;5000,6000", "outside"),
                 ("10,5;70,5;70,55", "exactly 4 points"), ("10,5;70,5;70,55;40,60;10,55;9,9", "exactly 4 points"),
