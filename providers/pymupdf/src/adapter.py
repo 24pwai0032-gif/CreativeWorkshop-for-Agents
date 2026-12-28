@@ -1615,6 +1615,81 @@ def _heading_outline(doc, minimum):
     return outline
 
 
+def _chapter_filename(index, digits, titles):
+    # Keep the original title in the manifest. The numeric prefix also disambiguates repeats.
+    title = titles[0] if titles else "Front matter"
+    title = unicodedata.normalize("NFC", title)
+    words = re.sub(r"[^\w -]+", " ", title).split()
+    label = " ".join(words).encode("utf-8")[:120].decode("utf-8", "ignore").strip()
+    return f"{index:0{digits}d} - {label or 'Chapter'}.pdf"
+
+
+def _chapter_ranges(doc, depth):
+    # Page numbers in the outline and the exported manifest are one-based.
+    starts = {1: []}
+    entries = []
+    for level, title, page, destination in doc.get_toc(simple=False):
+        if destination["kind"] != fitz.LINK_GOTO or not 1 <= page <= len(doc):
+            continue
+        entries.append((page, level, title))
+        if level <= depth:
+            starts.setdefault(page, []).append(title)
+    if len(starts) == 1:
+        raise ValueError("no chapter breaks after page one. Check the PDF bookmarks or increase depth")
+    pages = sorted(starts)
+    digits = max(4, len(str(len(pages))))
+    entries.sort(key=lambda item: item[0])
+    cursor = 0
+    for index, first in enumerate(pages, 1):
+        last = pages[index] - 1 if index < len(pages) else len(doc)
+        chapter = {"file": _chapter_filename(index, digits, starts[first]), "titles": starts[first],
+                   "first_page": first, "last_page": last}
+        # Promote children whose parent is outside this chapter to the nearest available level.
+        outline, parents = [], []
+        while cursor < len(entries) and entries[cursor][0] <= last:
+            page, level, title = entries[cursor]
+            while parents and parents[-1] >= level:
+                parents.pop()
+            parents.append(level)
+            outline.append([len(parents), title, page - first + 1])
+            cursor += 1
+        yield chapter, outline
+
+
+def pdf_split_bookmarks(inp, s, out_dir):
+    depth = s.get("depth", 1)
+    if type(depth) is not int or not 1 <= depth <= 10:
+        raise ValueError("depth must be a whole number from 1 to 10")
+    out = os.path.join(out_dir, "chapters.zip")
+    with fitz.open(inp) as doc, tempfile.TemporaryDirectory(dir=out_dir) as work:
+        _require_unlocked(doc)
+        if not doc.is_pdf:
+            raise ValueError("choose a PDF with chapter bookmarks")
+        _check_form(doc)
+        if doc.get_ocgs() or doc.is_form_pdf or _has_attachments(doc):
+            raise ValueError("export a flat PDF without layers, forms or attachments before splitting")
+        chapters = []
+        staged = os.path.join(work, "chapters.zip")
+        with zipfile.ZipFile(staged, "w") as archive:
+            for chapter, outline in _chapter_ranges(doc, depth):
+                with fitz.open() as part:
+                    part.insert_pdf(doc, from_page=chapter["first_page"] - 1, to_page=chapter["last_page"] - 1)
+                    if outline:
+                        part.set_toc(outline)
+                    path = os.path.join(work, "part.pdf")
+                    part.save(path, garbage=3, deflate=True, no_new_id=True)
+                entry = zipfile.ZipInfo(chapter["file"])
+                entry.file_size = os.path.getsize(path)
+                with open(path, "rb") as source, archive.open(entry, "w") as output:
+                    shutil.copyfileobj(source, output)
+                chapters.append(chapter)
+            manifest = json.dumps({"chapters": chapters}, indent=2, ensure_ascii=False)
+            archive.writestr(zipfile.ZipInfo("manifest.json"), manifest.encode("utf-8"))
+        os.replace(staged, out)
+        props = {"format": "zip", "count": len(chapters), "pages": len(doc), "bytes": os.path.getsize(out)}
+    return {"archive": {"path": out, "format": "zip", "props": props}}
+
+
 def pdf_bookmarks(inp, s, out_dir):
     minimum = s.get("min_size", 0)
     if type(minimum) not in (int, float) or not 0 <= minimum <= 200:
@@ -1895,6 +1970,7 @@ HANDLERS = {
     "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
+    "document.pdf.split-bookmarks": pdf_split_bookmarks,
     "document.scan.cleanup": scan_cleanup,
     "vector.convert.to-svg": vector_to_svg,
     "document.extract.attachments": extract_attachments,
