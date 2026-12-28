@@ -20,6 +20,10 @@ types:
     home: vector
     interchange: [svg]
     extensions: [svg]
+  Drawing:
+    home: vector
+    interchange: [dxf]
+    extensions: [dxf]
   Video:
     home: video
     interchange: [mp4, mkv]
