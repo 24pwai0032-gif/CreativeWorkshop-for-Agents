@@ -85,6 +85,7 @@ test("search distinguishes reading, creating and editing the same kind of file",
     "prepare audio for editing": "audio.production.edit-handoff-kit",
     "match colors between photos": "image.color.match",
     "photo to 3D relief": "image.convert.relief",
+    "SVG to embroidery": "vector.convert.embroidery",
     "pack texture channels": "material.texture.channel-pack",
   })) {
     assert.equal(CWSearch.search(index, query)[0]?.item.id, id, query);

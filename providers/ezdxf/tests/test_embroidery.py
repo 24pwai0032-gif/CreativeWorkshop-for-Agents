@@ -119,6 +119,22 @@ class EmbroideryTests(unittest.TestCase):
         self.assertEqual([c["color"] for c in props["colors"]], ["#ff0000", "#0000ff"])
         self.assertGreater(len(ET.parse(os.path.join(folder, "preview.svg")).findall(".//{*}polyline")), 50)
 
+    def test_thread_totals_count_needle_stitches_including_knots(self):
+        drawing = '<rect width="12" height="8" fill="#f00"/><circle cx="20" cy="20" r="3" fill="#00f"/>'
+        folder, props = self.files(drawing)
+        with open(os.path.join(folder, "threads.csv"), encoding="utf-8") as f:
+            counts = [int(line.split(",")[2]) for line in f.read().splitlines()[1:]]
+        pattern = pystitch.read(os.path.join(folder, "design.exp"))
+        observed = [0]
+        for _, _, command in pattern.stitches:
+            if command & pystitch.COMMAND_MASK == pystitch.COLOR_CHANGE:
+                observed.append(0)
+            elif command & pystitch.COMMAND_MASK == pystitch.STITCH:
+                observed[-1] += 1
+        self.assertEqual(counts, observed)
+        self.assertEqual(props["stitches"], sum(observed))
+        self.assertGreaterEqual(props["trims"], 1)
+
     def test_the_same_drawing_gives_the_same_file(self):
         made = []
         for _ in range(2):
@@ -175,6 +191,22 @@ class EmbroideryTests(unittest.TestCase):
         sewn = self.sew('<path d="M10 10H60" stroke="#000" stroke-width="0.2"/>', pull=0)
         self.assertLess(sewn.size[1], 0.3)
         self.assertLess(self.props["stitches"], 80)
+
+    def test_default_pull_keeps_a_hairline_thin(self):
+        sewn = self.sew('<path d="M10 10H60" stroke="#000" stroke-width="0.3"/>')
+        self.assertLess(sewn.size[1], 0.3)
+        self.assertLess(self.props["stitches"], 80)
+
+    def test_hidden_colours_do_not_spend_a_thread(self):
+        self.sew('<rect width="10" height="10" fill="red"/><rect width="10" height="10" fill="blue"/>')
+        self.assertEqual([c["color"] for c in self.props["colors"]], ["#0000ff"])
+
+    def test_jef_cuts_between_close_but_separate_shapes(self):
+        pair = '<rect width="10" height="10"/><rect x="10.5" width="10" height="10"/>'
+        folder, props = self.files(pair, angle=0, format="jef")
+        pattern = pystitch.read(os.path.join(folder, "design.jef"), {"trim_distance": None})
+        self.assertGreaterEqual(props["trims"], 1)
+        self.assertGreaterEqual(pattern.count_stitch_commands(pystitch.TRIM), 1)
 
     def test_no_stitch_is_long_enough_to_hang_loose(self):
         sewn = self.sew('<path d="M10 10H90L50 80Z"/><path d="M5 90H95" stroke="#f00" stroke-width="6.8"/>'

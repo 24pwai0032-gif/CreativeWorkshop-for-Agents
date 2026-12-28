@@ -15,6 +15,8 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 - `preview.svg`: every stitch, drawn as a thread. Open it in a browser before you sew.
 - `threads.csv`: the colours in sewing order, with the length of thread each one needs. DST and EXP files hold no colours, and PES and JEF files use the nearest colour of the machine's own chart, so load the threads from this list.
 
+The stitch preview and thread list include the short stitches that secure each thread. The totals count needle stitches, excluding jumps, trims and color changes. Machine software may count these commands differently.
+
 ## Size
 
 Set `width` to the size on the fabric. A chest logo is often 80 to 100 mm wide. The design is centred in the hoop. Check that it fits, because many home machines stop at 100 x 100 mm. Letters should be at least 5 mm high, and lines about 1 mm wide.

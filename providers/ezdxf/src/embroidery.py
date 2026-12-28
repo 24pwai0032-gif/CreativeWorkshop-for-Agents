@@ -72,10 +72,21 @@ def _blocks(shapes, page, settings, fine):
             notes.append("The plain background was left out. Set background to sew to keep it")
     if not painted:
         return [], notes
-    names = _threads(painted, int(settings.get("max_colors", 12)))
-    if len(set(names.values())) < len({color for _, color in painted}):
-        notes.append(f"Similar colours were joined: {len({c for _, c in painted})} became {len(set(names.values()))}")
-    painted = [(area, names[color]) for area, color in painted]
+    # Choose threads by visible area. A hidden shape must not add a border or displace a visible colour.
+    tree = shapely.STRtree([area for area, _ in painted])
+    visible, layers = [], []
+    for i, (area, color) in enumerate(painted):
+        above = [painted[j][0] for j in tree.query(area, predicate="intersects") if j > i]
+        exposed = area_of(area - join(above)) if above else area
+        if not exposed.is_empty and exposed.area > 0:
+            visible.append((exposed, color))
+            layers.append((area, color))
+    if not visible:
+        return [], notes
+    names = _threads(visible, int(settings.get("max_colors", 12)))
+    if len(set(names.values())) < len({color for _, color in layers}):
+        notes.append(f"Similar colours were joined: {len({c for _, c in layers})} became {len(set(names.values()))}")
+    painted = [(area, names[color]) for area, color in layers]
     # take away what later colours hide, but let a little run on below them so that no fabric shows between
     tree = shapely.STRtree([area for area, _ in painted])
     below = [shapely.buffer(area, -UNDER) for area, _ in painted]
@@ -105,6 +116,9 @@ def _closed(area, reach):
 def _sew_block(area, here, spacing, angle, pull, underlay):
     """(needle paths, how many details are too small)"""
     area = shapely.simplify(area, 0.02)
+    # Judge hairlines before compensating for pull. They need a running stitch down the middle.
+    if shapely.buffer(area, -stitch.THREAD / 2).is_empty:
+        pull = 0
     slits = [s for s in polygons(_closed(area, SLIT / 2) - area) if s.area > 0.4]
     area = area_of(shapely.buffer(area, pull, join_style="mitre", mitre_limit=2) - join([shapely.buffer(s, 0.2) for s in slits]))
     parts = polygons(area)
@@ -113,8 +127,13 @@ def _sew_block(area, here, spacing, angle, pull, underlay):
     while left:
         spot = shapely.Point(here)
         k = min(left, key=lambda k: (round(left[k].distance(spot), 3), k))
-        for path in stitch.sew(left.pop(k), spacing, angle, here, underlay):
-            paths.append(path)
+        part = left.pop(k)
+        for path in stitch.sew(part, spacing, angle, here, underlay):
+            # Only join paths when the new stitch is entirely inside the same shape.
+            if paths and np.linalg.norm(here - path[0]) <= NEAR and part.covers(LineString([here, path[0]])):
+                paths[-1] = np.vstack([paths[-1], path])
+            else:
+                paths.append(path)
             here = path[-1]
     return paths, len(parts) - len(large)
 
@@ -133,30 +152,29 @@ def _pattern(sewn, name):
     pattern.metadata("name", name)
     points = np.vstack([p for _, paths in sewn for p in paths])
     middle = (points.min(axis=0) + points.max(axis=0)) / 2
-    trims = 0
+    rounded = []
+    count = 0
     for index, (color, paths) in enumerate(sewn):
         pattern.add_thread(pystitch.EmbThread("#{:02x}{:02x}{:02x}".format(*color)))
         if index:
-            pattern.color_change()
-        for k, path in enumerate(paths):
-            joined = k and np.linalg.norm(path[0] - paths[k - 1][-1]) <= NEAR
-            follows = k + 1 < len(paths) and np.linalg.norm(paths[k + 1][0] - path[-1]) <= NEAR
-            needle = list(path)
-            if not joined:
-                if k:
-                    pattern.trim()
-                    trims += 1
-                x, y = (path[0] - middle) * 10
-                pattern.move_abs(round(x), round(y))
-                needle = _knot(path[0], path[1]) + needle[1:]
-            if not follows:
-                needle += _knot(path[-1], path[-2])[1:]
-            for x, y in (np.array(needle) - middle) * 10:
-                pattern.stitch_abs(round(x), round(y))
-        if index + 1 < len(sewn):
             pattern.trim()
+            pattern.color_change()
+        stitches = []
+        for k, path in enumerate(paths):
+            if k:
+                pattern.trim()
+            needle = np.vstack([_knot(path[0], path[1]), path[1:], _knot(path[-1], path[-2])[1:]])
+            count += len(needle)
+            if count > MOST_STITCHES:
+                raise ValueError("this design needs more than 200,000 stitches. Make it smaller or increase row spacing")
+            commands = np.rint((needle - middle) * 10).astype(int)
+            pattern.move_abs(*map(int, commands[0]))
+            for x, y in commands:
+                pattern.stitch_abs(int(x), int(y))
+            stitches.append(commands / 10)
+        rounded.append((color, stitches))
     pattern.end()
-    return pattern, trims
+    return pattern, rounded
 
 
 def _preview(sewn):
@@ -224,7 +242,9 @@ def convert(inp, s, out_dir):
     if small:
         notes.append(f"{small} {'detail is' if small == 1 else 'details are'} too small to sew at this size and left out")
 
-    pattern, trims = _pattern(sewn, "design")
+    if s.get("format", "all") in ("all", "vp3") and len(sewn) > 255:
+        raise ValueError("VP3 supports up to 255 colour blocks. Simplify the drawing or choose another format")
+    pattern, sewn = _pattern(sewn, "design")
     points = np.vstack([p for _, paths in sewn for p in paths])
     size = np.ptp(points, axis=0)
     if max(size) > 100:
@@ -240,14 +260,19 @@ def convert(inp, s, out_dir):
             archive.writestr(entry, data)
         for kind in chosen:
             made = os.path.join(out_dir, f"design.{kind}")
-            pystitch.write(pattern, made, {"date": "20000101000000"})      # the same drawing gives the same file
+            options = {"date": "20000101000000"}  # the same drawing gives the same file
+            if kind == "jef":
+                options["trims"] = True
+            pystitch.write(pattern, made, options)
             with open(made, "rb") as f:
                 add(f"design.{kind}", f.read())
             os.remove(made)
         add("preview.svg", _preview(sewn))
         add("threads.csv", listing)
     props = {"width_mm": round(float(size[0]), 1), "height_mm": round(float(size[1]), 1),
-             "stitches": pattern.count_stitches(), "trims": trims, "colors": threads, "files": [f"design.{k}" for k in chosen],
+             "stitches": pattern.count_stitch_commands(pystitch.STITCH),
+             "trims": pattern.count_stitch_commands(pystitch.TRIM),
+             "colors": threads, "files": [f"design.{k}" for k in chosen],
              "format": "zip", "bytes": os.path.getsize(path)}
     if notes:
         props["warnings"] = notes
