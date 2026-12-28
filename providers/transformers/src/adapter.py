@@ -18,6 +18,7 @@ def _model_dir():
     files_dir = os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files")
     return os.path.join(files_dir, MODEL_FILES)
 
+
 def _ensure_windows_username():
     """Provide a username when the isolated Windows runtime omits it."""
     if os.name != "nt":
@@ -34,6 +35,7 @@ def _ensure_windows_username():
     username = ntpath.basename(user_profile.rstrip("\\/"))
 
     os.environ["USERNAME"] = username or "creativeworkshop"
+
 
 def _load_estimator():
     """Load the pinned model once, strictly from the runtime-installed local files."""
@@ -100,10 +102,11 @@ def _normalise_depth(prediction):
 
     return Image.fromarray(pixels)
 
+
 def _estimate(image):
+    processor, model = _load_estimator()
     import torch
 
-    processor, model = _load_estimator()
     inputs = processor(images=image, return_tensors="pt")
     with torch.inference_mode():
         outputs = model(**inputs)
