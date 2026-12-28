@@ -47,6 +47,8 @@ image.analyze.duplicates: Find duplicate photos
 image.analyze.font-identify: Identify a font in an image
 image.color.match: Match colours between photos
 image.composite.border: Add an image border
+image.composite.clean-plate: Make a clean background plate from three photos
+image.composite.merge-exposures: Merge photo exposures for an HDR look
 image.composite.panorama: Stitch photos into a panorama
 image.composite.text: Add text to an image
 image.convert.relief: Turn a photo into a 3D relief or lithophane
@@ -76,14 +78,21 @@ vector.convert.to-svg: Convert artwork to SVG
 vector.icon.to-png-badge: Make a PNG badge from an SVG
 vector.render.raster: Convert SVG to PNG
 video.audio.soundtrack-audit-kit: Check audio levels in a video
+video.composite.green-screen: Replace a green or blue screen
 video.composite.text-overlay: Add text to video
 video.format.to-animation: Convert video to GIF, WebP or APNG
 video.frames.contact-sheet: Create a video contact sheet
 video.reference.director-kit: Analyze a video’s editing, color and sound
+video.restore.clean-up: Clean up grain and flicker in a video
 video.social.spoken-rough-cut-kit: Trim pauses from a spoken video
 video.stabilize.deshake: Stabilize video
 video.subtitle.add-track: Add a subtitle track to a video
 video.subtitle.burn-in: Burn captions into a video
 video.subtitle.generate: Generate video captions and subtitles
+video.timeline.chapters: Add chapters to a video
+video.timeline.freeze-frame: Freeze a video frame
+video.timeline.reverse: Reverse a video or make a boomerang
+video.timeline.slow-motion: Make a slow-motion video
+video.transform.flatten-360: Turn 360° footage into a flat video
 video.transform.reframe-smart: Reframe video to follow a subject
 video.web.playback-kit: Prepare a video for web playback
