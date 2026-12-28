@@ -49,6 +49,13 @@ class SiteSettings(unittest.TestCase):
             with self.subTest(options=options):
                 self.assertIn("does not accept", self.problem(options))
 
+    def test_untyped_numeric_bounds_reject_incomparable_values(self):
+        self.contract["settings"]["dial"] = {"minimum": 0, "maximum": 1}
+        self.assertIsNone(self.problem("--dial 0.5"))
+        for value in ("abc", "true", "null", "[]", "-1", "2", ".nan"):
+            with self.subTest(value=value):
+                self.assertIn("does not accept --dial", self.problem("--dial " + value))
+
     def test_untyped_enum_is_still_checked(self):
         self.contract["settings"]["choice"] = {"enum": [1, 2]}
         self.assertIsNone(self.problem("--choice 2"))

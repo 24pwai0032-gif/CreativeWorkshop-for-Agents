@@ -267,8 +267,11 @@ def example_problem(example, contract, types):
                 value = text if kind == "string" else yaml.safe_load(text)
             except yaml.YAMLError:
                 return f"does not accept {flag} {text}"
-            if (kind in kinds and type(value) not in kinds[kind]) or value not in rule.get("enum", [value]) \
-                    or "minimum" in rule and value < rule["minimum"] or "maximum" in rule and value > rule["maximum"]:
+            if ((kind in kinds and type(value) not in kinds[kind])
+                    or value not in rule.get("enum", [value])
+                    or ("minimum" in rule or "maximum" in rule) and type(value) not in (int, float)
+                    or "minimum" in rule and not value >= rule["minimum"]
+                    or "maximum" in rule and not value <= rule["maximum"]):
                 return f"does not accept {flag} {text}"
     for name, port in inputs.items():
         if name not in files:
