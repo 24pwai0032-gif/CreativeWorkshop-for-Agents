@@ -4575,5 +4575,76 @@ class AutoClipTests(unittest.TestCase):
         self.assertFalse(self.probe(kept["path"])["has_audio"])
 
 
+class FreezeFrameTests(unittest.TestCase):
+    """Every picture is one flat shade that grows with time, so the hold can be read back."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def counting(self):
+        return self.clip("count.mp4", "-f", "lavfi", "-i", "color=black:s=64x48:d=2:r=10,geq=lum=30+10*N:cb=90:cr=160",
+                         "-f", "lavfi", "-i", "sine=f=440:d=2", "-pix_fmt", "yuv420p")
+
+    def freeze(self, path, **settings):
+        return adapter.video_timeline_freeze_frame(path, settings, tempfile.mkdtemp(dir=self.dir))["video"]
+
+    def shades(self, path):
+        return [picture[0][1] for picture in self.pixels(path, 1, 1)]
+
+    def test_the_picture_stands_and_the_video_goes_on_without_a_jump(self):
+        path = self.counting()
+        plain = self.shades(path)
+        self.assertEqual(len(plain), 20)
+        for at, still in ((0.5, 5), (0, 0), (-1, 19), (1.95, 19)):
+            with self.subTest(at=at):
+                made = self.freeze(path, at=at, hold=1)
+                shades = self.shades(made["path"])
+                wanted = plain[:still] + [plain[still]] * 10 + plain[still + 1:]
+                self.assertEqual(len(shades), 29)
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(shades, wanted)), 4)
+                self.assertEqual(made["props"]["held_at"], still / 10)
+
+    def test_the_sound_pauses_with_the_picture(self):
+        made = self.freeze(self.counting(), at=0.5, hold=1)
+        data = array.array("h", subprocess.run([FFMPEG, "-v", "error", "-i", made["path"], "-ac", "1", "-ar", "8000",
+                                                "-f", "s16le", "-"], capture_output=True, check=True).stdout)
+        loud = [n / 10 for n in range(len(data) // 800) if max(map(abs, data[n * 800:n * 800 + 800])) > 1500]
+        self.assertTrue({0.1, 0.3, 1.7, 2.2} <= set(loud), loud)
+        self.assertFalse({0.7, 0.9, 1.1, 1.3} & set(loud), loud)
+
+    def test_zoom_and_gray_only_change_the_hold(self):
+        path = self.clip("marks.mp4", "-f", "lavfi", "-i", "color=0x2040c0:s=160x120:d=1:r=10", "-vf",
+                         "drawbox=x=60:y=40:w=40:h=40:color=0xe0a020:t=fill", "-pix_fmt", "yuv420p")
+        made = self.freeze(path, at=0.5, hold=1, zoom=2, gray=True)
+        pictures = self.pixels(made["path"], 16, 12)
+        self.assertEqual(len(pictures), 19)
+
+        def inside(picture):
+            return sum(pixel[0] > 110 for pixel in picture)
+        self.assertGreater(inside(pictures[14]), 2.5 * inside(pictures[5]))
+        self.assertLess(max(max(p[:3]) - min(p[:3]) for p in pictures[10]), 12)
+        self.assertGreater(max(pictures[17][0][:3]) - min(pictures[17][0][:3]), 100)
+
+    def test_a_silent_video_and_a_time_after_the_end(self):
+        path = self.clip("silent.mp4", "-f", "lavfi", "-i", "color=red:s=64x48:d=1:r=10", "-pix_fmt", "yuv420p")
+        self.assertFalse(self.freeze(path)["props"]["has_audio"])
+        with self.assertRaisesRegex(adapter.Stop, "ends at 1.00 s"):
+            self.freeze(path, at=3)
+
+
 if __name__ == "__main__":
     unittest.main()
