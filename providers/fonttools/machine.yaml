@@ -64,8 +64,9 @@ bindings:
   - font.merge.combine@1
   - font.subset.characters@1
   - vector.convert.icon-font@1
+  - vector.path.simplify@1
 
-version: 0.4.1
+version: 0.5.0
 status: experimental
 license: Apache-2.0
 maintainers: []
