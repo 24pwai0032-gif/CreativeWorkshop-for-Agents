@@ -8,6 +8,9 @@ import zipfile
 import imagehash
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import duplicates as album  # noqa: E402
+
 PROVIDER = "imagehash"
 
 
@@ -135,10 +138,23 @@ def duplicates(inp, s, out_dir):
     return {"report": {"path": path, "format": "json", "props": {"images": len(photos), "groups": len(groups)}}}
 
 
+def find_duplicates(inp, s, out_dir):
+    report, unique = album.find(inp, s, out_dir, _visible_image)
+    out = os.path.join(out_dir, "duplicates.json")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    numbers = {key: report[key] for key in ("photos", "unique", "copies", "bytes_saved")}
+    return {"report": {"path": out, "format": "json", "props": numbers},
+            "unique": {"path": unique, "format": "zip", "props": {"files": report["unique"]}}}
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap == "image.analyze.duplicates":
         return {"outputs": duplicates(params["inputs"]["archive"]["path"], params.get("settings") or {}, params["output_dir"])}
+    if cap == "image.analyze.find-duplicates":
+        return {"outputs": find_duplicates(params["inputs"]["photos"]["path"], params.get("settings") or {},
+                                           params["output_dir"])}
     if cap != "image.analyze.perceptual-hash":
         raise LookupError(cap)
     return {"outputs": perceptual_hash(params["inputs"]["image"]["path"],
@@ -147,7 +163,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": getattr(imagehash, "__version__", "5.0.3"),
-            "bindings": ["image.analyze.perceptual-hash@1", "image.analyze.duplicates@1"]}
+            "bindings": ["image.analyze.find-duplicates@1", "image.analyze.perceptual-hash@1", "image.analyze.duplicates@1"]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}

@@ -20,6 +20,7 @@ entry: src/adapter.py
 fusable: false
 
 bindings:
+  - image.analyze.find-duplicates@1
   - image.analyze.perceptual-hash@1
   - image.analyze.duplicates@1
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from random import Random
 
 from PIL import ExifTags, Image, ImageDraw, ImageOps
 
@@ -148,6 +149,95 @@ class ImageHashTests(unittest.TestCase):
             "inputs": {"image": {"path": IMG, "format": "png"}}, "output_dir": self.tmp,
         }})[0]
         self.assertIn("4, 8, 16", res["error"]["message"])
+
+
+class FindDuplicatesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def scene(seed, tint=(0, 0, 0)):
+        """A picture of soft shapes that is different for every seed."""
+        random, image = Random(seed), Image.new("RGB", (480, 360), (120, 150, 180))
+        draw = ImageDraw.Draw(image)
+        for _ in range(14):
+            x, y, size = random.randrange(420), random.randrange(300), random.randrange(50, 200)
+            draw.ellipse((x, y, x + size, y + size), fill=tuple(min(255, random.randrange(200) + t) for t in tint))
+        return image
+
+    @staticmethod
+    def saved(image, kind="PNG", **options):
+        data = io.BytesIO()
+        image.save(data, kind, **options)
+        return data.getvalue()
+
+    def find(self, files, **settings):
+        path = os.path.join(self.tmp, "photos.zip")
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "image.analyze.find-duplicates@1", "inputs": {"photos": {"path": path}}, "settings": settings,
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        outputs = reply["result"]["outputs"]
+        with open(outputs["report"]["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        with zipfile.ZipFile(outputs["unique"]["path"]) as archive:
+            return report, {name: archive.read(name) for name in archive.namelist()}
+
+    def test_copies_in_other_sizes_formats_and_folders_are_one_photo(self):
+        photo = self.scene(1)
+        best = self.saved(photo)
+        report, unique = self.find({
+            "trip/IMG_1.png": best, "trip/IMG_1 (1).png": best, "chat/small.jpg": self.saved(photo.resize((240, 180)), "JPEG"),
+            "web/photo.webp": self.saved(photo, "WEBP", quality=60), "squeezed.jpg": self.saved(photo, "JPEG", quality=15),
+            "other.png": self.saved(self.scene(2))})
+        self.assertEqual((report["photos"], report["unique"], report["copies"]), (6, 2, 4))
+        group, = report["groups"]
+        self.assertIn(group["keep"], ("trip/IMG_1.png", "trip/IMG_1 (1).png"))
+        self.assertEqual([copy["file"] for copy in group["copies"] if copy["exact"]],
+                         [name for name in ("trip/IMG_1.png", "trip/IMG_1 (1).png") if name != group["keep"]])
+        self.assertEqual(set(unique), {group["keep"], "other.png"})
+        self.assertEqual(unique[group["keep"]], best)       # the kept file is untouched
+        self.assertEqual(report["bytes_saved"], sum(copy["bytes"] for copy in group["copies"]))
+
+    def test_different_photos_stay_apart(self):
+        report, unique = self.find({f"{seed}.png": self.saved(self.scene(seed)) for seed in range(25)})
+        self.assertEqual((report["unique"], report["groups"], len(unique)), (25, [], 25))
+
+    def test_one_product_in_two_colours_is_two_photos(self):
+        shirt = Image.new("L", (300, 300), 0)
+        ImageDraw.Draw(shirt).polygon([(60, 60), (240, 60), (210, 260), (90, 260)], fill=255)
+        photos = {}
+        for name, color in (("red", (170, 20, 20)), ("blue", (20, 60, 170))):
+            image = Image.new("RGB", (300, 300), "white")
+            image.paste(color, (0, 0), shirt)
+            photos[f"{name}.png"] = self.saved(image)
+        self.assertEqual(self.find(photos)[0]["unique"], 2)
+
+    def test_a_photo_turned_by_its_camera_note_is_the_same_photo(self):
+        photo, exif = self.scene(3), Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        report, _ = self.find({"computer.png": self.saved(photo),
+                               "phone.jpg": self.saved(photo.rotate(90, expand=True), "JPEG", exif=exif, quality=90)})
+        self.assertEqual(report["unique"], 1)
+
+    def test_other_files_are_listed_and_hidden_ones_ignored(self):
+        report, unique = self.find({"a.png": self.saved(self.scene(4)), "notes.txt": b"hello", "broken.jpg": b"not a photo",
+                                    "__MACOSX/._a.png": b"x", ".hidden.png": b"x"})
+        self.assertEqual(report["skipped"], [{"file": "notes.txt", "reason": "not a picture"},
+                                             {"file": "broken.jpg", "reason": "cannot be read"}])
+        self.assertEqual(list(unique), ["a.png"])
+        self.assertIn("no pictures", self.find({"notes.txt": b"hello"})[0])
+
+    def test_the_same_zip_gives_the_same_files(self):
+        photos = {f"{seed}.png": self.saved(self.scene(seed)) for seed in (5, 6)}
+        self.assertEqual(self.find(photos), self.find(photos))
 
 
 if __name__ == "__main__":
