@@ -1,6 +1,7 @@
 """Provider tests for fontTools adapter."""
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -8,14 +9,17 @@ import sys
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
+import pathops
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.areaPen import AreaPen
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.svgLib.path import parse_path
 from fontTools.ttLib import TTCollection, TTFont, newTable
 from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
@@ -717,6 +721,78 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("must look like", self.combine(latin, self.drawn("More", {"B": 5}), unicodes="arabic"))
         variable = self.drawn("Flex", {"B": 500}, axes=[("wght", 100, 400, 900, "Weight")])
         self.assertIn("font.instance.static", self.combine(latin, variable))
+
+
+class OffsetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_on(self, *drawings, **settings):
+        """The painted parts of the result as (outline, attributes), bottom to top, and the facts about it."""
+        inputs = {}
+        for port, body in zip(("vector", "other"), drawings):
+            path = os.path.join(self.tmp, port + ".svg")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">{body}</svg>')
+            inputs[port] = {"path": path}
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "vector.path.offset@1", "settings": settings, "inputs": inputs, "output_dir": self.tmp}}) + "\n"
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=line, capture_output=True,
+                                          text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        out = reply["result"]["outputs"]["vector"]
+        self.root = ET.parse(out["path"]).getroot()
+        parts = []
+        for element in self.root.iter("{http://www.w3.org/2000/svg}path"):
+            path = pathops.Path()
+            parse_path(element.get("d"), path.getPen(glyphSet=None))
+            parts.append((path, element.attrib))
+        return parts, out["props"]
+
+    def test_a_border_has_the_exact_width(self):
+        circle, square = '<circle cx="50" cy="50" r="30"/>', '<rect x="30" y="30" width="40" height="40"/>'
+        for drawing, settings, area in (
+                (circle, {"distance": 5}, math.pi * 35 ** 2), (circle, {"distance": -5}, math.pi * 25 ** 2),
+                (square, {"distance": 5, "corners": "miter"}, 50 ** 2),
+                (square, {"distance": 5}, 40 ** 2 + 4 * 40 * 5 + math.pi * 25),
+                (square, {"distance": 5, "corners": "bevel"}, 50 ** 2 - 4 * 25 / 2)):
+            with self.subTest(drawing=drawing, settings=settings):
+                ((shape, look),), _ = self.run_on(drawing, keep_drawing=False, **settings)
+                self.assertAlmostEqual(abs(shape.area), area, delta=area * 0.003)
+                self.assertEqual(look["fill"], "#ffffff")
+
+    def test_the_border_is_behind_everything_visible(self):
+        drawing = ('<circle cx="30" cy="50" r="15" fill="none" stroke="#c00" stroke-width="6"/><path d="M60 50H95" stroke="#00c" '
+                   'stroke-width="4"/>')
+        parts, props = self.run_on(drawing, distance=4)
+        border = parts[0][0]
+        self.assertEqual((parts[0][1]["id"], len(parts), props["shapes"]), ("outline", 3, 1))
+        for x, y, inside in ((30, 50, True), (9, 50, True), (7, 50, False), (70, 55, True), (70, 57, False), (54, 50, False)):
+            self.assertEqual(border.contains((x, y)), inside, (x, y))
+        ring, _ = self.run_on(drawing, distance=4, fill_holes=False)
+        self.assertFalse(ring[0][0].contains((30, 50)))
+        self.assertEqual(len(list(self.run_on(drawing, distance=9)[0][0][0].contours)), 1)        # the two borders have joined
+
+    def test_the_page_grows_and_a_cut_line_is_only_a_line(self):
+        parts, props = self.run_on('<rect width="100" height="100"/>', distance=10, show="line", color="#f0f", keep_drawing=False)
+        self.assertEqual((self.root.get("viewBox"), props["width"]), ("-10 -10 120 120", 120))
+        self.assertEqual({key: value for key, value in parts[0][1].items() if key != "d"},
+                         {"id": "outline", "fill": "none", "stroke": "#f0f", "stroke-width": "0.5"})
+        self.run_on('<rect x="40" y="40" width="9" height="9"/>', distance=3)
+        self.assertEqual(self.root.get("viewBox"), "0 0 100 100")
+
+    def test_each_shape_keeps_its_colour_and_thin_ones_vanish(self):
+        drawing = ('<rect x="10" y="10" width="20" height="20" fill="#c00" fill-opacity="0.5"/><circle cx="70" cy="70" r="10" fill="#00c"/>'
+                   '<path d="M10 90H90" stroke="#0c0" stroke-width="2"/>')
+        parts, props = self.run_on(drawing, apply="each-shape", distance=-2)
+        self.assertEqual([look["fill"] for _, look in parts], ["#cc0000", "#0000cc"])
+        self.assertEqual((props["vanished"], parts[0][1]["fill-opacity"]), (1, "0.5"))
+        self.assertAlmostEqual(abs(parts[0][0].area), 16 ** 2, delta=1)
+        self.assertEqual(len(self.run_on(drawing, apply="each-shape", distance=2)[0]), 3)
+        self.assertIn("nothing is left", self.run_on('<path d="M10 90H90" stroke="red" stroke-width="2"/>', distance=-3)[0])
+        self.assertIn("distance is 0", self.run_on(drawing, distance=0)[0])
 
 
 if __name__ == "__main__":
