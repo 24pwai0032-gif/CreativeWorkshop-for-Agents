@@ -719,5 +719,87 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("font.instance.static", self.combine(latin, variable))
 
 
+class FontCompareTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def font(self, name, widths, em=1000, shift=0, ascent=0.8, kern=False, version="1.0"):
+        """A font of plain blocks, given as character: width in shares of the em."""
+        path, builder = os.path.join(self.tmp, name), FontBuilder(em)
+        glyphs = {".notdef": 0.5, **{f"u{ord(char):X}": width for char, width in widths.items()}}
+        builder.setupGlyphOrder(list(glyphs))
+        builder.setupCharacterMap({ord(char): f"u{ord(char):X}" for char in widths})
+        drawn = {}
+        for glyph, width in glyphs.items():
+            pen = TTGlyphPen(None)
+            for i, (x, y) in enumerate(((0.05, 0), (width - 0.05, 0), (width - 0.05, 0.5 + (shift if glyph == "u42" else 0)))):
+                (pen.lineTo if i else pen.moveTo)((round(x * em), round(y * em)))
+            pen.closePath()
+            drawn[glyph] = pen.glyph()
+        builder.setupGlyf(drawn)
+        builder.setupHorizontalMetrics({glyph: (round(width * em), round(0.05 * em)) for glyph, width in glyphs.items()})
+        builder.setupHorizontalHeader(ascent=round(ascent * em), descent=round(-0.2 * em))
+        builder.setupNameTable({"familyName": "Blocks", "styleName": "Regular", "version": f"Version {version}"})
+        builder.setupOS2(sTypoAscender=round(0.8 * em), usWinAscent=round(0.8 * em))
+        builder.setupPost()
+        if kern:
+            addOpenTypeFeaturesFromString(builder.font, "feature kern { pos u41 u42 -50; } kern;")
+        builder.save(path)
+        return path
+
+    def compare(self, one, two, **settings):
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "font.inspect.compare@1", "settings": settings, "output_dir": self.tmp,
+            "inputs": {"font": {"path": one}, "other": {"path": two}}}}) + "\n"
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=line, capture_output=True,
+                                          text=True, encoding="utf-8").stdout)
+        with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            return json.load(f)
+
+    PLAIN = {"A": 0.6, "B": 0.55, "C": 0.5, "é": 0.5}
+
+    def test_the_same_font_in_other_units_and_formats_has_not_changed(self):
+        one = self.font("one.ttf", self.PLAIN)
+        for other in (self.font("fine.ttf", self.PLAIN, em=2000), one):
+            report = self.compare(one, other)
+            self.assertTrue(report["same_layout"])
+            self.assertEqual(report["advice"], ["Text will look and break as before."])
+            self.assertEqual(set(report["facts"]) - {"units_per_em"}, set())
+        web = os.path.join(self.tmp, "web.woff2")
+        with TTFont(one) as font:
+            font.flavor = "woff2"
+            font.save(web)
+        self.assertTrue(self.compare(one, web)["same_layout"])
+
+    def test_new_missing_wider_and_redrawn_characters(self):
+        old = self.font("old.ttf", self.PLAIN)
+        new = self.font("new.ttf", {"A": 0.65, "B": 0.55, "C": 0.5, "Ж": 0.7}, shift=0.1, version="2.0")
+        report = self.compare(old, new)
+        self.assertEqual(report["characters"], {"before": 4, "after": 4, "removed": 1, "added": 1, "new_width": 1, "redrawn": 2})
+        self.assertEqual((report["removed"][0]["character"], report["added"][0]["name"]), ("é", "Cyrillic capital letter zhe"))
+        self.assertEqual(report["new_width"][0], {"character": "A", "code": "U+0041", "name": "Latin capital letter a",
+                                                  "before": 0.6, "after": 0.65})
+        self.assertEqual([row["character"] for row in report["redrawn"]], ["A", "B"])
+        self.assertFalse(report["same_layout"])
+        self.assertEqual(len(report["advice"]), 2)
+        self.assertEqual(report["facts"], {"version": {"before": "Version 1.0", "after": "Version 2.0"}})
+
+    def test_a_redrawn_letter_at_the_same_width_keeps_the_layout(self):
+        report = self.compare(self.font("old.ttf", self.PLAIN), self.font("new.ttf", self.PLAIN, shift=0.1))
+        self.assertTrue(report["same_layout"])
+        self.assertIn("1 characters were redrawn at the same width", report["advice"][0])
+        self.assertEqual(self.compare(os.path.join(self.tmp, "old.ttf"), os.path.join(self.tmp, "new.ttf"),
+                                      tolerance=10)["characters"]["redrawn"], 0)
+
+    def test_line_height_and_kerning(self):
+        old = self.font("old.ttf", self.PLAIN, kern=True)
+        report = self.compare(old, self.font("new.ttf", self.PLAIN, ascent=0.9))
+        self.assertEqual(report["line_height"], {"ascent": {"before": 0.8, "after": 0.9}})
+        self.assertEqual(report["features"], {"removed": ["kern (kerning)"], "added": []})
+        self.assertFalse(report["same_layout"])
+        self.assertEqual(len(report["advice"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
