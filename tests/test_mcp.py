@@ -154,6 +154,13 @@ class Tools(unittest.TestCase):
         data, _ = self.call("search", query="PNG to JPG", limit=1)
         self.assertEqual([b["id"] for b in data["blocks"]], ["image.format.convert"])
 
+    def test_search_treats_markdown_and_md_as_the_same_format(self):
+        # md and markdown are both Document extensions; a conversion must be found either way.
+        for query in ("pdf to markdown", "md to pdf", "docx to markdown"):
+            data, error = self.call("search", query=query)
+            self.assertFalse(error, query)
+            self.assertTrue(data["blocks"], f"no converter found for {query!r}")
+
     def test_search_types_ignore_case_and_reject_unknown_names(self):
         self.assertEqual(self.call("search", in_type="image", out_type="VECTOR"),
                          self.call("search", in_type="Image", out_type="Vector"))

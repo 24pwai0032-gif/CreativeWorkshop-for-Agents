@@ -325,7 +325,7 @@ def _request(text):
     return groups
 
 
-ALIASES = {"jpg": "jpeg", "tif": "tiff", "word": "docx"}
+ALIASES = {"jpg": "jpeg", "tif": "tiff", "word": "docx", "markdown": "md"}
 
 
 def _conversion(text):
