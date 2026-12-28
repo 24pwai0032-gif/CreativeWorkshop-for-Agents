@@ -1,4 +1,5 @@
 """svglib provider: speaks provider-protocol@1 for vector SVG to PDF conversion."""
+import copy
 import importlib.metadata
 import json
 import os
@@ -8,14 +9,33 @@ import tempfile
 import unicodedata
 
 from reportlab.graphics import renderPDF
-from reportlab.graphics.shapes import Group, getPointsBounds, getRectsBounds
-from reportlab.graphics.transform import transformPoints
-from reportlab.pdfbase import pdfmetrics
+from reportlab.graphics.shapes import DirectDraw, Group, Rect, String, getPointsBounds, getRectsBounds
+from reportlab.graphics.transform import inverse, mmult, transformPoints
+from reportlab.lib.colors import Color
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfdoc, pdfmetrics
 from reportlab.pdfgen import textobject
 from reportlab.pdfgen.canvas import Canvas
+from svglib import svglib
 from svglib.svglib import SvgRenderer, load_svg_file
 
 PROVIDER = "svglib"
+
+
+class GradientColor(Color):
+    """Stands for a gradient wherever ReportLab expects a colour."""
+
+    def __init__(self, gradient, alpha=1):
+        super().__init__(0, 0, 0, alpha)
+        self.gradient = gradient
+
+    def __eq__(self, other):
+        return self is other
+
+    def __ne__(self, other):
+        return self is not other
+
+    __hash__ = object.__hash__
 
 
 def _checked_canvas(missing):
@@ -40,8 +60,73 @@ def _checked_canvas(missing):
             return super()._formatText(text)
 
     class CheckedCanvas(Canvas):
+        text_gradient = None
+
         def beginText(self, x=0, y=0, direction=None):
             return CheckedText(self, x, y, direction=direction)
+
+        def drawImage(self, image, x, y, width=None, height=None, mask=None, **options):
+            # ReportLab leaves out the transparency of a picture unless it is asked for it.
+            return super().drawImage(image, x, y, width, height, mask or "auto", **options)
+
+        def drawInlineImage(self, image, x, y, width=None, height=None, **options):
+            return self.drawImage(ImageReader(image), x, y, width, height, **options)
+
+        def setStrokeColor(self, color, alpha=None):
+            if isinstance(color, GradientColor):
+                self._code.append(f"/Pattern CS /{self._pattern(color.gradient)} SCN")
+            else:
+                super().setStrokeColor(color, alpha)
+
+        def drawString(self, x, y, text, mode=None, **options):
+            if not self.text_gradient:
+                return super().drawString(x, y, text, mode=mode, **options)
+            super().drawString(x, y, text, mode=7, **options)    # 7: paint only inside the letters
+            self.transform(*self.text_gradient._transform)
+            _paint(self, self.text_gradient, self.text_gradient._rl_colors)
+
+        def _shading(self, gradient, colors):
+            _paint(self, gradient, colors)
+            return pdfdoc.PDFObjectReference(self._code.pop().split()[0][1:])   # was "/name sh"
+
+        def _pattern(self, gradient):
+            """ReportLab only fills an area with a gradient. As a pattern it can colour outlines too."""
+            return self._own_resource("Pattern", pdfdoc.PDFDictionary({
+                "PatternType": 2, "Shading": self._shading(gradient, gradient._rl_colors),
+                "Matrix": pdfdoc.PDFArray(list(mmult(self._currentMatrix, gradient._transform or UNCHANGED)))}))
+
+        def fade(self, gradient, bounds):
+            """Let whatever is drawn next inside the bounds shine through as much as the gradient's colours do."""
+            opacities = [Color(c.alpha, c.alpha, c.alpha) for c in gradient._rl_colors]
+            matrix = " ".join(pdfdoc.fp_str(number) for number in gradient._transform or UNCHANGED)
+            mask = pdfdoc.PDFStream(pdfdoc.PDFDictionary({
+                "Type": pdfdoc.PDFName("XObject"), "Subtype": pdfdoc.PDFName("Form"), "BBox": pdfdoc.PDFArray(list(bounds)),
+                "Group": pdfdoc.PDFDictionary({"S": pdfdoc.PDFName("Transparency"), "CS": pdfdoc.PDFName("DeviceRGB")}),
+                "Resources": pdfdoc.PDFDictionary({"Shading": pdfdoc.PDFDictionary({"S": self._shading(gradient, opacities)})})}),
+                f"{matrix} cm /S sh")
+            name = self._own_resource("ExtGState", pdfdoc.PDFDictionary({"SMask": pdfdoc.PDFDictionary({
+                "S": pdfdoc.PDFName("Luminosity"), "G": self._doc.Reference(mask)})}))
+            self._code.append(f"/{name} gs")
+
+        def _own_resource(self, kind, value):
+            own = self.__dict__.setdefault("_own", {"Pattern": {}, "ExtGState": {}})[kind]
+            name = f"Own{len(own)}"
+            own[name] = value
+            return name
+
+        def _setShadingUsed(self, page):
+            """ReportLab fills in the resources of a page here, and has no place for these."""
+            super()._setShadingUsed(page)
+            check, own = page.check_format, self.__dict__.get("_own", {})
+
+            def check_format(document):
+                check(document)
+                for kind, values in own.items():
+                    if values:
+                        listed = getattr(page.Resources, kind, None)
+                        setattr(page.Resources, kind, pdfdoc.PDFDictionary({**(listed.dict if listed else {}), **values}))
+
+            page.check_format = check_format
 
     return CheckedCanvas
 
@@ -49,6 +134,205 @@ def _checked_canvas(missing):
 def _require_drawn(missing):
     if missing:
         raise ValueError(f"the PDF fonts cannot draw these characters: {''.join(sorted(missing))!r}. Choose a font-family that has them, or convert the text to paths")
+
+
+UNCHANGED = (1, 0, 0, 1, 0, 0)
+
+
+def _paint(canvas, gradient, colors):
+    if isinstance(gradient, svglib.LinearGradientShape):
+        canvas.linearGradient(gradient._x0, gradient._y0, gradient._x1, gradient._y1, colors, gradient._positions, True)
+    else:
+        canvas.radialGradient(gradient._cx, gradient._cy, gradient._r, colors, gradient._positions, True)
+
+
+def _fades(gradient):
+    return any(color.alpha != 1 for color in gradient._rl_colors)
+
+
+def _fill_with_gradient(shape, renderer):
+    """svglib ignores the opacity of the colours, and paints the shape black before the gradient."""
+    canvas = renderer._canvas
+    path = svglib._shape_to_pdf_path(canvas, shape._clip_shape)
+    if not path:
+        return
+    canvas.saveState()
+    canvas.clipPath(path, fill=0, stroke=0)
+    canvas.setFillAlpha(shape._alpha)
+    if _fades(shape):
+        canvas.fade(shape, shape.getBounds())
+    if shape._transform:
+        canvas.transform(*shape._transform)
+    _paint(canvas, shape, shape._rl_colors)
+    canvas.restoreState()
+
+
+svglib.LinearGradientShape.drawDirectly = svglib.RadialGradientShape.drawDirectly = _fill_with_gradient
+
+
+class WithGradient(DirectDraw):
+    """Text with a gradient, or an outline whose gradient lets something shine through."""
+
+    def __init__(self, shape, color):
+        self._shape, self._gradient = shape, color.gradient
+
+    def getBounds(self):
+        return self._shape.getBounds()
+
+    def drawDirectly(self, renderer):
+        canvas = renderer._canvas
+        canvas.saveState()
+        if _fades(self._gradient):
+            x0, y0, x1, y1 = _ink_bounds(self._shape)
+            room = 10 * getattr(self._shape, "strokeWidth", 0) + getattr(self._shape, "fontSize", 0)    # for sharp corners and accents
+            canvas.fade(self._gradient, (x0 - room, y0 - room, x1 + room, y1 + room))
+        if isinstance(self._shape, String):
+            canvas.text_gradient = self._gradient
+        renderer.drawNode(self._shape)
+        canvas.text_gradient = None
+        canvas.restoreState()
+
+
+def _separate_gradients(group):
+    """What lets something shine through is drawn on its own, so that it does not affect anything else."""
+    for i, item in enumerate(group.contents):
+        if isinstance(item, Group):
+            _separate_gradients(item)
+        elif isinstance(item, String):
+            if isinstance(item.fillColor, GradientColor):
+                text = copy.copy(item)
+                text.fillColor = Color(0, 0, 0, item.fillColor.alpha)
+                group.contents[i] = WithGradient(text, item.fillColor)
+        elif isinstance(getattr(item, "strokeColor", None), GradientColor) and _fades(item.strokeColor.gradient):
+            parts = [WithGradient(item, item.strokeColor)]
+            if getattr(item, "fillColor", None):
+                inside, item.fillColor = copy.copy(item), None
+                inside.strokeColor = None
+                parts.insert(0, inside)
+            group.contents[i] = Group(*parts)
+
+
+def _leaves(item, matrix=UNCHANGED):
+    """The shapes and texts in an item: the list each one is in, its place in it, and how it is moved."""
+    for i, child in enumerate(item.contents):
+        if isinstance(child, Group):
+            yield from _leaves(child, mmult(matrix, child.transform))
+        elif not getattr(child, "isClipPath", 0):
+            yield item.contents, i, child, matrix
+
+
+EFFECTS = {
+    "filter": r"(?:blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia)\(",
+    "mix-blend-mode": r"(?:multiply|screen|overlay|darken|lighten|color|hard-light|soft-light|difference|exclusion|hue|saturation|luminosity|plus-)",
+}
+
+
+def _reference(value):
+    found = re.match(r"""\s*url\(\s*["']?#([^)"']+)""", value or "")
+    return found and found[1].strip()
+
+
+def _shows_nothing(effect):
+    """Design tools write a filter for a blurred background, which no viewer draws."""
+    def idle(step):
+        name = step.tag.rpartition("}")[2]
+        return (name in ("feBlend", "feComposite") or name == "feFlood" and step.get("flood-opacity") == "0"
+                or name == "feGaussianBlur" and step.get("in", "").startswith("BackgroundImage"))
+
+    return all(idle(step) for step in effect if isinstance(step.tag, str))
+
+
+class Renderer(SvgRenderer):
+    """svglib leaves out the gradients of outlines and text, and shadows and other effects, without a warning.
+
+    It also forgets a shape's own transform when it fills it, and fills the clip path of a shape that has one.
+    """
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        apply_style, self._text_nodes = self.shape_converter.applyStyleOnShape, {}
+
+        def remember_node(shape, node, *more, **options):
+            if isinstance(shape, String):
+                self._text_nodes[id(shape)] = shape, node
+            return apply_style(shape, node, *more, **options)
+
+        self.shape_converter.applyStyleOnShape = remember_node
+
+    def renderNode(self, node, parent=None):
+        self.attrConverter.findAttr(node, "display")    # applies the style sheet to the node
+        for name, effect in EFFECTS.items():
+            value = node.attrib.get(name, "")
+            steps = _reference(value) and node.etree_element.getroottree().xpath("//*[@id=$id]", id=_reference(value))
+            if (re.match(rf"\s*{effect}", value) or steps and not _shows_nothing(steps[0])) and not self._is_hidden(node):
+                raise ValueError(f"the PDF cannot show this SVG's {name} correctly. Use vector.render.raster for a picture instead")
+        super().renderNode(node, parent)
+
+    def _is_hidden(self, node):
+        return node is not None and (node.attrib.get("display") == "none" or self._is_hidden(node.parent))
+
+    def _gradient_color(self, bounds, gradient):
+        x0, x1, y0, y1 = *sorted(bounds[::2]), *sorted(bounds[1::2])    # a line can start at any end
+        if gradient.get("gradientUnits", "objectBoundingBox") == "objectBoundingBox" and (x0 == x1 or y0 == y1):
+            return None     # as in browsers: a flat line has no box to stretch the gradient over
+        stand_in = Rect(x0, y0, x1 - x0, y1 - y0, fillColor=None)
+        painted = super()._apply_gradient_fill(stand_in, gradient)
+        # a gradient without any length is its last colour, or nothing
+        return stand_in.fillColor if painted is stand_in else GradientColor(painted.contents[0])
+
+    def _color_text(self, node, item):
+        """Every piece of text is turned upright on its own. The gradient runs through all of them."""
+        own = Group()
+        self.shape_converter.applyTransformOnGroup(self.attrConverter.getTransform(node), own)
+        if own.transform[0] * own.transform[3] == own.transform[1] * own.transform[2]:
+            return
+        pieces = [(piece, mmult(inverse(own.transform), matrix)) for _, _, piece, matrix in _leaves(Group(item))]
+        bounds = getRectsBounds([Group(piece, transform=matrix).getBounds() for piece, matrix in pieces]) if pieces else None
+        for piece, matrix in pieces:
+            _, styled = self._text_nodes.get(id(piece), (piece, node))
+            gradient = self._resolve_gradient(_reference(self.attrConverter.findAttr(styled, "fill")))
+            if gradient and gradient["stops"]:
+                piece.fillColor = self._gradient_color(bounds, gradient)
+                if isinstance(piece.fillColor, GradientColor):
+                    moved = copy.copy(piece.fillColor.gradient)
+                    moved._transform = mmult(inverse(matrix), moved._transform or UNCHANGED)
+                    opacity = self.attrConverter.convertOpacity(self.attrConverter.findAttr(styled, "fill-opacity") or "1")
+                    piece.fillColor = GradientColor(moved, opacity * self.attrConverter.findOpacity(styled))
+
+    def _apply_solid_stroke(self, node, item):
+        super()._apply_solid_stroke(node, item)
+        shapes = [shape for _, _, shape, _ in _leaves(Group(item))]
+        if any(isinstance(shape, String) for shape in shapes):
+            return self._color_text(node, item)
+        gradient = self._resolve_gradient(_reference(self.attrConverter.findAttr(node, "stroke")))
+        if gradient and len(gradient["stops"]) > 1:
+            if len(shapes) == 2:    # svglib draws the inside of an open line as a closed copy without an outline
+                del shapes[0]
+            for shape in shapes:
+                if getattr(shape, "strokeWidth", 0) and shape.getBounds():
+                    color = self._gradient_color(shape.getBounds(), gradient)
+                    if color:
+                        svglib._set_stroke(shape, color)
+
+    def _apply_gradient_fill(self, item, gradient):
+        whole = Group(item)
+        for contents, i, shape, _ in _leaves(whole):
+            if svglib._find_clip_shape(shape):
+                contents[i] = super()._apply_gradient_fill(shape, gradient)
+                break
+        return whole.contents[0]
+
+
+svglib.SvgRenderer = Renderer    # also for an SVG inside the SVG
+
+
+def _clear_fill(item, clear=svglib._clear_fill):
+    """svglib does this before it paints a gradient. Text already has its colours."""
+    if not any(isinstance(shape, String) for _, _, shape, _ in _leaves(Group(item))):
+        clear(item)
+
+
+svglib._clear_fill = _clear_fill
 
 
 def _ink_bounds(shape):
@@ -137,9 +421,10 @@ def convert_pdf(inp, s, out_dir):
         for name in ("width", "height"):
             if root.get(name, "").strip().endswith("%"):
                 del root.attrib[name]
-    drawing = SvgRenderer(inp).render(root)
+    drawing = Renderer(inp).render(root)
     if not (drawing.width and drawing.height):
         _size_to_content(drawing)
+    _separate_gradients(drawing)
     out = os.path.join(out_dir, "vector.pdf")
     missing = set()
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:

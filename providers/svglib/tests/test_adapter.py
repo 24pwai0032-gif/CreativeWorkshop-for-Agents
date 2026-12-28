@@ -1,13 +1,17 @@
 """Provider tests for svglib adapter."""
+import base64
 from io import BytesIO
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
+from PIL import Image
 from reportlab.pdfgen import textobject
 
 from svglib.svglib import svg2rlg
@@ -74,6 +78,129 @@ class SvglibTests(unittest.TestCase):
         for tag, inside, use in (("mask", box, 'mask="url(#a)"'), ("pattern", box, 'fill="red"'),
                                  ("clipPath", '<circle r="5"/>', 'clip-path="url(#a)"')):
             self.assertIn("result", self.convert_text(svg.format(tag, "", inside, use)), tag)
+
+    GRADIENT = ('<linearGradient id="g"><stop stop-color="#ff0"/><stop offset="1" stop-color="#808"/></linearGradient>'
+                '<linearGradient id="fade"><stop stop-color="#ff0"/><stop offset="1" stop-color="#808" stop-opacity="0"/></linearGradient>'
+                '<clipPath id="c"><circle cx="50" cy="50" r="30"/></clipPath>')
+
+    def drawn(self, artwork):
+        """What the PDF draws, and the rest of the file."""
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100" viewBox="0 0 100 100">'
+               f'{self.GRADIENT}{artwork}</svg>')
+        response = self.convert_text(svg)
+        self.assertIn("result", response, artwork)
+        with open(response["result"]["outputs"]["document"]["path"], "rb") as f:
+            pdf = f.read()
+        streams = [zlib.decompress(base64.a85decode(data.strip().removesuffix(b"~>"))) for data in
+                   re.findall(rb"/ASCII85Decode /FlateDecode[^>]*>>\s*stream\r?\n(.*?)endstream", pdf, re.S)]
+        page, = [data for data in streams if data.startswith(b"1 0 0 1 0 0 cm")]
+        return page.decode("latin-1"), pdf.decode("latin-1")
+
+    def test_a_gradient_follows_the_transform_of_its_shape(self):
+        for shape in ('<rect width="50" height="50" {}/>', '<path d="M0 0H50V50" {}/>', '<polyline points="0,0 50,0 50,50" {}/>'):
+            page, _ = self.drawn(shape.format('transform="translate(30 20)" fill="url(#g)"'))
+            self.assertRegex(page, r"(?s)1 0 0 1 30 20 cm.* W\*? n\s.*sh", shape)
+            self.assertNotRegex(page, r"W\*? [fB]", "the shape is painted black before the gradient")
+
+    def test_a_gradient_fills_the_shape_and_not_its_clip_path(self):
+        page, _ = self.drawn('<rect x="40" y="10" width="51" height="60" fill="url(#g)" clip-path="url(#c)"/>')
+        self.assertRegex(page, r"(?s)80 50 m .* W n\s.*40 10 m 91 10 l .* W n\s.*sh")
+
+    def test_outlines_and_text_have_gradients(self):
+        OUTLINE = r"/Pattern CS /Own\d+ SCN"
+        for artwork, painted in (
+            ('<rect x="9" y="9" width="50" height="50" fill="none" stroke="url(#{})" stroke-width="5"/>', OUTLINE),
+            ('<path d="M5 5L50 60" transform="rotate(9)" style="stroke:url(#{});stroke-opacity:.5"/>', OUTLINE),
+            ('<polyline points="5,5 50,60 90,5" stroke="url(#{})"/>', OUTLINE),
+            ('<text x="5" y="50" fill="url(#{})">Hi</text>', r"7 Tr \(H.*?sh"),
+            ('<g fill="url(#{})"><text x="5" y="50" transform="rotate(9)">H<tspan fill="red">i</tspan></text></g>', r"7 Tr \(H.*?sh"),
+        ):
+            for gradient in ("g", "fade"):
+                with self.subTest(artwork=artwork, gradient=gradient):
+                    page, pdf = self.drawn(artwork.format(gradient))
+                    self.assertEqual(len(re.findall(f"(?s){painted}", page)), 1, page)
+                    self.assertEqual("/PatternType 2" in pdf, painted == OUTLINE)
+                    self.assertEqual("/Luminosity" in pdf, gradient == "fade")
+        page, _ = self.drawn('<line x1="5" y1="50" x2="95" y2="50" stroke="url(#g)"/>')
+        self.assertNotIn("SCN", page, "a flat line has no box to stretch the gradient over")
+        page, _ = self.drawn('<rect width="50" height="50" stroke="url(#g)" stroke-width="0"/>')
+        self.assertNotIn("SCN", page)
+
+    def test_the_gradient_of_a_line_does_not_depend_on_where_the_line_starts(self):
+        ends = [re.findall(r"/Coords \[(.*?)\]", self.drawn(f'<line {line} stroke="url(#g)"/>')[1], re.S)
+                for line in ('x1="10" y1="10" x2="90" y2="80"', 'x1="90" y1="80" x2="10" y2="10"')]
+        self.assertEqual(ends[0], ends[1])
+        self.assertTrue(ends[0])
+
+    def test_parts_of_a_text_keep_their_own_fill(self):
+        for artwork, gradients, solid in (
+            ('<text y="50" fill="url(#g)">a<tspan fill="none">b</tspan></text>', ["a"], []),
+            ('<text y="50" fill="url(#g)">a<tspan fill="blue">b</tspan></text>', ["a"], ["b"]),
+            ('<text y="50" fill="red">a<tspan fill="url(#g)">b</tspan></text>', ["b"], ["a"]),
+            ('<text y="50" fill="url(#g) teal">a</text>', ["a"], []),
+            ('<text y="50" fill="url(#missing) teal">a</text>', [], ["a"]),
+        ):
+            page, _ = self.drawn(artwork)
+            self.assertEqual(re.findall(r"7 Tr \((.)\)", page), gradients, artwork)
+            self.assertEqual(re.findall(r"Tm \((.)\)", page), solid, artwork)
+        _, pdf = self.drawn('<text y="50" fill="url(#g)">a<tspan fill-opacity=".2">b</tspan></text>')
+        self.assertRegex(pdf, r"/ca \.2\b")
+
+    def test_sizes_unsized_svg_to_an_outline_that_fades_out(self):
+        for gradient in ("g", "fade"):
+            props = self.convert_text(f'<svg xmlns="http://www.w3.org/2000/svg">{self.GRADIENT}<rect x="10" y="10" width="50" height="50" fill="none" '
+                                      f'stroke="url(#{gradient})" stroke-width="20"/></svg>')["result"]["outputs"]["document"]["props"]
+            self.assertEqual((props["width"], props["height"]), (70, 70))
+
+    def test_a_gradient_that_fades_out_affects_only_its_own_shape(self):
+        for artwork in ('<rect width="50" height="50" fill="url(#fade)"/>', '<rect x="5" y="5" width="50" height="50" fill="#0f0" stroke="url(#fade)"/>',
+                        '<text x="5" y="50" fill="url(#fade)">Hi</text>'):
+            page, pdf = self.drawn(artwork + '<circle cx="70" cy="70" r="9" fill="#00f"/>')
+            faded, after = page.rsplit("0 0 1 rg", 1)[0], page.rsplit("0 0 1 rg", 1)[1]
+            self.assertEqual(len(re.findall(r"/Own\d+ gs", faded)), 1, artwork)
+            depth = 0
+            for word in faded[faded.index("/Own"):].split():
+                depth += (word == "q") - (word == "Q")
+                if depth < 0:
+                    break
+            self.assertLess(depth, 0, "the fading goes on after the shape")
+            self.assertNotIn("/Own", after)
+            if "#0f0" in artwork:
+                self.assertLess(faded.index("0 1 0 rg"), faded.index("/Own"), "the inside of the shape does not fade")
+
+    def test_gradients_in_an_svg_inside_the_svg(self):
+        inside = f'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">{self.GRADIENT}<circle cx="25" cy="25" r="20" stroke="url(#g)"/></svg>'
+        with open(os.path.join(self.tmp, "inside.svg"), "w", encoding="utf-8") as f:
+            f.write(inside)
+        page, _ = self.drawn('<image width="50" height="50" xlink:href="inside.svg"/>')
+        self.assertIn("SCN", page)
+
+    def test_pictures_keep_their_transparency(self):
+        picture = BytesIO()
+        Image.new("RGBA", (4, 4), (255, 0, 0, 90)).save(picture, "PNG")
+        data = base64.b64encode(picture.getvalue()).decode()
+        _, pdf = self.drawn(f'<image width="50" height="50" xlink:href="data:image/png;base64,{data}"/>')
+        self.assertIn("/SMask", pdf)
+
+    def test_effects_the_pdf_would_lose_are_refused(self):
+        blur = '<filter id="f"><feGaussianBlur {}stdDeviation="3"/></filter>'
+        box = '<rect width="20" height="20" {}/>'
+        for artwork, name in (
+            (blur.format("") + box.format('filter="url(#f)"'), "filter"),
+            (blur.format("") + box.format("style=\"filter:url('#f')\""), "filter"),
+            (box.format('style="filter: blur(2px)"'), "filter"),
+            (box.format('filter="drop-shadow(1px 1px 2px red)"'), "filter"),
+            (blur.format("") + f'<g style="filter:url(#f)">{box.format("")}</g>', "filter"),
+            ("<style>.a{mix-blend-mode:multiply}</style>" + box.format('class="a"'), "mix-blend-mode"),
+        ):
+            svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">{artwork}</svg>'
+            message = self.convert_text(svg).get("error", {}).get("message", "")
+            self.assertIn(f"cannot show this SVG's {name} correctly", message, artwork)
+        for artwork in (blur.format("") + box.format(""), blur.format('in="BackgroundImageFix" ') + box.format('filter="url(#f)"'),
+                        box.format('style="filter:none;mix-blend-mode:normal"'), box.format('aria-label="css filter: blur(3px)"'),
+                        "<style>/* filter:blur(2px) */ .a{mix-blend-mode:multiply}</style>" + box.format('class="b"'),
+                        '<g display="none">' + box.format('style="filter:blur(2px)"') + "</g>"):
+            self.drawn(artwork)
 
     def test_import_does_not_change_reportlab(self):
         self.assertIs(textobject.PDFTextObject._formatText, ORIGINAL_FORMAT)
