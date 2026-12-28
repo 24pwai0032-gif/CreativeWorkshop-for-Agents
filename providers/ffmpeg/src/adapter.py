@@ -1823,6 +1823,40 @@ def video_timeline_change_speed(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def video_timeline_slow_motion(inp, s, out_dir):
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture to slow down", "choose a video")
+    speed, longest = float(s.get("speed", 0.5)), 120
+    source = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 1000), 30)
+    fps = float(s.get("fps", 0)) or min(source, 60)
+    length = info["duration"] / speed
+    if s.get("method", "smooth") == "smooth" and length > longest:
+        raise Stop("video.too-long", f"the result would last {length:.0f} s, and drawing new pictures for more than "
+                   f"{longest} s takes hours", "trim the part to slow down first, or use the blend or repeat method")
+    count = max(1, round(length * fps))
+    # Cameras that film 120 pictures a second have enough of them: show those before drawing any new ones.
+    enough = source * speed >= fps * 0.99
+    method = "camera" if enough else str(s.get("method", "smooth"))
+    # The fine clock matters: on that of the video itself, new pictures land on the wrong moment and movement jerks.
+    # Copies of the last picture give the search something to look ahead to.
+    look = f"fps={source:g}:start_time=0,tpad=stop=3:stop_mode=clone,settb=1/90000,setpts=N/{source:g}/{speed:.6f}/TB"
+    between = {"camera": f"fps={fps:g}", "repeat": f"fps={fps:g}",
+               "blend": f"minterpolate=fps={fps:g}:mi_mode=blend",
+               "smooth": f"minterpolate=fps={fps:g}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"}[method]
+    out, sound = os.path.join(out_dir, "video.mp4"), info["has_audio"] and s.get("sound", "stretch") == "stretch"
+    args = ["-i", inp, "-map", "0:V:0", "-vf", f"{_sdr(info)}{_square(info)}{look},{between},setsar=1,format=yuv420p",
+            "-frames:v", str(count)]
+    if sound:
+        args += ["-map", "0:a:0", "-af", f"{SOUND_FROM_START},{_atempo_chain(speed)},apad,atrim=end={count / fps:.6f}"]
+    else:
+        args += ["-an"]
+    _run([*args, "-r", f"{fps:g}", *_video_encode_args("mp4", crf=20), out])
+    made = _video_out(out, "mp4")
+    made["props"].update(fps=round(fps, 3), new_pictures=not enough)
+    return {"video": made}
+
+
 def _repair_canvas(info, width, height, fit):
     # Work in display coordinates for anamorphic and upright phone footage.
     if fit == "cover":
@@ -4187,6 +4221,7 @@ HANDLERS = {
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.reverse": ("video", video_timeline_reverse),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
+    "video.timeline.slow-motion": ("video", video_timeline_slow_motion),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.freeze-frame": ("video", video_timeline_freeze_frame),
     "video.timeline.split-scenes": ("video", video_timeline_split_scenes),
