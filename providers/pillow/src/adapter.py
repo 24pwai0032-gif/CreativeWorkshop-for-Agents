@@ -1,7 +1,6 @@
 """Pillow provider: speaks provider-protocol@1 (JSON-RPC 2.0, one JSON object per line on stdio).
 
-This file is the whole adapter. It knows Pillow and the protocol; it knows nothing about
-the rest of CreativeWorkshop.
+The adapter handles the protocol and keeps image processing local to this provider.
 """
 import codecs
 import io
@@ -18,7 +17,6 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import PIL
 from PIL import (
-    ExifTags,
     Image,
     ImageChops,
     ImageCms,
@@ -31,58 +29,17 @@ from PIL import (
     ImageStat,
 )
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
+from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
+
 PROVIDER = "pillow"
 
 
 # ---------------------------------------------------------------- helpers
 
-def _resolution(image):
-    """The pixels per inch across and down of a picture as it is shown, or None when the file does not say.
-
-    Ask before the pixels load: Pillow turns a TIFF then, and drops the tag that says so.
-    """
-    try:
-        across, down = (float(n) for n in image.info["dpi"])
-    except (KeyError, TypeError, ValueError, ZeroDivisionError):
-        return None
-    if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
-        return None
-    return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
-
-
-def _open(ref, *, require_single_frame=False):
-    with Image.open(ref["path"]) as im:
-        if require_single_frame and getattr(im, "n_frames", 1) > 1:
-            raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
-        fmt = im.format
-        info = dict(im.info)
-        # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
-        info["png_depth_loss"] = fmt == "PNG" and any(
-            tile.args in ("RGB;16B", "RGBA;16B", "LA;16B") for tile in im.tile)
-        info["resolution"] = _resolution(im)
-        im.load()
-        copied = im.copy()
-        copied.format = fmt
-        copied.info.update(info)
-        return copied
-
-
 def _has_alpha(image):
     return image.has_transparency_data
-
-
-def _to_8bit(image):
-    """Scale 16-bit grays to 8-bit; Pillow's own convert() clips them to white."""
-    if not image.mode.startswith("I;16"):
-        return image
-    samples = image.convert("I")
-    transparent = samples.info.pop("transparency", None)
-    image = samples.point(lambda value: (value + 128) / 257).convert("L")
-    if transparent is not None:
-        alpha = [255] * 65536
-        alpha[transparent] = 0
-        image.putalpha(samples.point(alpha, "L"))
-    return image
 
 
 def _to_rgb(image):
@@ -671,22 +628,6 @@ def _plain_text(text):
             char = ""
         kept.append(char)
     return "".join(kept)
-
-
-def _text_font(size, text):
-    """The built-in font, once it is known to draw the whole text: it shows a crossed box for what it lacks."""
-    font = ImageFont.load_default(size=size)
-
-    def drawn(char):
-        mask = font.getmask(char)
-        return mask.size, bytes(mask)
-
-    box = drawn("\uffff")
-    missing = "".join(c for c in dict.fromkeys(text) if c != "\n" and drawn(c) == box)
-    if missing:
-        raise ValueError(f"the built-in font cannot draw these characters: {missing[:20]!r}. "
-                         "Use unaccented letters, digits and basic punctuation")
-    return font
 
 
 def _wrap(text, font, width):
@@ -1644,6 +1585,8 @@ SPECIAL = (
     "image.analyze.histogram",
     "image.analyze.palette",
     "design.typeset.text-image",
+    "design.brand.extract-kit",
+    "design.brand.apply-kit",
 )
 
 
@@ -1654,6 +1597,10 @@ def invoke(params):
 
     if capability == "design.typeset.text-image":
         return {"outputs": {"image": typeset_text_image(params["inputs"]["text"]["path"], settings, output_dir)}}
+
+    if capability == "design.brand.apply-kit":
+        return {"outputs": {"image": design_brand_apply_kit(
+            params["inputs"]["source"]["path"], params["inputs"]["kit"]["path"], settings, output_dir)}}
 
     if capability == "image.animated.extract-frames":
         return {"outputs": {"archive": animated_extract_frames(params["inputs"]["image"]["path"], settings, output_dir)}}
@@ -1735,6 +1682,9 @@ def invoke(params):
 
     if capability == "image.analyze.palette":
         return {"outputs": {"palette": analyze_palette(image, settings, output_dir)}}
+
+    if capability == "design.brand.extract-kit":
+        return {"outputs": {"kit": design_brand_extract_kit(image, settings, output_dir)}}
 
     raise LookupError(capability)
 
