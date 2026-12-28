@@ -374,6 +374,63 @@ def accessibility_contrast(params):
     return {"outputs": {"report": out}}
 
 
+CONTRAST_LEVELS = {"large-text": 3.0, "text": 4.5, "strict": 7.0}      # WCAG 2.1: AA large, AA and AAA
+
+
+def _readable(color, back, wanted):
+    """The closest lightness at which a colour stands out from the background, or None when none does."""
+    base, best = color.clone().set("alpha", 1).convert("oklch"), None
+    start = base["lightness"]
+
+    def at(lightness):
+        # Judge the colour that is saved, after it was fitted to the screen and rounded to a hex code.
+        return Color(_hex(_rgb8(_to_srgb(base.clone().set("lightness", lightness)))))
+
+    if at(start).contrast(back) >= wanted:
+        return at(start)
+    for end in (0.0, 1.0):
+        if at(end).contrast(back) < wanted:
+            continue
+        near, far = start, end
+        for _ in range(14):
+            middle = (near + far) / 2
+            near, far = (near, middle) if at(middle).contrast(back) >= wanted else (middle, far)
+        if best is None or abs(far - start) < abs(best - start):
+            best = far
+    return None if best is None else at(best)
+
+
+def accessibility_fix_contrast(params):
+    s = params["settings"]
+    entries = _load_palette(params["inputs"]["palette"]["path"])
+    back, wanted = _color(s["background"]), CONTRAST_LEVELS[s["level"]]
+    if back.alpha(nans=False) < 1:
+        raise ValueError("the background is see-through, so its contrast depends on what is behind it. "
+                         "Give the solid colour that people see")
+    back = Color(_hex(_rgb8(_to_srgb(back))))
+    swatches, changes = [], []
+    for color, item in entries:
+        seen = Color.layer([color, back])           # a see-through colour is judged as it looks on the background
+        before, fixed = _swatch(seen), _readable(seen, back, wanted)
+        if fixed is None:
+            most = max(Color(end).contrast(back) for end in ("black", "white"))
+            raise ValueError(f"no colour reaches {wanted:g}:1 on {back.to_string(hex=True)}: black or white gives at most "
+                             f"{math.floor(most * 100) / 100:g}:1. Choose a lighter or darker background, or a lower level")
+        old = Color(before["hex"]).contrast(back)
+        changed = old < wanted
+        # A colour that already works stays exactly as it was, its transparency included.
+        swatch = _swatch(fixed if changed else color, source=item)
+        swatches.append(swatch)
+        changes.append({**({"name": swatch["name"]} if "name" in swatch else {}), "before": before["hex"],
+                        "after": swatch["hex"], "changed": changed, "ratio_before": math.floor(old * 100 + 1e-9) / 100,
+                        "ratio_after": math.floor(max(old, fixed.contrast(back)) * 100 + 1e-9) / 100})
+    count = sum(change["changed"] for change in changes)
+    report = {"background": back.to_string(hex=True), "wanted_ratio": wanted, "changed": count, "colors": changes}
+    return {"outputs": {
+        "palette": _write_palette(params["output_dir"], swatches, {"changed": count, "background": report["background"]}),
+        "report": _write_json(params["output_dir"], "contrast", report, {"changed": count, "wanted_ratio": wanted})}}
+
+
 def accessibility_simulate_cvd(params):
     s = params["settings"]
     entries = _load_palette(params["inputs"]["palette"]["path"])
@@ -561,6 +618,7 @@ CAPABILITIES = {
     "color.generate.pattern": generate_pattern,
     "color.convert.values": convert_values,
     "color.accessibility.contrast": accessibility_contrast,
+    "color.accessibility.fix-contrast": accessibility_fix_contrast,
     "color.accessibility.simulate-cvd": accessibility_simulate_cvd,
     "color.palette.harmony": palette_harmony,
     "color.palette.scale": palette_scale,
