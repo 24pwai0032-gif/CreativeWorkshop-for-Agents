@@ -4,13 +4,15 @@
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
-from PIL import ExifTags, Image, ImageOps
+from PIL import ExifTags, Image, ImageDraw, ImageOps
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADAPTER = os.path.join(HERE, "src", "adapter.py")
@@ -63,6 +65,70 @@ class Adapter(unittest.TestCase):
         self.assertIn("<path", expected)
         for case, svg in traced.items():
             self.assertEqual(svg, expected, case)
+
+    def trace_color(self, picture):
+        path = os.path.join(self.tmp, "picture.png")
+        picture.save(path)
+        settings = {"palette": "color", "curves": "polygon", "ignore_specks": 4, "color_detail": 6}
+        vector = self.invoke("image.vectorize.trace@1", settings, self.tmp, path)["result"]["outputs"]["vector"]
+        with open(vector["path"], encoding="utf-8") as f:
+            return f.read(), vector["props"]
+
+    def test_see_through_areas_keep_their_opacity(self):
+        picture = Image.new("RGBA", (90, 60))
+        picture.paste((200, 0, 0, 128), (10, 10, 50, 50))
+        picture.paste((0, 0, 200, 255), (40, 20, 80, 40))
+        svg, props = self.trace_color(picture)
+        glass, solid = re.fullmatch(r'.*<g opacity="0.502">(.*)</g>(.*)</svg>\s*', svg, re.S).groups()
+        self.assertIn('fill="#C80000"', glass)
+        self.assertNotIn("#0000C8", glass)
+        self.assertIn('fill="#0000C8"', solid)
+        self.assertNotIn("#C80000", solid)
+        self.assertEqual((props["width"], props["height"]), (90, 60))
+        self.assertEqual(props["paths"], svg.count("<path"))
+        ElementTree.fromstring(svg)
+
+    def test_a_fade_becomes_steps_that_add_up(self):
+        picture = Image.new("RGBA", (256, 40), (0, 120, 0, 255))
+        picture.putalpha(Image.linear_gradient("L").rotate(90).resize((256, 40)))
+        svg, _ = self.trace_color(picture)
+        steps = [float(step) for step in re.findall(r'<g opacity="([^"]+)">', svg)]
+        self.assertGreater(len(steps), 5)
+        self.assertLess(len(steps), 20)
+        through = 1
+        for step in steps:
+            self.assertTrue(0 < step < 1)
+            through *= 1 - step
+        self.assertLess(through, 0.1)
+        self.assertEqual(set(re.findall(r'fill="([^"]+)"', svg)), {"#007800"})
+
+    def test_soft_edges_of_solid_artwork_stay_solid(self):
+        big = Image.new("RGBA", (400, 400))
+        ImageDraw.Draw(big).ellipse((40, 40, 360, 360), fill=(200, 0, 0, 255))
+        picture = big.resize((100, 100), Image.Resampling.LANCZOS)
+        self.assertGreater(len(set(picture.getchannel("A").tobytes())), 20)
+        self.assertNotIn("opacity", self.trace_color(picture)[0])
+
+    def test_thin_lines_next_to_a_see_through_area_are_kept(self):
+        picture = Image.new("RGBA", (200, 100))
+        picture.paste((0, 0, 200, 128), (140, 40, 190, 90))
+        for y in (10, 30, 50):
+            picture.paste((200, 0, 0, 200), (10, y, 120, y + 2))
+        svg, _ = self.trace_color(picture)
+        self.assertEqual(sum(path.count("M") for path in re.findall(r'<path d="([^"]*)" fill="#C80000"', svg.rpartition("<g ")[2])), 3)
+
+    def test_nearly_solid_artwork_is_solid(self):
+        solid = Image.new("RGBA", (90, 60), (240, 240, 240, 255))
+        solid.paste((200, 0, 0, 255), (10, 10, 50, 50))
+        noisy = solid.copy()
+        noisy.putalpha(Image.effect_noise(solid.size, 9).point(lambda a: 250 + a % 6))
+        self.assertGreater(len(set(noisy.getchannel("A").tobytes())), 3)
+        self.assertEqual(self.trace_color(noisy)[0], self.trace_color(solid)[0])
+
+    def test_an_empty_picture_gives_an_empty_drawing(self):
+        svg, props = self.trace_color(Image.new("RGBA", (30, 20)))
+        self.assertEqual((props["paths"], props["width"], props["height"]), (0, 30, 20))
+        ElementTree.fromstring(svg)
 
     def test_tagged_photos_are_traced_upright(self):
         settings = {"palette": "color", "curves": "polygon", "ignore_specks": 4, "color_detail": 6}
