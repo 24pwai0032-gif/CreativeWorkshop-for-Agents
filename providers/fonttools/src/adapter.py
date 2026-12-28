@@ -22,6 +22,7 @@ from fontTools.ttLib.scaleUpem import scale_upem
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import combine_layout  # noqa: E402
 import icon_font  # noqa: E402
+import web_ranges  # noqa: E402
 
 PROVIDER = "fonttools"
 
@@ -538,6 +539,10 @@ def merge_combine(inp, s, out_dir, other):
                                "glyphs": len(merged.getGlyphOrder()), "bytes": os.path.getsize(out)}}}
 
 
+def subset_web_ranges(inp, s, out_dir):
+    return web_ranges.write(inp, s, out_dir, _characters, _name)
+
+
 HANDLERS = {
     "font.convert.web": convert_web,
     "font.convert.desktop": convert_desktop,
@@ -549,6 +554,7 @@ HANDLERS = {
     "font.instance.static": instance_static,
     "font.merge.combine": merge_combine,
     "font.subset.characters": subset_characters,
+    "font.subset.web-ranges": subset_web_ranges,
 }
 
 

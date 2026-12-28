@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -717,6 +718,98 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("must look like", self.combine(latin, self.drawn("More", {"B": 5}), unicodes="arabic"))
         variable = self.drawn("Flex", {"B": 500}, axes=[("wght", 100, 400, 900, "Weight")])
         self.assertIn("font.instance.static", self.combine(latin, variable))
+
+
+class WebRangeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def font(self, codes, family="Test Sans", weight=400, embed=0, italic=False):
+        path = os.path.join(self.tmp, "font.ttf")
+        names = [".notdef", *(f"u{code:X}" for code in codes)]
+        pen = TTGlyphPen(None)
+        pen.moveTo((0, 0))
+        pen.lineTo((400, 0))
+        pen.lineTo((400, 500))
+        pen.closePath()
+        glyph, builder = pen.glyph(), FontBuilder(1000)
+        builder.setupGlyphOrder(names)
+        builder.setupCharacterMap(dict(zip(codes, names[1:])))
+        builder.setupGlyf({name: glyph for name in names})
+        builder.setupHorizontalMetrics({name: (600, 0) for name in names})
+        builder.setupHorizontalHeader(ascent=800, descent=-200)
+        builder.setupNameTable({"familyName": family, "styleName": "Regular"})
+        builder.setupOS2(usWeightClass=weight, fsType=embed, fsSelection=1 if italic else 64)
+        builder.setupPost()
+        builder.save(path)
+        return path
+
+    def split(self, path, **settings):
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "font.subset.web-ranges@1", "settings": settings, "inputs": {"font": {"path": path}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}}) + "\n"
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=line, capture_output=True,
+                                          text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        css = files["fonts.css"].decode()
+        rules = {}
+        for name, body in re.findall(r"/\* (\S+) \*/\n@font-face \{(.*?)\n\}", css, re.S):
+            rules[name] = dict(re.findall(r"^  ([\w-]+): (.*);$", body, re.M))
+        return files, rules
+
+    @staticmethod
+    def codes(text):
+        found = set()
+        for part in text.split(", "):
+            first, _, last = part[2:].partition("-")
+            found |= set(range(int(first, 16), int(last or first, 16) + 1))
+        return found
+
+    def test_every_character_is_in_exactly_one_part(self):
+        codes = [*range(0x20, 0x7F), 0xE9, 0x11F, 0x1EA1, 0x3B1, 0x1F00, 0x416, 0x4D8, 0x5D0, 0x627, 0x905, 0xE01, 0x2200, 0x2605, 0x1680]
+        files, rules = self.split(self.font(codes))
+        self.assertEqual(set(rules), {"latin", "vietnamese", "latin-ext", "greek", "greek-ext", "cyrillic", "cyrillic-ext", "hebrew",
+                                      "arabic", "devanagari", "thai", "math", "symbols", "other"})
+        seen = [code for rule in rules.values() for code in self.codes(rule["unicode-range"])]
+        self.assertEqual(sorted(seen), sorted(codes))
+        for name, rule in rules.items():
+            file = re.search(r'url\("(.*?)"\)', rule["src"])[1]
+            with self.subTest(part=name), TTFont(io.BytesIO(files[file])) as part:
+                wanted = self.codes(rule["unicode-range"])
+                self.assertLessEqual(wanted, set(part.getBestCmap()))
+                self.assertLessEqual(set(part.getBestCmap()) - wanted, {0x20, 0x25CC, 0x200C, 0x200D})
+                self.assertEqual(part.flavor, "woff2")
+        self.assertEqual(files["fonts.css"].decode().rindex("/*"), files["fonts.css"].decode().index("/* latin */"))      # last, as it wins
+
+    def test_the_style_sheet_describes_the_font(self):
+        files, rules = self.split(self.font([65, 66], 'My "Best" Font', 700, italic=True), url="/fonts", display="optional")
+        rule = rules["latin"]
+        self.assertEqual((rule["font-family"], rule["font-weight"], rule["font-style"], rule["font-display"]),
+                         ('"My \\"Best\\" Font"', "700", "italic", "optional"))
+        self.assertEqual(rule["src"], 'url("/fonts/my-best-font-700-italic-latin.woff2") format("woff2")')
+        self.assertIn('url("my-best-font-700-italic-latin.woff2")', files["preview.html"].decode())       # opens from the folder
+        self.assertEqual(rule["unicode-range"], "U+41-42")
+        self.assertEqual(self.split(self.font([65]), family="Brand")[1]["latin"]["font-family"], '"Brand"')
+
+    def test_large_alphabets_come_in_pieces_and_parts_can_be_chosen(self):
+        path = self.font([65, 0x3B1, *range(0x4E00, 0x4E00 + 500)])
+        _, rules = self.split(path)
+        self.assertEqual(sorted(rules), ["east-asian-01", "east-asian-02", "east-asian-03", "greek", "latin"])
+        self.assertEqual(sorted(self.split(path, keep="Latin, greek")[1]), ["greek", "latin"])
+        self.assertEqual(len(self.split(path, keep="east-asian")[1]), 3)
+        self.assertIn("no part named thai. It has: east-asian, greek, latin", self.split(path, keep="latin,thai")[0])
+
+    def test_a_real_font_gets_smaller_and_a_forbidden_one_is_refused(self):
+        files, rules = self.split(FONT)
+        listed = json.loads(files["parts.json"])["parts"]
+        self.assertEqual({row["part"] for row in listed}, set(rules))
+        self.assertTrue(all(row["bytes"] == len(files[row["file"]]) for row in listed))
+        self.assertIn("may not be embedded", self.split(self.font([65], embed=2))[0])
+        self.assertIsNotNone(self.split(self.font([65], embed=8))[1])
 
 
 if __name__ == "__main__":
