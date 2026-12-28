@@ -46,6 +46,43 @@ class ResvgTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["image"]
         self.assertEqual((res["props"]["width"], res["props"]["height"]), (96, 96))
 
+    def test_svg_in_other_encodings(self):
+        drawing = ('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><title>Caf\u00e9</title>'
+                   '<style>:root{--c:#0000ff}</style><rect id="caf\u00e9" width="20" height="10" fill="var(--c)"/></svg>')
+        plain = os.path.join(self.tmp, "plain.svg")
+        with open(plain, "w", encoding="utf-8") as f:
+            f.write(drawing)
+        path = os.path.join(self.tmp, "encoded.svg")
+
+        def run(capability, source):
+            res = self.call({"method": "invoke", "params": {"capability": capability, "settings": {},
+                                                            "inputs": {"vector": {"path": source}}, "output_dir": self.tmp}})[0]
+            self.assertIn("result", res, res)
+            (out,) = res["result"]["outputs"].values()
+            with open(out["path"], "rb") as f:
+                return f.read()
+
+        for capability in ("vector.render.raster@1", "vector.svg.normalize@1", "vector.text.to-path@1"):
+            expected = run(capability, plain)
+            for encoding, name in (("utf-16", "UTF-16"), ("utf-16-le", "UTF-16"), ("utf-16-be", None), ("iso8859-1", "ISO-8859-1"),
+                                   ("cp1252", "windows-1252"), ("utf-8-sig", "UTF-8")):
+                with self.subTest(capability=capability, encoding=encoding):
+                    declaration = f'<?xml version="1.0" encoding="{name}"?>\n' if name else ""
+                    with open(path, "wb") as f:
+                        f.write((declaration + drawing).encode(encoding))
+                    self.assertEqual(run(capability, path), expected)
+        self.assertEqual([name for name in os.listdir(self.tmp) if name.startswith("tmp")], [])      # no copy is left behind
+
+    def test_svg_in_an_unknown_encoding_is_refused(self):
+        path = os.path.join(self.tmp, "encoded.svg")
+        for declaration in ('<?xml version="1.0"?>', '<?xml version="1.0" encoding="unicode_escape"?>', '<?xml version="1.0" encoding="nonsense"?>'):
+            with self.subTest(declaration=declaration):
+                with open(path, "wb") as f:
+                    f.write((declaration + '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>\u00e9</title></svg>').encode("latin-1"))
+                res = self.call({"method": "invoke", "params": {"capability": "vector.render.raster@1", "settings": {},
+                                                                "inputs": {"vector": {"path": path}}, "output_dir": self.tmp}})[0]
+                self.assertIn("UTF-8", res["error"]["message"])
+
     def test_oversized_render_is_refused_with_a_message(self):
         svg = os.path.join(self.tmp, "big.svg")
         with open(svg, "w", encoding="utf-8") as f:
