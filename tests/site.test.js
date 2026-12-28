@@ -142,13 +142,35 @@ test("every page can be told apart in search results and link previews", () => {
       seen.set(value, file);
     }
     assert.equal(html.match(/<h1[ >]/g).length, 1, file);
-    if (!file.startsWith("jobs/")) continue;
     for (const [property, content] of Object.entries({ title, description, url: canonical })) {
       assert.ok(html.includes(`<meta property="og:${property}" content="${content}">`), `${file} og:${property}`);
     }
     assert.match(html, /<meta property="og:image" content="https:/);
     assert.ok(title.length <= 70 && description.length <= 165, `${file} is cut short in results`);
-    assert.doesNotMatch(html, /<script|\u2014|\{\{/, file);
+    if (file !== "index.html") assert.doesNotMatch(html, /<script|\u2014|\{\{/, file);
+  }
+});
+
+test("the static catalog, guide links and plain text directory agree", () => {
+  const home = read("index.html");
+  const info = JSON.parse(home.match(/<script type="application\/ld\+json">([^]*?)<\/script>/)[1]);
+  assert.equal(info.url, SITE);
+  assert.equal(info.name, "CreativeWorkshop");
+  assert.ok(home.includes('id="' + new URL(info["@id"]).hash.slice(1) + '"'));
+  assert.match(home, /CreativeWorkshop is a free, open-source toolkit/);
+  const directory = read("llms.txt");
+  const reference = articles(read("reference.html"));
+  assert.ok(directory.includes("(" + SITE + "reference.html)"));
+  const guides = jobFiles().filter(file => file !== "jobs/index.html");
+  const listed = [...directory.matchAll(/\]\((https:[^)]+\/jobs\/[^)]+)\)/g)].map(m => m[1]);
+  assert.deepEqual(listed.sort(), guides.map(file => SITE + file).sort());
+  for (const file of guides) {
+    const html = read(file);
+    assert.ok(html.includes('itemtype="https://schema.org/TechArticle" itemid="' + SITE + file + '"'), file);
+    assert.match(html, /<p itemprop="description">[^<]+/);
+    for (const id of articles(html).keys()) {
+      assert.ok(reference.get(id).includes('href="' + file + '"'), id);
+    }
   }
 });
 

@@ -11,6 +11,64 @@ async function check() {
     page.on("pageerror", error => errors.push(error));
     await page.route("https://**/*", route => route.abort());
     await page.goto("http://127.0.0.1:8765/");
+    await page.waitForSelector("#toolbar");
+    assert.equal(await page.locator(".features a").count(), 4);
+    await page.locator("main img").evaluateAll(images => Promise.all(images.map(image => image.decode())));
+    assert.equal(parseInt(await page.textContent("#total")), utilities.filter(u => u.status === "working").length);
+
+    const counts = await page.locator(".task-n").allTextContents();
+    const available = utilities.filter(u => u.status === "working");
+    assert.equal(counts.reduce((sum, n) => sum + Number(n), 0), available.length);
+    await page.click('#task-grid [data-task="edit"]');
+    assert.equal(parseInt(await page.textContent("#count")), available.filter(u => u.task === "edit").length);
+    assert.equal(await page.isVisible(".about"), false);
+    await page.goBack();
+    await page.waitForSelector(".about");
+
+    await page.click('[data-domain="image"]');
+    await page.waitForSelector('details[data-id^="image."]');
+    assert.equal(await page.locator('details:not([data-id^="image."])').count(), 0);
+    await page.click(".start");
+    await page.getByRole("dialog").waitFor();
+    assert.match(await page.textContent(".setup-prompt"), /AGENTS\.md/);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.isVisible("#setup"), false);
+    assert.equal(new URL(page.url()).searchParams.get("domain"), "image");
+    await page.goBack();
+    await page.waitForSelector("#featured");
+    await page.selectOption("#domains select", "font");
+    await page.waitForSelector('details[data-id^="font."]');
+    assert.equal(await page.inputValue("#domains select"), "font");
+    await page.click("#clear-filters");
+    await page.click("#filter-toggle");
+    await page.click('#tasks [data-task="convert"]');
+    assert.equal(await page.inputValue("#task"), "convert");
+    await page.click("#filter-toggle");
+    assert.equal(await page.isVisible("#filters"), false);
+    await page.setViewportSize({ width: 375, height: 800 });
+    assert.equal(await page.isVisible("#task"), true);
+    await page.click("#clear-filters");
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 360, 390, 430, 540, 740]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.equal(await page.locator(".hero img:visible").count(), 0);
+      assert.ok(await page.locator("h1").evaluate(el =>
+        el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))), "heading wraps at " + width);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click(".menu");
+    assert.ok(await page.isVisible('#navigation a[href="jobs/"]'));
+    await page.keyboard.press("Escape");
+    await page.click(".more-media");
+    assert.equal(await page.locator("#media-list button").count(), new Set(utilities.map(u => u.domain)).size);
+    await page.click('#media-list [data-domain="document"]');
+    assert.equal(await page.inputValue("#domain"), "document");
+    assert.equal(await page.isVisible("#media-picker"), false);
+    await page.goBack();
+    await page.waitForSelector("#featured");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await page.locator(".hero img:visible").count(), 2);
     await page.click("#browse");
     await page.waitForSelector("summary");
     while (await page.isVisible("#more")) await page.click("#more");
@@ -42,7 +100,7 @@ async function check() {
     await page.waitForSelector(".empty");
     assert.equal(await page.inputValue("#task"), "edit");
     assert.equal(await page.inputValue("#domain"), "video");
-    assert.match(await page.textContent("#count"), /^0 utilities/);
+    assert.match(await page.textContent("#count"), /^0 tools/);
     await page.reload();
     await page.waitForSelector(".empty");
     await page.fill("#q", "gif");
@@ -201,10 +259,11 @@ async function check() {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto("http://127.0.0.1:8765/jobs/add-subtitles-to-video.html");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(11, 11, 12)");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
+    assert.equal(await page.textContent(".top [aria-current]"), "Guides");
     assert.ok(await page.locator(".brand img").evaluate(image => image.naturalWidth > 0));
-    await page.locator("main").getByRole("link", { name: "All common jobs" }).click();
-    await page.getByRole("heading", { level: 1, name: "Common jobs" }).waitFor();
+    await page.locator("main").getByRole("link", { name: "All guides" }).click();
+    await page.getByRole("heading", { level: 1, name: "Guides for image" }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
     await page.locator("main").getByRole("link", { name: "Search all tools" }).click();
     await page.waitForSelector("#browse");
@@ -216,6 +275,18 @@ async function check() {
     await page.goto("http://127.0.0.1:8765/?q=audio.mix.duck");
     await duckAudio.locator('[data-mode="local"]').click();
     assert.match(await duckAudio.locator("pre").textContent(), /voice\.wav --voice-2 voice-2\.wav --voice voice-3\.wav$/);
+
+    // Catalog labels must stay literal text, even when a search highlights part of them.
+    const title = "Audio <em>mix</em> & levels";
+    const summary = "Keep <strong>speech</strong> clear";
+    const entry = { ...audio, title, summary };
+    await page.route("**/data/utilities.json", route => route.fulfill({ json: { utilities: [entry] } }), { times: 1 });
+    await page.goto("http://127.0.0.1:8765/?q=audio");
+    const match = page.locator('details[data-id="audio.mix.duck"]');
+    assert.equal(await match.locator(".title").textContent(), title);
+    assert.equal(await match.locator(".summary").textContent(), summary);
+    assert.equal(await match.locator(".title mark").first().textContent(), "Audio");
+    assert.equal(await match.locator("em, strong").count(), 0);
 
     assert.deepEqual(errors, []);
   } finally {
