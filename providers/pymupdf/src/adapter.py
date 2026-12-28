@@ -824,6 +824,92 @@ def pdf_booklet(inp, s, out_dir):
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
 
 
+def _visible_pdf_links(page):
+    hidden = fitz.PDF_ANNOT_IS_HIDDEN | fitz.PDF_ANNOT_IS_NO_VIEW | fitz.PDF_ANNOT_IS_INVISIBLE
+    for link in page.get_links():
+        if link.get("xref", 0) > 0:
+            kind, flags = page.parent.xref_get_key(link["xref"], "F")
+            if kind == "int" and int(flags) & hidden:
+                continue
+        yield link
+
+
+def _copy_imposed_links(output, page_links, placements):
+    for (bounds, links), (sheet_number, transform) in zip(page_links, placements, strict=True):
+        sheet = output[sheet_number]
+        for link in links:
+            area = link["from"] & bounds
+            if area.is_empty:
+                continue
+            kind = link["kind"]
+            placed = {"kind": kind, "from": area * transform}
+            if kind == fitz.LINK_URI:
+                placed["uri"] = link["uri"]
+            elif kind == fitz.LINK_GOTO and 0 <= link["page"] < len(placements):
+                target_sheet, target_transform = placements[link["page"]]
+                placed.update(page=target_sheet, to=link["to"] * target_transform)
+            else:
+                continue
+            sheet.insert_link(placed)
+
+
+def pdf_impose(inp, s, out_dir):
+    pages_per_sheet = s.get("pages_per_sheet", 2)
+    paper = s.get("paper", "a4").removeprefix("us-")
+    orientation = s.get("orientation", "landscape")
+    width, height = fitz.paper_size(f"{paper}-{orientation[0]}")
+    margin = s.get("margin_mm", 5) * 72 / 25.4
+    columns = (0, 1) if s.get("binding", "left") == "left" else (1, 0)
+    rows = pages_per_sheet // 2
+    cell_width, cell_height = width / 2, height / rows
+    if min(cell_width, cell_height) <= 2 * margin:
+        raise ValueError("the margins leave no room for pages. Reduce margin_mm or choose larger paper")
+    slots = [fitz.Rect(col * cell_width + margin, row * cell_height + margin,
+                       (col + 1) * cell_width - margin, (row + 1) * cell_height - margin)
+             for row in range(rows) for col in columns]
+
+    out = os.path.join(out_dir, "imposed.pdf")
+    with fitz.open(inp) as source, fitz.open() as output:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("provide a PDF with at least one page")
+        # Importing page content would discard the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
+
+        # Read links in the displayed crop's coordinates before baking print
+        # appearances or clearing the source rotations for show_pdf_page.
+        page_links = [(page.rect, list(_visible_pdf_links(page))) for page in source]
+        _bake_for_print(source)
+
+        placements = []
+        for index, page in enumerate(source):
+            sheet_number, slot_number = divmod(index, pages_per_sheet)
+            if slot_number == 0:
+                sheet = output.new_page(width=width, height=height)
+            slot = slots[slot_number]
+            display, _ = page_links[index]
+            if display.is_empty or display.is_infinite:
+                raise ValueError(f"page {index + 1} has invalid dimensions and cannot fit on the sheet")
+            scale = min(slot.width / display.width, slot.height / display.height)
+            center = (slot.tl + slot.br) / 2
+            half = fitz.Point(display.width * scale / 2, display.height * scale / 2)
+            placed = fitz.Rect(center - half, center + half)
+            placements.append((sheet_number, display.torect(placed)))
+            if page.get_contents():
+                angle = page.rotation
+                if angle:
+                    page.set_rotation(0)
+                sheet.show_pdf_page(placed, source, index, rotate=-angle)
+
+        _copy_imposed_links(output, page_links, placements)
+        output.save(out, deflate=True, no_new_id=True)
+        count = len(output)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": count, "bytes": os.path.getsize(out)}}}
+
+
 def _split_paths(value):
     """Prefer the shortest existing name that leaves a valid list, including empty slots."""
     pieces = value.split(",")
@@ -1747,6 +1833,7 @@ HANDLERS = {
     "document.pdf.compress": pdf_compress,
     "document.pdf.compare": pdf_compare,
     "document.pdf.booklet": pdf_booklet,
+    "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.scan.cleanup": scan_cleanup,
