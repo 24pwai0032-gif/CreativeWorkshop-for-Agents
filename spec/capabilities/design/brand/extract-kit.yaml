@@ -1,0 +1,12 @@
+capability: design.brand.extract-kit
+version: 1.0.0
+title: Extract a brand kit from an image
+summary: Analyze a logo, screenshot, or poster and export a structured brand kit archive with WCAG-verified color tokens, CSS variables, W3C design tokens, and a visual brand specimen sheet.
+inputs:
+  image: { type: Image, primary: true }
+outputs:
+  kit: { type: Archive, primary: true }
+settings:
+  brand_name: { type: string, default: "", description: "optional brand name shown on the specimen sheet and token metadata" }
+  mode: { type: string, enum: [auto, light, dark], default: auto, description: "preferred primary surface theme for the kit" }
+deterministic: true
