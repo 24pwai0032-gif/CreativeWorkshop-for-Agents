@@ -16,6 +16,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import PIL
 from PIL import (
+    ExifTags,
     Image,
     ImageChops,
     ImageCms,
@@ -33,6 +34,20 @@ PROVIDER = "pillow"
 
 # ---------------------------------------------------------------- helpers
 
+def _resolution(image):
+    """The pixels per inch across and down of a picture as it is shown, or None when the file does not say.
+
+    Ask before the pixels load: Pillow turns a TIFF then, and drops the tag that says so.
+    """
+    try:
+        across, down = (float(n) for n in image.info["dpi"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
+        return None
+    return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
+
+
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
         if require_single_frame and getattr(im, "n_frames", 1) > 1:
@@ -42,6 +57,7 @@ def _open(ref, *, require_single_frame=False):
         # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
         info["png_depth_loss"] = fmt == "PNG" and any(
             tile.args in ("RGB;16B", "RGBA;16B", "LA;16B") for tile in im.tile)
+        info["resolution"] = _resolution(im)
         im.load()
         copied = im.copy()
         copied.format = fmt
@@ -115,12 +131,14 @@ def _profile_options(image, fmt):
     return {"icc_profile": profile} if profile else {}
 
 
-def _save(image, output_dir, fmt="png", quality=90, name="image"):
+def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=None):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
     options = _profile_options(image, fmt)
     image = _for_export(image, fmt)
     if fmt in ("jpeg", "webp"):
         options["quality"] = quality
+    if resolution and fmt != "webp":        # WebP has no place for it
+        options["dpi"] = resolution
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
 
@@ -906,15 +924,17 @@ def composite_grid(image, s):
     return canvas
 
 
-def _write_tile(archive, name, tile, fmt):
+def _write_tile(archive, name, tile, fmt, resolution=None):
     buf = io.BytesIO()
     options = _profile_options(tile, fmt)
+    if resolution and fmt != "webp":
+        options["dpi"] = resolution
     _for_export(tile, fmt).save(buf, fmt.upper(), **options)
     info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
     archive.writestr(info, buf.getvalue())
 
 
-def geometry_slice(image, s, output_dir):
+def geometry_slice(image, s, output_dir, resolution=None):
     cols = max(1, int(s.get("columns", 2)))
     rows = max(1, int(s.get("rows", 2)))
     fmt = str(s.get("format", "png")).lower()
@@ -933,7 +953,7 @@ def geometry_slice(image, s, output_dir):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, x1, y1))
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
-                _write_tile(zf, name, tile, fmt)
+                _write_tile(zf, name, tile, fmt, resolution)
                 tiles.append({"file": name, "row": r_i + 1, "col": c_i + 1, "width": tile.width, "height": tile.height})
         info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
         zf.writestr(info, json.dumps({"columns": cols, "rows": rows, "tiles": tiles}, indent=2).encode("utf-8"))
@@ -1607,6 +1627,7 @@ def invoke(params):
     source_format = (image.format or "").lower()
     # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
     image = ImageOps.exif_transpose(image)
+    resolution = image.info.pop("resolution", None)
     keeps_depth = capability in KEEPS_16_BIT or capability == "animation.sprite.unpack" or (
         capability == "image.format.convert" and settings["format"] in ("png", "tiff")) or (
         capability == "image.geometry.slice" and settings.get("format", "png") == "png")
@@ -1629,13 +1650,17 @@ def invoke(params):
         if _rgb_profile(image) and result.mode in ("RGB", "RGBA") and capability != "image.composite.grid":
             result.info.setdefault("icc_profile", _rgb_profile(image))
         fmt = "tiff" if result.mode == "LAB" else "png"
-        return {"outputs": {"image": _save(result, output_dir, fmt)}}
+        if resolution and capability == "image.geometry.rotate" and settings["degrees"] % 180:
+            # Only a quarter turn that is not cropped again swaps the sides. In between, uneven pixels fit neither way.
+            across, down = resolution
+            resolution = resolution if across == down else (down, across) if settings["degrees"] % 90 == 0 else None
+        return {"outputs": {"image": _save(result, output_dir, fmt, resolution=resolution)}}
 
     if capability == "image.format.convert":
-        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"])}}
+        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"], resolution=resolution)}}
 
     if capability == "image.geometry.slice":
-        return {"outputs": {"archive": geometry_slice(image, settings, output_dir)}}
+        return {"outputs": {"archive": geometry_slice(image, settings, output_dir, resolution)}}
 
     if capability == "animation.sprite.unpack":
         return {"outputs": {"frames": sprite_unpack(image, params["inputs"]["atlas"]["path"], output_dir)}}
