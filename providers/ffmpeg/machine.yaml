@@ -94,6 +94,7 @@ bindings:
   - video.subtitle.add-track@1
   - video.subtitle.burn-in@1
   - video.subtitle.convert@1
+  - video.subtitle.sync@1
   - video.timeline.apply-edit-blueprint@1
   - video.timeline.change-speed@1
   - video.timeline.speed-ramp@1
