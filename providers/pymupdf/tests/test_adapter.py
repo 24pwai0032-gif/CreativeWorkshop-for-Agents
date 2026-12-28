@@ -94,6 +94,15 @@ class PyMuPdfTests(AdapterTestCase):
             with self.subTest(lines=lines, term=term):
                 self.assertEqual(self.redact_lines(lines, term)[0], rest)
 
+    def test_redacts_soft_hyphens_at_line_breaks(self):
+        for lines, term in ((("Confi\u00ad", "dential file"), "Confidential"),
+                            (("S\u00ad", "ecret file"), "Secret"),
+                            (("Se\u00ad ", "cret file"), "Secret")):
+            with self.subTest(lines=lines):
+                text, count = self.redact_lines(lines, term)
+                self.assertEqual(text, "file")
+                self.assertGreater(count, 0)
+
     def test_redaction_does_not_join_separate_words(self):
         for lines, term in (
             (("we play music", "at home"), "cat"),

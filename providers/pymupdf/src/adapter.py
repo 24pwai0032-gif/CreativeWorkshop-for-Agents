@@ -174,8 +174,12 @@ def _read(page):
     for block in page.get_text("rawdict", textpage=text)["blocks"]:
         lines = block.get("lines", ())
         for line, after in zip(lines, _breaks(lines)):
+            # A soft hyphen is invisible inside a word. At a line break it
+            # marks a split word even on a short line. Keep its box too.
+            last = next((char for span in reversed(line["spans"]) for char in reversed(span["chars"])
+                         if char["c"] == "\u00ad" or _letters(char["c"]).strip()), None)
             for char in (char for span in line["spans"] for char in span["chars"]):
-                plain = _letters(char["c"])
+                plain = "-" if char is last and char["c"] == "\u00ad" else _letters(char["c"])
                 if plain != " " or said and said[-1] not in " \n\r":
                     said += plain
                     places += [char["bbox"]] * len(plain)
