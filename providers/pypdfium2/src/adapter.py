@@ -16,17 +16,31 @@ RIGHT_TO_LEFT = ("R", "AL")
 
 
 def _parse_pages(spec, total):
-    if not str(spec).strip():
+    """The chosen pages, counted from 0. Understands the same words as the utilities that change a PDF."""
+    text = re.sub("[\u2010-\u2015]", "-", str(spec or "").strip().lower())     # phones and word processors change the dash
+    if not text:
         return list(range(total))
-    indices = []
-    for part in str(spec).split(","):
-        start, dash, end = part.strip().partition("-")
-        lo = int(start.strip() or 1)
-        hi = int(end.strip() or total) if dash else lo
-        if not (start or end) or not 1 <= lo <= hi <= total:
-            raise ValueError(f"invalid page selection {part!r} (PDF has {total} pages)")
-        indices.extend(range(lo - 1, hi))
-    return indices
+    picked = []
+    for part in text.split(","):
+        part = part.strip()
+        if part in ("odd", "even"):
+            start = 0 if part == "odd" else 1
+            picked.extend(range(start, total, 2))
+            continue
+        found = re.fullmatch(r"(\d+|l)?(?:\s*(-)\s*(\d+|l)?)?", part, re.ASCII)
+        if not found or not (found[1] or found[3]):
+            what = f"cannot read the page {'range' if '-' in part else 'selection'} {part!r}" if part else "there is an empty page in the selection"
+            raise ValueError(f"{what}. Write pages and ranges with commas, such as 1,3-5. "
+                             "4- means page 4 to the end, l means the last page, and odd or even work too")
+        first, last = (total if end == "l" else int(end) if end else None for end in found.group(1, 3))
+        low = 1 if first is None else first
+        high = (total if last is None else last) if found[2] else low
+        if not 1 <= low <= high <= total:
+            raise ValueError(f"page selection {part!r} is out of range: this PDF has {total} page{'s' * (total != 1)}")
+        picked.extend(range(low - 1, high))
+    if not picked:
+        raise ValueError(f"page selection {str(spec)!r} matches no page: this PDF has {total} page{'s' * (total != 1)}")
+    return picked
 
 
 def _open(path):

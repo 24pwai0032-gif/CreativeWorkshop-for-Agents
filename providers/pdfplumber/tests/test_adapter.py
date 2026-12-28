@@ -129,6 +129,20 @@ class PdfplumberTests(unittest.TestCase):
             }})[0]
             self.assertGreaterEqual(response["result"]["outputs"]["tables"]["props"]["table_count"], 1, pages)
 
+    def test_pages_are_chosen_as_in_other_pdf_utilities(self):
+        for pages, expected in (("odd", [1, 3, 5]), ("even", [2, 4]), ("l", [5]), ("4-l", [4, 5]), ("2\u20133", [2, 3]),
+                                (" 1 , 3 - 4 ", [1, 3, 4]), ("Odd,2", [1, 3, 5, 2]), ("", [1, 2, 3, 4, 5]), (None, [1, 2, 3, 4, 5])):
+            with self.subTest(pages=pages):
+                self.assertEqual(adapter._parse_pages(pages, 5), expected)
+        for pages in ("all", "1;2", "1 2", "one", "1,,2", "-"):
+            with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, "(cannot read|empty page) .* such as 1,3-5"):
+                adapter._parse_pages(pages, 5)
+        for pages in ("9", "4-9", "3-2", "0"):
+            with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, "this PDF has 5 pages"):
+                adapter._parse_pages(pages, 5)
+        with self.assertRaisesRegex(ValueError, "matches no page: this PDF has 1 page$"):
+            adapter._parse_pages("even", 1)
+
     def test_open_ended_ranges_select_only_requested_pages(self):
         self.assertEqual(adapter._parse_pages("-2", 5), [1, 2])
         self.assertEqual(adapter._parse_pages("3-", 5), [3, 4, 5])
