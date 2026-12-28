@@ -238,6 +238,25 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 2})
         self.assertEqual(res["result"]["outputs"]["video"]["props"]["duration"], 1.0)
 
+    def test_every_split_clip_has_the_length_asked_for(self):
+        for rate in ("24", "30", "30000/1001"):
+            with self.subTest(rate=rate):
+                clip = os.path.join(self.tmp, "steady.mp4")
+                subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"testsrc=s=64x64:r={rate}:d=3",
+                                "-pix_fmt", "yuv420p", clip], check=True, capture_output=True)
+                res = self.invoke("video.timeline.split@1", "video", clip, {"segment_seconds": 1})
+                self.assertEqual(res["result"]["outputs"]["archive"]["props"]["count"], 3)
+
+    def test_speed_up_keeps_a_picture_in_a_one_frame_clip(self):
+        clip = os.path.join(self.tmp, "one-frame-speed.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=64x64:r=30",
+                        "-frames:v", "1", "-pix_fmt", "yuv420p", clip], check=True)
+        result = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": 4})
+        out = result["result"]["outputs"]["video"]["path"]
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-map", "0:v:0",
+                                          "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        self.assertEqual(len(pixels), 64 * 64)
+
     def test_a_faster_clip_has_the_right_length_and_even_steps(self):
         for rate, factor, frames in (("30", 2, 60), ("30", 4, 30), ("30000/1001", 2, 60), ("60", 1.5, 160), ("25", 0.5, 100)):
             with self.subTest(rate=rate, factor=factor):
@@ -260,25 +279,6 @@ class FFmpegAdapterTests(unittest.TestCase):
         video = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": 2})["result"]["outputs"]["video"]["path"]
         log = subprocess.run([FFMPEG, "-i", video, "-f", "null", "-"], capture_output=True, text=True).stderr
         self.assertLess(int(re.findall(r"frame=\s*(\d+)", log)[-1]), 200)
-
-    def test_every_split_clip_has_the_length_asked_for(self):
-        for rate in ("24", "30", "30000/1001"):
-            with self.subTest(rate=rate):
-                clip = os.path.join(self.tmp, "steady.mp4")
-                subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"testsrc=s=64x64:r={rate}:d=3",
-                                "-pix_fmt", "yuv420p", clip], check=True, capture_output=True)
-                res = self.invoke("video.timeline.split@1", "video", clip, {"segment_seconds": 1})
-                self.assertEqual(res["result"]["outputs"]["archive"]["props"]["count"], 3)
-
-    def test_speed_up_keeps_a_picture_in_a_one_frame_clip(self):
-        clip = os.path.join(self.tmp, "one-frame-speed.mp4")
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=64x64:r=30",
-                        "-frames:v", "1", "-pix_fmt", "yuv420p", clip], check=True)
-        result = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": 4})
-        out = result["result"]["outputs"]["video"]["path"]
-        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-map", "0:v:0",
-                                          "-f", "rawvideo", "-pix_fmt", "gray", "-"])
-        self.assertEqual(len(pixels), 64 * 64)
 
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
