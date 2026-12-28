@@ -196,7 +196,7 @@ class ManifoldTests(unittest.TestCase):
         self.assertEqual(len(out["props"]["warnings"]), 2)
 
     def test_lettering_without_its_font_is_refused(self):
-        error = self.ask('<text x="5" y="50" font-family="No Such Font 123">Hi</text>')["error"]
+        error = self.ask('<text x="5" y="50" font-family="No Such Font">Hi</text>')["error"]
         self.assertIn("outlines", error["message"])
 
     def test_a_drawing_with_nothing_solid_is_refused(self):

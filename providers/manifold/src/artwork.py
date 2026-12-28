@@ -31,21 +31,38 @@ def _usvg():
     return path if os.path.isfile(path) else shutil.which(name) or path
 
 
-def simplify(path, folder):
-    """The same picture as plain paths. Lettering whose font is missing would vanish, so it is refused."""
-    out = os.path.join(folder, "plain.svg")
-    run = subprocess.run([_usvg(), "--indent", "none", path, out],
+def _flatten(path, out, *options):
+    """Run usvg and return its complaints about fonts."""
+    run = subprocess.run([_usvg(), "--indent", "none", *options, path, out],
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     if run.returncode:
         raise ValueError(f"cannot read this SVG: {(run.stderr or run.stdout).strip()[-300:]}")
+    return [re.sub(r"^.*?\): ", "", line).rstrip(".") for line in run.stderr.splitlines() if "usvg::text" in line]
+
+
+def simplify(path, folder):
+    """The same picture as plain paths. Lettering whose font is missing is refused.
+
+    Without the font, usvg leaves the lettering out, or draws it in Times New Roman where that is installed. The
+    second run takes that stand-in away, so both cases are noticed. A drawing that itself allows any serif or
+    sans-serif font gets one.
+    """
+    out, trial = os.path.join(folder, "plain.svg"), os.path.join(folder, "trial.svg")
     try:
-        lost = [line for line in run.stderr.splitlines() if "usvg::text" in line]
+        lost = _flatten(path, out)
+        with open(path, "rb") as f:
+            has_text = b"text" in f.read()
+        if has_text and not lost:
+            lost = [line for line in _flatten(path, trial, "--serif-family", "no stand-in")
+                    if not re.search(r"[' ](serif|sans-serif|cursive|fantasy|monospace)\b", line)]
         if lost:
-            raise ValueError(f"some lettering has no font on this computer ({re.sub(r'^.*?\): ', '', lost[0]).rstrip('.')}). "
+            raise ValueError(f"some lettering has no font on this computer ({lost[0]}). "
                              "Convert the text to outlines in the design app, or install the font")
         return ET.parse(out).getroot()
     finally:
-        os.remove(out)
+        for name in (out, trial):
+            if os.path.exists(name):
+                os.remove(name)
 
 
 def _matrix(element):
