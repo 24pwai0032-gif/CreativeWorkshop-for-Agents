@@ -9,7 +9,12 @@ import sys
 from collections import Counter
 
 import fitz
+from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.text.run import Run
 from pdf2docx import Converter
+from pdf2docx.common import docx as library_docx
 from pdf2docx.converter import ConversionException, MakedocxException
 from pdf2docx.page.RawPageFactory import RawPageFactory
 from pdf2docx.page.RawPageFitz import RawPageFitz
@@ -202,6 +207,24 @@ class _Page(RawPageFitz):
 
 
 RawPageFactory.MAP["PYMUPDF"] = _Page
+
+
+def _add_hyperlink(paragraph, url, text):
+    """Add a link to a paragraph and return its text, to be formatted.
+
+    pdf2docx puts the link inside a piece of text, where Word files cannot have one, so its words do not show.
+    """
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("r:id"), paragraph.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
+    link.set(qn("w:history"), "1")
+    paragraph._p.append(link)
+    run = Run(OxmlElement("w:r"), paragraph)
+    link.append(run._r)
+    run.text = text
+    return run
+
+
+library_docx.add_hyperlink = _add_hyperlink
 
 
 def convert_pdf_to_docx(inp, s, out_dir):
