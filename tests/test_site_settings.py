@@ -54,6 +54,13 @@ class SiteSettings(unittest.TestCase):
         self.assertIsNone(self.problem("--choice 2"))
         self.assertIn("does not accept --choice", self.problem("--choice 3"))
 
+    def test_typed_structured_settings_are_checked(self):
+        self.contract["settings"]["keyframes"]["type"] = "array"
+        self.contract["settings"]["tuning"] = {"type": "object"}
+        self.assertIsNone(self.problem("""--keyframes '[{"t":0,"speed":1}]' --tuning '{"strength":0.5}'"""))
+        self.assertIn("does not accept --keyframes", self.problem("""--keyframes '{"t":0}'"""))
+        self.assertIn("does not accept --tuning", self.problem("--tuning '[]'"))
+
 
 if __name__ == "__main__":
     unittest.main()

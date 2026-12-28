@@ -252,7 +252,8 @@ def example_problem(example, contract, types):
     source, *options = shlex.split(example)
     inputs, settings = contract["inputs"], contract.get("settings") or {}
     files = {name: source for name, port in inputs.items() if port.get("primary")}
-    kinds = {"string": (str,), "boolean": (bool,), "integer": (int,), "number": (int, float)}
+    kinds = {"string": (str,), "boolean": (bool,), "integer": (int,), "number": (int, float),
+             "array": (list,), "object": (dict,)}
     for flag, text in zip(options[::2], options[1::2] + [""]):
         name = flag.removeprefix("--").replace("-", "_")
         rule = settings.get(name)
@@ -266,7 +267,7 @@ def example_problem(example, contract, types):
                 value = text if kind == "string" else yaml.safe_load(text)
             except yaml.YAMLError:
                 return f"does not accept {flag} {text}"
-            if (kind is not None and type(value) not in kinds[kind]) or value not in rule.get("enum", [value]) \
+            if (kind in kinds and type(value) not in kinds[kind]) or value not in rule.get("enum", [value]) \
                     or "minimum" in rule and value < rule["minimum"] or "maximum" in rule and value > rule["maximum"]:
                 return f"does not accept {flag} {text}"
     for name, port in inputs.items():
