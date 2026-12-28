@@ -1329,43 +1329,59 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     return {"video": _video_out(out, fmt)}
 
 
-def _small_pictures(path, fps):
-    """A tiny grey copy of every picture at this rate, to count them and compare moments."""
-    run = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-vf",
-                          f"fps={fps:g}:start_time=0,scale=64:36:flags=area,format=gray", "-f", "rawvideo", "-"],
+def _small_pictures(path, fps, *, color=False):
+    """A tiny copy of every picture at this rate, for counting and matching."""
+    pix_fmt = "rgb24" if color else "gray"
+    frame_size = 64 * 36 * (3 if color else 1)
+    run = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:V:0", "-vf",
+                          f"fps={fps:g}:start_time=0,scale=64:36:flags=area,format={pix_fmt}", "-f", "rawvideo", "-"],
                          capture_output=True)
     if run.returncode or not run.stdout:
         raise RuntimeError("could not read the picture: " + run.stderr.decode("utf-8", "replace")[-500:])
-    return [run.stdout[n:n + 64 * 36] for n in range(0, len(run.stdout), 64 * 36)]
+    return [run.stdout[n:n + frame_size] for n in range(0, len(run.stdout), frame_size)]
 
 
-def _loop_point(pictures, shortest):
-    """How many pictures to keep so that what would come next looks like the start again."""
-    def apart(a, b):
-        return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
-    # two pictures in a row: a swinging object passes the same place going the other way
-    scores = {end: (apart(pictures[end], pictures[0]) + apart(pictures[end + 1], pictures[1])) / 2
-              for end in range(shortest, len(pictures) - 1)}
-    best = min(scores.values())
-    if best > 6:
+def _loop_frame_distance(first, other):
+    """Measure color changes with extra weight on local differences."""
+    squared = 0
+    maximum = len(first) * 6 ** 2
+    for a, b in zip(first, other):
+        delta = abs(a - b)
+        squared += delta ** 2
+        if delta > 64 or squared > maximum:
+            return math.inf
+    return math.sqrt(squared / len(first))
+
+
+def _loop_point(pictures, shortest, lookahead):
+    """Keep pictures through the point that best matches the opening movement."""
+    scores = {}
+    for end in range(shortest, len(pictures) - lookahead):
+        start = _loop_frame_distance(pictures[0], pictures[end])
+        if math.isfinite(start):
+            movement = _loop_frame_distance(pictures[lookahead], pictures[end + lookahead])
+            if math.isfinite(movement):
+                scores[end] = (start + movement) / 2
+    if not scores:
         raise Stop("video.no-loop-point", "the picture never comes back to how it starts",
                    "use the blend or boomerang style")
-    # several cycles match about equally well, so keep the longest of them
+    best = min(scores.values())
+    # Several cycles match about equally well, so keep the longest of them.
     return max(end for end, score in scores.items() if score <= best * 1.1 + 0.1)
 
 
 def video_timeline_loop(inp, s, out_dir):
-    info = _probe(inp)
+    info = _probe(inp, exclude_cover_art=True)
     if not info["has_video"]:
         raise Stop("video.no-picture", "the file has no picture", "choose a file with a video track")
     fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
-    pictures = _small_pictures(inp, fps)
-    frames = len(pictures)
-    picture = (f"[0:v:0]{_sdr(info)}{_square(info)}scale=trunc(iw/2)*2:trunc(ih/2)*2,"
-               f"fps={fps:g}:start_time=0,format=yuv420p")
-    # every part restarts its clock, and xfade and concat need a constant rate
-    clock = f"setpts=PTS-STARTPTS,fps={fps:g}"
     style = str(s.get("style", "blend"))
+    pictures = _small_pictures(inp, fps, color=style == "match")
+    frames = len(pictures)
+    picture = (f"[0:V:0]{_sdr(info)}{_square(info)}scale=trunc(iw/2)*2:trunc(ih/2)*2,"
+               f"fps={fps:g}:start_time=0,format=yuv420p")
+    # Every part restarts its clock, and xfade and concat need a constant rate.
+    clock = f"setpts=PTS-STARTPTS,fps={fps:g}"
     boomerang = style == "boomerang"
     if boomerang:
         # reversing holds every picture in memory
@@ -1380,10 +1396,11 @@ def video_timeline_loop(inp, s, out_dir):
                  "[forward][back]concat=n=2:v=1:a=0[vout]"]
     elif style == "match":
         shortest = round(fps)
-        if frames < shortest + 2:
+        lookahead = max(1, round(fps * 0.1))
+        if frames <= shortest + lookahead:
             raise Stop("video.too-short", "finding a loop point needs more than a second of video",
                        "use the blend style or a longer clip")
-        keep = _loop_point(pictures, shortest)
+        keep = _loop_point(pictures, shortest, lookahead)
         graph = [f"{picture},trim=end_frame={keep},setpts=PTS-STARTPTS[vout]"]
     else:
         overlap = max(1, round(float(s.get("overlap", 0.5)) * fps))
@@ -1391,13 +1408,15 @@ def video_timeline_loop(inp, s, out_dir):
             raise Stop("video.too-short",
                        f"the video lasts {frames / fps:.2f} s and must be longer than twice the overlap",
                        "use a shorter overlap or a longer clip")
-        # play from the end of the overlap, then fade the last pictures into the first ones,
-        # so the final picture leads straight back to where the video starts
+        # Play from the end of the overlap, then fade the last pictures into the first ones.
+        # With only one transition frame, both ends contribute equally to that frame.
+        transition = ("blend=all_mode=average:shortest=1" if overlap == 1
+                      else f"xfade=transition=fade:duration={overlap / fps:.6f}:offset=0")
         graph = [f"{picture},split=3[a][b][c]",
                  f"[a]trim=start_frame={overlap}:end_frame={frames - overlap},{clock}[body]",
                  f"[b]trim=start_frame={frames - overlap},{clock}[tail]",
                  f"[c]trim=end_frame={overlap},{clock}[head]",
-                 f"[tail][head]xfade=transition=fade:duration={overlap / fps:.6f}:offset=0[mix]",
+                 f"[tail][head]{transition}[mix]",
                  "[body][mix]concat=n=2:v=1:a=0[vout]"]
     sound = info["has_audio"] and not boomerang
     if sound and style == "match":

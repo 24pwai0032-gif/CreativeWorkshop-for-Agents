@@ -873,6 +873,17 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertTrue(video["props"]["has_audio"])
         self.assertAlmostEqual(video["props"]["duration"], 1.6, delta=0.1)
 
+    def test_loop_one_frame_blend_combines_both_ends(self):
+        source = os.path.join(self.tmp, "single-frame-blend.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=64x48:rate=10:duration=1,geq=lum='16+20*N':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", source],
+                       check=True, capture_output=True)
+        before = self.levels(source)
+        after = self.levels(self.loop(source, overlap=0.1)["path"])
+        self.assertEqual(len(after), len(before) - 1)
+        self.assertAlmostEqual(after[-1], (before[-1] + before[0]) / 2, delta=3)
+
     def test_loop_boomerang_plays_back_without_repeating_the_ends(self):
         video = self.loop(self.ramp("boomerang-source.mp4"), style="boomerang")
         after = self.levels(video["path"])
@@ -902,6 +913,15 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(after[20], after[0], delta=3)
         self.assertTrue(video["props"]["has_audio"])
         self.assertAlmostEqual(video["props"]["duration"], 40 / 15, delta=0.1)
+
+    def test_loop_match_rejects_small_motion_that_never_returns(self):
+        slide = os.path.join(self.tmp, "sliding-marker.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "nullsrc=s=160x90:r=30:d=3,geq=lum='if(between(X,5+N,12+N)*between(Y,38,45),235,16)':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", slide],
+                       check=True, capture_output=True)
+        reply = self.invoke("video.timeline.loop@1", "video", slide, {"style": "match"})
+        self.assertEqual(reply["error"]["data"]["code"], "video.no-loop-point")
 
     def test_loop_says_why_a_clip_cannot_loop(self):
         short = self.ramp("short-loop.mp4", seconds=1)
