@@ -134,6 +134,20 @@ class Pdf2DocxTests(unittest.TestCase):
             page.insert_text((72, 118), "Second visible line")
         self.assertEqual(self.words(self.convert(draw)), "Visible title Second visible line")
 
+    def test_links_keep_their_words_and_look(self):
+        def draw(pdf):
+            page = pdf.new_page()
+            page.insert_text((72, 100), "Read the ")
+            page.insert_text((120, 100), "terms of use", color=(0, 0, 1))
+            page.insert_text((190, 100), "before you buy.")
+            page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(119, 88, 187, 104),
+                              "uri": "https://example.com/a?b=1&c=2"})
+        document = self.convert(draw)
+        self.assertEqual(self.words(document), "Read the terms of use before you buy.")
+        link, = [link for p in document.paragraphs for link in p.hyperlinks]
+        self.assertEqual((link.text.strip(), link.address), ("terms of use", "https://example.com/a?b=1&c=2"))
+        self.assertEqual(str(link.runs[0].font.color.rgb), "0000FF")
+
     def test_names_a_page_that_cannot_be_converted(self):
         def draw(pdf):
             for number in range(3):
