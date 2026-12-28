@@ -495,7 +495,8 @@ def convert_pdf(inp, s, out_dir):
     missing = set()
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
         staged = os.path.join(tmp, "document.pdf")
-        renderPDF.drawToFile(drawing, staged, canvasMaker=_checked_canvas(missing))
+        # invariant: the same date and ID every time, not the current time and a random ID
+        renderPDF.drawToFile(drawing, staged, canvasMaker=_checked_canvas(missing), invariant=1)
         _require_drawn(missing)
         os.replace(staged, out)
     return {"document": {"path": out, "format": "pdf",

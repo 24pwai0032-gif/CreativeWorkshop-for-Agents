@@ -529,7 +529,7 @@ def pdf_redact(inp, s, out_dir):
             read = _read(page)
             if mentions(page.get_text()) or any(_find(page, term, read) for term in terms):
                 raise ValueError(f"page {idx} still has a term that could not be removed; cover it with box instead")
-        doc.save(out, garbage=4, deflate=True)
+        doc.save(out, garbage=4, deflate=True, no_new_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": page_count, "redactions": redactions,
                                    "unsearchable_pages": unsearchable,
@@ -613,7 +613,7 @@ def pdf_compress(inp, s, out_dir):
         for xref, shown in resolutions.items():
             if xref not in shared_masks and shown > dpi + 18:    # a smaller gain is not worth the lost detail
                 _shrink_picture(doc, xref, dpi / shown, quality, shared_masks)
-        doc.save(out, garbage=4, deflate=deflate)
+        doc.save(out, garbage=4, deflate=deflate, no_new_id=True)
     if os.path.getsize(out) > bytes_in:
         shutil.copyfile(inp, out)
     return {"document": {"path": out, "format": "pdf",
@@ -699,7 +699,7 @@ def pdf_interleave(inp, s, out_dir, backs):
                 j = len(back) - 1 - i if order == "reversed" else i
                 pages.append(len(front) + j)
         result.select(pages)
-        result.save(out, deflate=True, no_new_id=True)
+        result.save(out, deflate=True, garbage=3, no_new_id=True)
         props = {"format": "pdf", "pages": len(result), "front_pages": len(front),
                  "back_pages": len(back), "bytes": os.path.getsize(out)}
     return {"document": {"path": out, "format": "pdf", "props": props}}
@@ -822,6 +822,92 @@ def pdf_booklet(inp, s, out_dir):
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
+def _visible_pdf_links(page):
+    hidden = fitz.PDF_ANNOT_IS_HIDDEN | fitz.PDF_ANNOT_IS_NO_VIEW | fitz.PDF_ANNOT_IS_INVISIBLE
+    for link in page.get_links():
+        if link.get("xref", 0) > 0:
+            kind, flags = page.parent.xref_get_key(link["xref"], "F")
+            if kind == "int" and int(flags) & hidden:
+                continue
+        yield link
+
+
+def _copy_imposed_links(output, page_links, placements):
+    for (bounds, links), (sheet_number, transform) in zip(page_links, placements, strict=True):
+        sheet = output[sheet_number]
+        for link in links:
+            area = link["from"] & bounds
+            if area.is_empty:
+                continue
+            kind = link["kind"]
+            placed = {"kind": kind, "from": area * transform}
+            if kind == fitz.LINK_URI:
+                placed["uri"] = link["uri"]
+            elif kind == fitz.LINK_GOTO and 0 <= link["page"] < len(placements):
+                target_sheet, target_transform = placements[link["page"]]
+                placed.update(page=target_sheet, to=link["to"] * target_transform)
+            else:
+                continue
+            sheet.insert_link(placed)
+
+
+def pdf_impose(inp, s, out_dir):
+    pages_per_sheet = s.get("pages_per_sheet", 2)
+    paper = s.get("paper", "a4").removeprefix("us-")
+    orientation = s.get("orientation", "landscape")
+    width, height = fitz.paper_size(f"{paper}-{orientation[0]}")
+    margin = s.get("margin_mm", 5) * 72 / 25.4
+    columns = (0, 1) if s.get("binding", "left") == "left" else (1, 0)
+    rows = pages_per_sheet // 2
+    cell_width, cell_height = width / 2, height / rows
+    if min(cell_width, cell_height) <= 2 * margin:
+        raise ValueError("the margins leave no room for pages. Reduce margin_mm or choose larger paper")
+    slots = [fitz.Rect(col * cell_width + margin, row * cell_height + margin,
+                       (col + 1) * cell_width - margin, (row + 1) * cell_height - margin)
+             for row in range(rows) for col in columns]
+
+    out = os.path.join(out_dir, "imposed.pdf")
+    with fitz.open(inp) as source, fitz.open() as output:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("provide a PDF with at least one page")
+        # Importing page content would discard the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
+
+        # Read links in the displayed crop's coordinates before baking print
+        # appearances or clearing the source rotations for show_pdf_page.
+        page_links = [(page.rect, list(_visible_pdf_links(page))) for page in source]
+        _bake_for_print(source)
+
+        placements = []
+        for index, page in enumerate(source):
+            sheet_number, slot_number = divmod(index, pages_per_sheet)
+            if slot_number == 0:
+                sheet = output.new_page(width=width, height=height)
+            slot = slots[slot_number]
+            display, _ = page_links[index]
+            if display.is_empty or display.is_infinite:
+                raise ValueError(f"page {index + 1} has invalid dimensions and cannot fit on the sheet")
+            scale = min(slot.width / display.width, slot.height / display.height)
+            center = (slot.tl + slot.br) / 2
+            half = fitz.Point(display.width * scale / 2, display.height * scale / 2)
+            placed = fitz.Rect(center - half, center + half)
+            placements.append((sheet_number, display.torect(placed)))
+            if page.get_contents():
+                angle = page.rotation
+                if angle:
+                    page.set_rotation(0)
+                sheet.show_pdf_page(placed, source, index, rotate=-angle)
+
+        _copy_imposed_links(output, page_links, placements)
+        output.save(out, deflate=True, no_new_id=True)
+        count = len(output)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": count, "bytes": os.path.getsize(out)}}}
 
 
 def _split_paths(value):
@@ -1446,17 +1532,40 @@ def _check_form(doc):
                 pending.append((kids, kind))
 
 
+def _goes_on(line, following, width):
+    """Whether a heading goes on in the next line of its block. width is that of the text on the page.
+
+    Then its size stays, and the next word had no room in this line. In a list of short headings it had.
+    """
+    box, title, size = line["box"], following["title"], line["size"]
+    after = following["box"]
+    if size != following["size"] or re.match(r"(?:\d+(?:\.\d+)*[.)]|[^\w\s])\s", title):
+        return False
+    if abs(after.y0 - box.y0) < size / 2:           # a number apart from its heading, on the same line
+        return bool(re.fullmatch(r"\d{1,2}(?:\.\d+)*[.)]?", line["title"]) and re.search(r"[^\W\d]", title)
+                    and 0 <= after.x0 - box.x1 < 3 * size)
+    word = after.width * (len(title.split()[0]) + 1) / len(title)
+    return box.y0 < after.y0 < box.y0 + 2 * size and box.width + 1.1 * word > width
+
+
+def _joined(title, following):
+    # A word can go on in the next line. A hyphen that is only there for the break goes.
+    if title.endswith("\u2010"):
+        return title + following
+    if title.endswith("\u00ad"):
+        return title[:-1] + following
+    return title + (" " if re.search(r"[^\w]-$|[^-]$", title) else "") + following
+
+
 def _heading_outline(doc, minimum):
-    sizes = Counter()
-    lines = []
-    margins = Counter()
+    sizes, margins, lines = Counter(), Counter(), []
     for page in doc:
         for field in page.widgets(types=[fitz.PDF_WIDGET_TYPE_SIGNATURE]):
             if doc.xref_get_key(field.xref, "V")[0] != "null":
                 raise ValueError("this PDF is signed, and editing it would break the signature")
         flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
-        for block in page.get_text("dict", flags=flags, sort=True)["blocks"]:
-            for line in block.get("lines", []):
+        for block, content in enumerate(page.get_text("dict", flags=flags, sort=True)["blocks"]):
+            for line in content.get("lines", []):
                 # Invisible OCR and other unpainted text must not become visible bookmark titles.
                 spans = [s for s in line["spans"] if s["char_flags"] & 24 and s["alpha"]]
                 title = " ".join("".join(s["text"] for s in spans).split())
@@ -1464,19 +1573,32 @@ def _heading_outline(doc, minimum):
                     continue
                 size = round(max(spans, key=lambda s: len(s["text"].strip()))["size"], 1)
                 sizes[size] += len(title)
-                if len(title) > 150 or title.isdecimal():
-                    continue
                 box = fitz.Rect(line["bbox"]) * page.rotation_matrix
                 margin = box.y1 < page.rect.height * 0.1 or box.y0 > page.rect.height * 0.9
                 if margin:
                     margins[title] += 1
-                lines.append((page.number, box.y0, box.x0, title, size, margin))
+                lines.append({"page": page.number, "block": block, "box": box, "title": title, "size": size, "margin": margin})
 
     if not minimum and sizes:
         minimum = sizes.most_common(1)[0][0] * 1.15
+    edges = {}
+    for line in lines:
+        left, right = edges.get(line["page"], (line["box"].x0, line["box"].x1))
+        edges[line["page"]] = min(left, line["box"].x0), max(right, line["box"].x1)
+    headings, last = [], None
+    for line in lines:
+        if line["size"] < minimum or len(line["title"]) > 150 or (line["margin"] and margins[line["title"]] > 1):
+            last = None
+            continue
+        left, right = edges[line["page"]]
+        if last and (last["page"], last["block"]) == (line["page"], line["block"]) and _goes_on(last, line, right - left):
+            headings[-1][3] = _joined(headings[-1][3], line["title"])
+        else:
+            headings.append([line["page"], line["box"].y0, line["box"].x0, line["title"], line["size"]])
+        last = line
     outline, parents = [], []
-    for number, top, _, title, size, margin in sorted(lines):
-        if size < minimum or (margin and margins[title] > 1):
+    for number, top, _, title, size in sorted(headings):
+        if title.isdecimal():
             continue
         # A smaller heading nests under the previous larger one, even when a level is skipped.
         while parents and size >= parents[-1]:
@@ -1611,10 +1733,33 @@ def _fill_form(inp, s, out, answers, *, csv_values=False):
     return props
 
 
+def _csv_rows(path):
+    """The rows of a CSV as Excel saves it: semicolons where the comma is the decimal mark, or tabs in UTF-16."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("the CSV is not UTF-8, so its letters would be damaged. Save it as CSV UTF-8 and try again") from None
+
+    def read(separator):
+        return csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=separator)
+
+    # A quoted semicolon or tab header can be invalid under the comma dialect.
+    for separator in ",;\t":
+        try:
+            header = next(read(separator), [])
+        except csv.Error:
+            continue
+        if len(header) > 1:
+            return read(separator)
+    return read(",")
+
+
 def pdf_mail_merge(inp, s, out_dir, data):
     out = os.path.join(out_dir, "forms.zip")
-    with tempfile.TemporaryDirectory(dir=out_dir) as work, open(data, encoding="utf-8-sig", newline="") as source:
-        rows = csv.reader(source, strict=True)
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        rows = _csv_rows(data)
         headers = next(rows, [])
         if not headers or any(not name.strip() for name in headers):
             raise ValueError("provide a CSV header with a PDF field name for each column")
@@ -1630,7 +1775,7 @@ def pdf_mail_merge(inp, s, out_dir, data):
                     row = next(rows, None)
                     if row is None:
                         break
-                    if not row:
+                    if not any(cell.strip() for cell in row):       # spreadsheets add rows of only commas at the end
                         continue
                     if len(row) != len(headers):
                         raise ValueError(f"expected {len(headers)} columns, got {len(row)}")
@@ -1747,6 +1892,7 @@ HANDLERS = {
     "document.pdf.compress": pdf_compress,
     "document.pdf.compare": pdf_compare,
     "document.pdf.booklet": pdf_booklet,
+    "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.scan.cleanup": scan_cleanup,

@@ -702,6 +702,50 @@ class TestScourAdapter(unittest.TestCase):
         self.assertIn("https://example.com", self.optimize(text))
         ET.fromstring(self.optimize(text).encode())
 
+    def run_on(self, capability, svg):
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write(svg)
+        out = adapter.invoke({"capability": capability, "inputs": {"vector": {"path": self.svg}},
+                              "settings": {}, "output_dir": self.tmp.name})["outputs"]["vector"]["path"]
+        return ET.parse(out).getroot()
+
+    def test_optimize_keeps_the_size_of_the_drawing(self):
+        body = '<rect x="10" width="50" height="40" fill="red"/>'
+        for size, shown, box in (
+                ('width="100" height="80"', ("100", "80"), "0 0 100 80"),
+                ('width="100px" height="80.5px"', ("100", "80.5"), "0 0 100 80.5"),
+                ('width="24" height="24" viewBox="0 0 24 24"', ("24", "24"), "0 0 24 24"),
+                ('width="48" height="48" viewBox="0 0 24 24"', ("48", "48"), "0 0 24 24"),
+                ('width="20mm" height="10mm" viewBox="0 0 200 100"', ("20mm", "10mm"), "0 0 200 100"),
+                ('viewBox="0 0 24 24"', (None, None), "0 0 24 24"),
+                ('width="100%" height="80"', (None, "80"), None),
+                ('width="0" height="80"', ("0", "80"), None),
+                ("", (None, None), None)):
+            for content in (body, f'<g id="a">{body}</g><use href="#a" y="20"/>'):
+                with self.subTest(size=size, content=content):
+                    root = self.run_on("vector.svg.optimize@1", f'<svg xmlns="http://www.w3.org/2000/svg" {size}>{content}</svg>')
+                    self.assertEqual(tuple((root.get(name) or "").removesuffix("px") or None for name in ("width", "height")), shown)
+                    self.assertEqual(root.get("viewBox"), box)
+
+    def test_crop_keeps_the_scale_of_the_drawing(self):
+        body = '<rect x="20" y="30" width="100" height="50"/>'
+        for root, expected in (
+                ('width="20mm" height="10mm" viewBox="0 0 200 100"', (37.7953, 18.8976)),       # 10 by 5 mm
+                ('width="400" height="200" viewBox="0 0 200 100"', (200, 100)),
+                ('width="50px" height="25px" viewBox="0 0 200 100"', (25, 12.5)),
+                ('width="1in" viewBox="0 0 200 100"', (48, 24)),
+                ('height="200" viewBox="0 0 200 100"', (200, 100)),
+                ('width="400" height="100" viewBox="0 0 200 100"', (100, 50)),                  # the smaller scale fits
+                ('width="400" height="100" viewBox="0 0 200 100" preserveAspectRatio="xMidYMid slice"', (200, 100)),
+                ('width="400" height="100" viewBox="0 0 200 100" preserveAspectRatio="none"', (200, 50)),
+                ('width="100%" height="100%" viewBox="0 0 200 100"', (100, 50)),
+                ('viewBox="0 0 200 100"', (100, 50)), ('width="200" height="100"', (100, 50)), ("", (100, 50))):
+            with self.subTest(root=root):
+                out = self.run_on("vector.svg.crop-to-content@1", f'<svg xmlns="http://www.w3.org/2000/svg" {root}>{body}</svg>')
+                self.assertEqual(out.get("viewBox"), "20 30 100 50")
+                for name, size in zip(("width", "height"), expected):
+                    self.assertAlmostEqual(float(out.get(name)), size, places=3)
+
     def test_optimize_opens_no_other_file(self):
         photo = os.path.join(self.tmp.name, "photo.png")
         with open(photo, "wb") as f:

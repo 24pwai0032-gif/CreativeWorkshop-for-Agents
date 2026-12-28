@@ -1,13 +1,14 @@
 """Pillow provider: speaks provider-protocol@1 (JSON-RPC 2.0, one JSON object per line on stdio).
 
-This file is the whole adapter. It knows Pillow and the protocol; it knows nothing about
-the rest of CreativeWorkshop.
+The adapter handles the protocol and keeps image processing local to this provider.
 """
+import codecs
 import io
 import json
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import unicodedata
@@ -28,43 +29,17 @@ from PIL import (
     ImageStat,
 )
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
+from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
+
 PROVIDER = "pillow"
 
 
 # ---------------------------------------------------------------- helpers
 
-def _open(ref, *, require_single_frame=False):
-    with Image.open(ref["path"]) as im:
-        if require_single_frame and getattr(im, "n_frames", 1) > 1:
-            raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
-        fmt = im.format
-        info = dict(im.info)
-        # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
-        info["png_depth_loss"] = fmt == "PNG" and any(
-            tile.args in ("RGB;16B", "RGBA;16B", "LA;16B") for tile in im.tile)
-        im.load()
-        copied = im.copy()
-        copied.format = fmt
-        copied.info.update(info)
-        return copied
-
-
 def _has_alpha(image):
     return image.has_transparency_data
-
-
-def _to_8bit(image):
-    """Scale 16-bit grays to 8-bit; Pillow's own convert() clips them to white."""
-    if not image.mode.startswith("I;16"):
-        return image
-    samples = image.convert("I")
-    transparent = samples.info.pop("transparency", None)
-    image = samples.point(lambda value: (value + 128) / 257).convert("L")
-    if transparent is not None:
-        alpha = [255] * 65536
-        alpha[transparent] = 0
-        image.putalpha(samples.point(alpha, "L"))
-    return image
 
 
 def _to_rgb(image):
@@ -115,12 +90,14 @@ def _profile_options(image, fmt):
     return {"icc_profile": profile} if profile else {}
 
 
-def _save(image, output_dir, fmt="png", quality=90, name="image"):
+def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=None):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
     options = _profile_options(image, fmt)
     image = _for_export(image, fmt)
     if fmt in ("jpeg", "webp"):
         options["quality"] = quality
+    if resolution and fmt != "webp":        # WebP has no place for it
+        options["dpi"] = resolution
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
 
@@ -341,7 +318,10 @@ def brightness_contrast(image, s):
         if brightness != 1.0:
             im = ImageEnhance.Brightness(im).enhance(brightness)
         if contrast != 1.0:
-            im = ImageEnhance.Contrast(im).enhance(contrast)
+            # Contrast turns around the average brightness. Hidden pixels must not move it.
+            stat = _visible_stat(image, im.convert("L"))
+            middle = int((stat.mean[0] if stat else 0) + 0.5)
+            im = Image.blend(Image.new("L", im.size, middle).convert(im.mode), im, contrast)
         return im
 
     return _on_color(image, _op)
@@ -585,15 +565,33 @@ def convert_profile(image, s):
     elif image.mode != "LAB" and not (icc and image.mode in ("L", "CMYK")):
         image = image.convert("RGB")
     mode = "LAB" if lab else "RGBA" if image.mode == "RGBA" else "RGB"
-    return ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    result = ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    if result.info.get("icc_profile"):
+        result.info["icc_profile"] = _undated_profile(result.info["icc_profile"])
+    return result
+
+
+def _undated_profile(profile):
+    """A profile built here is stamped with the current time; give it one fixed date, 2000-01-01."""
+    return profile[:24] + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + profile[36:]
 
 
 # ---------------------------------------------------------------- composite & typeset
 
 def _round_corners(image, radius):
     rgba = image.convert("RGBA")
-    mask = Image.new("L", rgba.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([(0, 0), (rgba.width - 1, rgba.height - 1)], radius=radius, fill=255)
+    mask = Image.new("L", rgba.size, 255)
+    across = min(2 * radius, *rgba.size)
+    side = (across + 1) // 2
+    # Pillow draws curves without smoothing. Draw one corner large and shrink it, so its edge has soft steps.
+    fine = 8
+    corner = Image.new("L", (side * fine, side * fine), 0)
+    ImageDraw.Draw(corner).ellipse([0, 0, across * fine - 1, across * fine - 1], fill=255)
+    corner = corner.reduce(fine)
+    right, bottom = rgba.width - side, rgba.height - side
+    for at, turned in (((0, 0), corner), ((right, 0), ImageOps.mirror(corner)),
+                       ((0, bottom), ImageOps.flip(corner)), ((right, bottom), ImageOps.flip(ImageOps.mirror(corner)))):
+        mask.paste(turned, at)
     rgba.putalpha(ImageChops.darker(rgba.getchannel("A"), mask))
     return rgba
 
@@ -630,22 +628,6 @@ def _plain_text(text):
             char = ""
         kept.append(char)
     return "".join(kept)
-
-
-def _text_font(size, text):
-    """The built-in font, once it is known to draw the whole text: it shows a crossed box for what it lacks."""
-    font = ImageFont.load_default(size=size)
-
-    def drawn(char):
-        mask = font.getmask(char)
-        return mask.size, bytes(mask)
-
-    box = drawn("\uffff")
-    missing = "".join(c for c in dict.fromkeys(text) if c != "\n" and drawn(c) == box)
-    if missing:
-        raise ValueError(f"the built-in font cannot draw these characters: {missing[:20]!r}. "
-                         "Use unaccented letters, digits and basic punctuation")
-    return font
 
 
 def _wrap(text, font, width):
@@ -688,7 +670,7 @@ def _fit_text(text, size, stroke, room, gx, angle=0):
 
 
 def _place(side, length, margin, gravity):
-    """Where text starts along one side. The margin gives way before the text does."""
+    """Where text or an overlay starts along one side. The margin gives way before it does."""
     return min(margin, max(0, side - length) // 2) + round(max(0, side - length - 2 * margin) * gravity)
 
 
@@ -753,9 +735,20 @@ def watermark(image, s):
     return out if _has_alpha(image) else out.convert("RGB")
 
 
+def _read_text(path):
+    """The text of a file. PowerShell and Notepad also save UTF-16, and older programs Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
 def typeset_text_image(text_path, s, output_dir):
-    with open(text_path, encoding="utf-8") as f:
-        text = _plain_text(f.read()).strip() or " "
+    text = _plain_text(_read_text(text_path)).strip() or " "
     size = int(s.get("size", 36))
     fg = _parse_color(s.get("color", "#111111"))
     bg = _parse_color(s.get("background", "#ffffff"))
@@ -881,6 +874,10 @@ def composite_grid(image, s):
     tile_w = max(32, int(s.get("tile_width", 240)))
     bg = _parse_color(s.get("background", "#ffffff"))
     extras = _split_paths(str(s.get("extra_images") or ""))
+    if len(extras) + 1 > cols * rows:
+        needed = -(-(len(extras) + 1) // cols)
+        room = f"rows {needed}" if needed <= 12 else "more columns, or make several grids"
+        raise ValueError(f"{len(extras) + 1} images do not fit a grid of {cols} columns and {rows} rows. Use {room}")
     sources = [image] + [_to_8bit(ImageOps.exif_transpose(_open({"path": p}))) for p in extras]
     ratio = image.height / max(1, image.width)
     tile_h = max(16, round(tile_w * ratio))
@@ -906,15 +903,17 @@ def composite_grid(image, s):
     return canvas
 
 
-def _write_tile(archive, name, tile, fmt):
+def _write_tile(archive, name, tile, fmt, resolution=None):
     buf = io.BytesIO()
     options = _profile_options(tile, fmt)
+    if resolution and fmt != "webp":
+        options["dpi"] = resolution
     _for_export(tile, fmt).save(buf, fmt.upper(), **options)
     info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
     archive.writestr(info, buf.getvalue())
 
 
-def geometry_slice(image, s, output_dir):
+def geometry_slice(image, s, output_dir, resolution=None):
     cols = max(1, int(s.get("columns", 2)))
     rows = max(1, int(s.get("rows", 2)))
     fmt = str(s.get("format", "png")).lower()
@@ -933,7 +932,7 @@ def geometry_slice(image, s, output_dir):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, x1, y1))
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
-                _write_tile(zf, name, tile, fmt)
+                _write_tile(zf, name, tile, fmt, resolution)
                 tiles.append({"file": name, "row": r_i + 1, "col": c_i + 1, "width": tile.width, "height": tile.height})
         info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
         zf.writestr(info, json.dumps({"columns": cols, "rows": rows, "tiles": tiles}, indent=2).encode("utf-8"))
@@ -1032,6 +1031,22 @@ def animated_extract_frames(inp_path, s, output_dir):
             "props": {"format": "zip", "frame_count": len(frames), "bytes": os.path.getsize(out)}}
 
 
+def _in_colors_of(layer, base):
+    """The layer in the colour space of the picture it is put on, whose profile the result keeps."""
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    own, wanted = _rgb_profile(layer) or srgb, _rgb_profile(base) or srgb
+    rgba = _to_rgb(layer).convert("RGBA")
+    if own == wanted:
+        return rgba
+    try:
+        own, wanted = (ImageCms.ImageCmsProfile(io.BytesIO(profile)) for profile in (own, wanted))
+        colors = ImageCms.profileToProfile(rgba.convert("RGB"), own, wanted)
+    except (ImageCms.PyCMSError, OSError):
+        return rgba         # a damaged profile says nothing about the colours
+    colors.putalpha(rgba.getchannel("A"))
+    return colors
+
+
 def composite_overlay(image, s):
     ov_path = str(s.get("overlay_path") or "").strip()
     pos = str(s.get("position", "bottom-right"))
@@ -1042,11 +1057,13 @@ def composite_overlay(image, s):
     base = image.convert("RGBA")
     if ov_path:
         with Image.open(ov_path) as ov_im:
-            ov = _to_8bit(ImageOps.exif_transpose(ov_im)).convert("RGBA")
+            ov = _in_colors_of(_to_8bit(ImageOps.exif_transpose(ov_im)), image)
     else:
         ov = base.copy()
     target_w = max(1, int(round(base.width * scale_frac)))
     target_h = max(1, int(round(ov.height * (target_w / max(1, ov.width)))))
+    if scale_frac <= 1 and target_h > base.height:      # as wide as asked, a tall logo would be cut off
+        target_w, target_h = max(1, round(target_w * base.height / target_h)), base.height
     ov = ov.resize((target_w, target_h), Image.Resampling.LANCZOS)
     if opacity < 1.0:
         alpha = ov.getchannel("A").point(lambda a: int(round(a * opacity)))
@@ -1056,8 +1073,7 @@ def composite_overlay(image, s):
         y = round((base.height - ov.height) / 2)
     else:
         gx, gy = GRAVITY.get(pos, (1.0, 1.0))
-        x = margin + round(max(0, base.width - ov.width - 2 * margin) * gx)
-        y = margin + round(max(0, base.height - ov.height - 2 * margin) * gy)
+        x, y = _place(base.width, ov.width, margin, gx), _place(base.height, ov.height, margin, gy)
     base.alpha_composite(ov, (x, y))
     return base if _has_alpha(image) else base.convert("RGB")
 
@@ -1070,7 +1086,7 @@ def composite_blend(image, s):
     base = image.convert("RGB")
     if top_path:
         with Image.open(top_path) as top_im:
-            layer = _to_8bit(ImageOps.exif_transpose(top_im)).convert("RGBA").resize(base.size, Image.Resampling.LANCZOS)
+            layer = _in_colors_of(_to_8bit(ImageOps.exif_transpose(top_im)), image).resize(base.size, Image.Resampling.LANCZOS)
             top = layer.convert("RGB")
     else:
         top = base.copy()
@@ -1188,12 +1204,11 @@ def animated_color_adjust(inp_path, s, output_dir):
     with Image.open(inp_path) as im:
         src_fmt = (im.format or "").lower()
         fmt = "webp" if src_fmt == "webp" else "gif"
-        loop = max(0, int(im.info.get("loop", 0)))
-        total = getattr(im, "n_frames", 1)
-        for idx in range(total):
-            im.seek(idx)
+        loop = im.info.get("loop")  # a GIF without a loop count plays once, and 0 would repeat it forever
+        for source in _playback_frames(im, 0):
+            rgba = _to_8bit(ImageOps.exif_transpose(source)).convert("RGBA")
+            # Read the time after the pixels: WebP only knows it once the frame is loaded.
             durations.append(max(10 if fmt == "gif" else 1, int(im.info.get("duration", 100))))
-            rgba = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
             rgb = _apply_color_adjustments(rgba.convert("RGB"), temperature, tint_val, brightness, contrast, saturation)
             out_frame = rgb.convert("RGBA")
             out_frame.putalpha(rgba.getchannel("A"))
@@ -1202,7 +1217,7 @@ def animated_color_adjust(inp_path, s, output_dir):
     out = os.path.join(output_dir, f"animation.{fmt}")
     transparent = any(f.getchannel("A").getextrema()[0] < 255 for f in frames)
     if fmt == "webp":
-        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop}
+        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop or 0}
         if transparent:
             webp_opts["background"] = (0, 0, 0, 0)
             webp_opts["kmax"] = 1
@@ -1570,6 +1585,8 @@ SPECIAL = (
     "image.analyze.histogram",
     "image.analyze.palette",
     "design.typeset.text-image",
+    "design.brand.extract-kit",
+    "design.brand.apply-kit",
 )
 
 
@@ -1580,6 +1597,10 @@ def invoke(params):
 
     if capability == "design.typeset.text-image":
         return {"outputs": {"image": typeset_text_image(params["inputs"]["text"]["path"], settings, output_dir)}}
+
+    if capability == "design.brand.apply-kit":
+        return {"outputs": {"image": design_brand_apply_kit(
+            params["inputs"]["source"]["path"], params["inputs"]["kit"]["path"], settings, output_dir)}}
 
     if capability == "image.animated.extract-frames":
         return {"outputs": {"archive": animated_extract_frames(params["inputs"]["image"]["path"], settings, output_dir)}}
@@ -1607,6 +1628,7 @@ def invoke(params):
     source_format = (image.format or "").lower()
     # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
     image = ImageOps.exif_transpose(image)
+    resolution = image.info.pop("resolution", None)
     keeps_depth = capability in KEEPS_16_BIT or capability == "animation.sprite.unpack" or (
         capability == "image.format.convert" and settings["format"] in ("png", "tiff")) or (
         capability == "image.geometry.slice" and settings.get("format", "png") == "png")
@@ -1629,13 +1651,17 @@ def invoke(params):
         if _rgb_profile(image) and result.mode in ("RGB", "RGBA") and capability != "image.composite.grid":
             result.info.setdefault("icc_profile", _rgb_profile(image))
         fmt = "tiff" if result.mode == "LAB" else "png"
-        return {"outputs": {"image": _save(result, output_dir, fmt)}}
+        if resolution and capability == "image.geometry.rotate" and settings["degrees"] % 180:
+            # Only a quarter turn that is not cropped again swaps the sides. In between, uneven pixels fit neither way.
+            across, down = resolution
+            resolution = resolution if across == down else (down, across) if settings["degrees"] % 90 == 0 else None
+        return {"outputs": {"image": _save(result, output_dir, fmt, resolution=resolution)}}
 
     if capability == "image.format.convert":
-        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"])}}
+        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"], resolution=resolution)}}
 
     if capability == "image.geometry.slice":
-        return {"outputs": {"archive": geometry_slice(image, settings, output_dir)}}
+        return {"outputs": {"archive": geometry_slice(image, settings, output_dir, resolution)}}
 
     if capability == "animation.sprite.unpack":
         return {"outputs": {"frames": sprite_unpack(image, params["inputs"]["atlas"]["path"], output_dir)}}
@@ -1656,6 +1682,9 @@ def invoke(params):
 
     if capability == "image.analyze.palette":
         return {"outputs": {"palette": analyze_palette(image, settings, output_dir)}}
+
+    if capability == "design.brand.extract-kit":
+        return {"outputs": {"kit": design_brand_extract_kit(image, settings, output_dir)}}
 
     raise LookupError(capability)
 

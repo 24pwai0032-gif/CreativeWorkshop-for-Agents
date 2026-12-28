@@ -143,8 +143,11 @@ class Registry:
             score = sum(hits) * (0.4 + 0.6 * len(hits) / len(wanted))
             if len(hits) == len(wanted) and said.issuperset(_terms(b["id"].split(".")[-1])):
                 score *= 1.4                    # "crop image" names image.geometry.crop outright
-            if kinds and (takes == "Any" or kinds.intersection([*_terms(takes), *extensions])):
-                score *= 1.2                    # "caption my video" starts from a video, not from a subtitle file
+            # A named medium is stronger evidence when the tool actually takes it as its main input.
+            if kinds.intersection([*_terms(takes), *extensions]):
+                score *= 1.4
+            elif kinds and takes == "Any":
+                score *= 1.2
             # a named conversion (png to jpg) goes to the blocks that take and make those formats, plainest first
             plain = (0, "convert" not in b["id"].split("."), b["level"]) if converts else (1,)
             found.append((plain, -score, b["level"], b["id"], b))

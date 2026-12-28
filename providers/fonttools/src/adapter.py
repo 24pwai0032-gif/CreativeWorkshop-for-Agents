@@ -1,4 +1,4 @@
-"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, and SVG export."""
+"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, SVG export and icon fonts."""
 import io
 import json
 import os
@@ -15,8 +15,11 @@ from fontTools.pens.qu2cuPen import Qu2CuPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTCollection, TTFont
 from fontTools.ttLib.scaleUpem import scale_upem
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import icon_font  # noqa: E402
 
 PROVIDER = "fonttools"
 
@@ -72,9 +75,40 @@ def _set_names(font, family, style):
         cff[0].FullName, cff[0].FamilyName = _cff_text(full, ps), _cff_text(family, ps)
 
 
+def _symbols(font):
+    """The table of a symbol font such as Wingdings, which has no table of ordinary letters, or None."""
+    return None if font.getBestCmap() or "cmap" not in font else font["cmap"].getcmap(3, 0)
+
+
+def _characters(font):
+    """Which glyph each character shows. Symbol fonts keep theirs at U+F020 and up, and editors show them for
+    the plain letters as well."""
+    symbols = _symbols(font)
+    if not symbols:
+        return font.getBestCmap() or {}
+    letters = {code - 0xF000: name for code, name in symbols.cmap.items() if 0xF020 <= code <= 0xF0FF}
+    return {**letters, **symbols.cmap}
+
+
+def _collection_names(path):
+    """The fonts in a collection, or nothing for a file with one font."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"ttcf":
+            return []
+    with TTCollection(path) as fonts:
+        return [_name(font, 4) or _name(font, 1) or f"font {i}" for i, font in enumerate(fonts, 1)]
+
+
+def _require_single(path):
+    names = _collection_names(path)
+    if names:
+        raise ValueError(f"this file is a collection of {len(names)} fonts ({', '.join(names)}). "
+                         "Export the one you want as a TTF or OTF file")
+
+
 def _missing_characters(font, text):
     """Characters that would show as an empty box. Line breaks and invisible joiners never need a glyph."""
-    cmap = font.getBestCmap() or {}
+    cmap = _characters(font)
     return "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap and not ch.isspace()
                    and unicodedata.category(ch) not in ("Cc", "Cf") and not "\ufe00" <= ch <= "\ufe0f")
 
@@ -82,7 +116,7 @@ def _missing_characters(font, text):
 def convert_web(inp, s, out_dir):
     fmt = s.get("format", "woff2")
     out = os.path.join(out_dir, f"font.{fmt}")
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         font.flavor = fmt
         font.save(out)
         glyphs = len(font.getGlyphOrder())
@@ -91,7 +125,7 @@ def convert_web(inp, s, out_dir):
 
 
 def convert_desktop(inp, s, out_dir):
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         is_otf = "CFF " in font or "CFF2" in font
         fmt = "otf" if is_otf else "ttf"
         out = os.path.join(out_dir, f"font.{fmt}")
@@ -104,8 +138,8 @@ def convert_desktop(inp, s, out_dir):
 
 def glyphs_to_svg(inp, s, out_dir):
     text = str(s.get("text", "ABC")) or "A"
-    with TTFont(inp) as font:
-        cmap = font.getBestCmap() or {}
+    with TTFont(inp, recalcTimestamp=False) as font:
+        cmap = _characters(font)
         missing = "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap)
         if missing:  # a box would be drawn in their place
             raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them")
@@ -145,12 +179,25 @@ def glyphs_to_svg(inp, s, out_dir):
                        "props": {"characters": len(text), "paths": len(paths), "viewBox": f"0 0 {width} {height}"}}}
 
 
+def _mark_style(font):
+    """Office programs go by these marks, not by the name, to find the bold and italic fonts of a family."""
+    from fontTools.varLib import instancer
+    if "head" in font and "OS/2" in font:
+        font["head"].macStyle &= ~0b11      # keep what is said about width, outline and shadow
+        others = font["head"].macStyle
+        instancer.setRibbiBits(font)
+        font["head"].macStyle |= others
+
+
 def edit_rename(inp, s, out_dir):
     family = str(s.get("family", "Custom Font")).strip()
     style = str(s.get("style", "Regular")).strip() or "Regular"
-    with TTFont(inp) as font:
+    if not family:
+        raise ValueError("the family name is empty, so the font would have no name in any menu")
+    with TTFont(inp, recalcTimestamp=False) as font:
         fmt = font.flavor or ("otf" if ("CFF " in font or "CFF2" in font) else "ttf")
         _set_names(font, family, style)
+        _mark_style(font)
         out = os.path.join(out_dir, f"renamed.{fmt}")
         font.save(out)
     return {"font": {"path": out, "format": fmt,
@@ -159,8 +206,8 @@ def edit_rename(inp, s, out_dir):
 
 def inspect_coverage(inp, s, out_dir):
     sample = str(s.get("text", "ABC"))
-    with TTFont(inp) as font:
-        cmap = font.getBestCmap() or {}
+    with TTFont(inp, recalcTimestamp=False) as font:
+        cmap = _characters(font)
         codepoints = sorted(cmap.keys())
         missing = sorted({ch for ch in sample if ord(ch) not in cmap})
         covered = sorted({ch for ch in sample if ord(ch) in cmap})
@@ -180,7 +227,7 @@ def inspect_coverage(inp, s, out_dir):
 
 
 def inspect_metadata(inp, s, out_dir):
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         axes = []
         if "fvar" in font:
             axes = [{"tag": a.axisTag, "min": a.minValue, "default": a.defaultValue, "max": a.maxValue}
@@ -212,14 +259,24 @@ def subset_characters(inp, s, out_dir):
     options = ft_subset.Options()
     options.flavor = None if fmt == "ttf" else fmt
     subsetter = ft_subset.Subsetter(options=options)
-    ranges = ft_subset.parse_unicodes(unicodes) if unicodes else []
-    subsetter.populate(text=text, unicodes=ranges)
-    with TTFont(inp) as font:
+    try:
+        ranges = ft_subset.parse_unicodes(unicodes) if unicodes else []
+    except ValueError:
+        raise ValueError(f"unicodes needs codes such as U+0041 or U+0020-007E, got {unicodes!r}") from None
+    with TTFont(inp, recalcTimestamp=False) as font:
+        cmap = _characters(font)
+        if ranges and text == "ABC" and not set(map(ord, text)).issubset(cmap):
+            text = ""       # only the default: an icon font has no letters
+        wanted = {*map(ord, text), *ranges}
+        if _symbols(font):
+            options.symbol_cmap = True
+            wanted |= {code + 0xF000 for code in wanted if 0x20 <= code <= 0xFF}
+        subsetter.populate(unicodes=wanted)
         missing = _missing_characters(font, text)
         if missing:
             raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them, "
                              "or leave them out")
-        if not {*map(ord, text), *ranges} & set(font.getBestCmap() or {}):
+        if not wanted & set(cmap):
             raise ValueError("the font has none of the characters asked for, so the subset would be empty")
         before = len(font.getGlyphOrder())
         subsetter.subset(font)
@@ -237,7 +294,7 @@ def convert_outlines(inp, s, out_dir):
     target = str(s.get("target", "otf")).lower()
     tol = float(s.get("tolerance", 1.0))
     out = os.path.join(out_dir, f"outlines.{target}")
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         is_cff = "CFF " in font or "CFF2" in font
         if (target == "otf" and is_cff) or (target == "ttf" and not is_cff):
             font.flavor = None
@@ -255,7 +312,7 @@ def convert_outlines(inp, s, out_dir):
             buf = io.BytesIO()
             font.flavor = None
             font.save(buf)
-            font = TTFont(buf)
+            font = TTFont(buf, recalcTimestamp=False)
         gs = font.getGlyphSet()
         order = font.getGlyphOrder()
         upm = int(font["head"].unitsPerEm)
@@ -330,7 +387,7 @@ def instance_static(inp, s, out_dir):
         if not sep or not k:
             raise ValueError(f"axes needs axis=value pairs such as wght=700, got {pair.strip()!r}")
         coords[k] = float(v.strip())
-    with TTFont(inp) as font:
+    with TTFont(inp, recalcTimestamp=False) as font:
         fmt = "otf" if ("CFF " in font or "CFF2" in font) else "ttf"
         out = os.path.join(out_dir, f"static.{fmt}")
         instantiated = "fvar" in font
@@ -404,6 +461,7 @@ def _as_truetype(font):
 
 
 def merge_combine(inp, s, out_dir, other):
+    _require_single(other)
     fmt = str(s.get("format", "ttf"))
     wanted = str(s.get("unicodes", "") or "").strip()
     try:
@@ -470,18 +528,25 @@ HANDLERS = {
 }
 
 
+def convert_icon_font(inputs, s, out_dir):
+    return icon_font.convert(inputs["icons"]["path"], (inputs.get("codes") or {}).get("path"), s, out_dir, _set_names)
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap == "vector.convert.icon-font":
+        return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     others = {name: item["path"] for name, item in params["inputs"].items() if name != "font"}
+    _require_single(params["inputs"]["font"]["path"])
     return {"outputs": HANDLERS[cap](params["inputs"]["font"]["path"],
                                      params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": fontTools.__version__,
-            "bindings": [f"{k}@1" for k in HANDLERS]}
+            "bindings": [f"{k}@1" for k in [*HANDLERS, "vector.convert.icon-font"]]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -508,7 +573,7 @@ def main():
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"fonttools does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
-            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid font file")
+            resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid font file, or a ZIP of SVG icons for an icon font")
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
 
