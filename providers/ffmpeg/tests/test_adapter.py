@@ -2635,6 +2635,18 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(video["format"], "mov")
         self.assertFalse(video["props"]["has_audio"])
 
+    def test_mute_copies_editing_formats_that_mp4_refuses(self):
+        for codec, extra in (("qtrle", []), ("dnxhd", ["-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p"]), ("cfhd", [])):
+            with self.subTest(codec=codec):
+                clip = os.path.join(self.tmp, "editing.mov")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.video, "-vf", "scale=320:176", "-c:v", codec, *extra,
+                                "-c:a", "pcm_s16le", clip], check=True, capture_output=True)
+                video = self.invoke("video.audio.mute@1", "video", clip)["result"]["outputs"]["video"]
+                self.assertEqual((video["format"], os.path.basename(video["path"])), ("mov", "video.mov"))
+                self.assertEqual(os.listdir(os.path.dirname(video["path"])), ["video.mov"])
+                self.assertFalse(video["props"]["has_audio"])
+                self.assertEqual(self.picture_hash(video["path"]), self.picture_hash(clip))
+
 
 class HideAreasTests(unittest.TestCase):
     """The picture is a fine checkerboard, so any part of it that can still be seen has strong contrast."""
