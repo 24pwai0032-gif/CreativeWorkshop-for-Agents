@@ -15,10 +15,10 @@ runtime:
   python: "3.12"
   requirements: requirements.txt
   network: none
-  files:       # Real-ESRGAN x4plus (BSD-3-Clause), from its authors' own release
-    - path: model/RealESRGAN_x4plus.pth
-      url: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
-      sha256: 4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1
+  files:
+    - path: model/RealESRGAN_x4plus.safetensors
+      url: https://huggingface.co/Comfy-Org/Real-ESRGAN/resolve/5fd49b7b278836f48af63ecd314d0f98ab336105/RealESRGAN_x4plus.safetensors
+      sha256: 37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb
 entry: src/adapter.py
 fusable: false
 

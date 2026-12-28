@@ -15,10 +15,13 @@ runtime:
   python: "3.12"
   requirements: requirements.txt
   network: none
-  files:       # htdemucs (MIT), from Meta's own release: the file Demucs itself downloads
-    - path: model/955717e8-8726e21a.th
-      url: https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th
-      sha256: 8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4
+  files:
+    - path: model/955717e8.json
+      url: https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.json
+      sha256: 12540373de858920b60002ebfbe17738860dbf2e89df625dc3b7875af2d28491
+    - path: model/955717e8.safetensors
+      url: https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.safetensors
+      sha256: d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd
 entry: src/adapter.py
 fusable: false
 

@@ -78,6 +78,23 @@ class SpandrelTests(unittest.TestCase):
         self.assertEqual(tiled.shape, (256, 384, 3))
         self.assertLess(float(np.abs(tiled - whole).mean()) * 255, 1.0)
 
+    def test_transparency_keys_become_alpha(self):
+        for mode, key in (("RGB", (65, 123, 200)), ("L", 57)):
+            with self.subTest(mode=mode):
+                original = Image.new(mode, (6, 4), key)
+                original.putpixel((0, 0), 0 if mode == "L" else (0, 0, 0))
+                path = self.save(mode + ".png", original, transparency=key)
+                with Image.open(path) as image:
+                    _, alpha, output_mode = adapter._layers(image)
+                self.assertEqual(output_mode, mode + "A")
+                self.assertEqual(float(alpha[0, 0]), 1)
+                self.assertEqual(float(alpha[1, 1]), 0)
+
+    def test_sixteen_bit_overshoot_is_clipped(self):
+        pixels = np.array([[[-0.02] * 3, [1.02] * 3]], dtype=np.float32)
+        gray = adapter._assemble(pixels, None, "I;16")
+        self.assertEqual(list(gray.get_flattened_data()), [0, 65535])
+
     def test_keeps_transparency(self):
         image = Image.new("RGBA", (24, 16), (200, 40, 40, 255))
         image.paste((0, 0, 0, 0), (0, 0, 12, 16))

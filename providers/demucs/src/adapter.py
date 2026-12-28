@@ -6,15 +6,23 @@ import os
 import sys
 import wave
 import zipfile
+from fractions import Fraction
 from pathlib import Path
+
+# PyTorch calls getpass.getuser during import. The isolated Windows environment
+# can omit USERNAME and has no Unix pwd fallback.
+if os.name == "nt" and not os.environ.get("USERNAME"):
+    os.environ["USERNAME"] = "creativeworkshop"
 
 import demucs
 import sphn
 import torch
 from demucs.api import Separator
 from demucs.audio import convert_audio
+from demucs.htdemucs import HTDemucs
+from safetensors.torch import load_file
 
-MODEL, CHECKSUM = "955717e8", "8726e21a"   # htdemucs, Demucs v4's default: one hybrid transformer, four stems
+MODEL = "955717e8"   # htdemucs, Demucs v4's default: one hybrid transformer, four stems
 STEMS = ("vocals", "drums", "bass", "other")
 MAX_MINUTES = 10                            # memory grows with length: 1.5 GB for 3 minutes, 3.3 GB for 10
 STAMP = (2020, 1, 1, 0, 0, 0)               # a fixed date inside the ZIP, so the same song gives the same bytes
@@ -27,14 +35,32 @@ class Refusal(ValueError):
         self.fix = fix
 
 
+class LocalSeparator(Separator):
+    """Use the two pinned files directly, without Demucs' remote or pickle loaders."""
+
+    def _load_model(self):
+        folder = Path(self._repo)
+        config = json.loads((folder / f"{MODEL}.json").read_text(encoding="utf-8"))
+        if config["klass"] != "demucs.htdemucs.HTDemucs" or json.loads(config["args"]):
+            raise ValueError("Expected the HTDemucs four-stem model configuration")
+        settings = json.loads(config["kwargs"])
+        segment = settings["segment"]
+        settings["segment"] = Fraction(segment["numerator"], segment["denominator"])
+        model = HTDemucs(**settings)
+        if set(model.sources) != set(STEMS):
+            raise ValueError("Expected vocals, drums, bass and other")
+        model.load_state_dict(load_file(str(folder / f"{MODEL}.safetensors"), device="cpu"), strict=True)
+        self._model = model.eval()
+        self._audio_channels = model.audio_channels
+        self._samplerate = model.samplerate
+
+
 def _separator():
     global _SEPARATOR
     if _SEPARATOR is None:
-        folder = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "model")
-        if not os.path.isfile(os.path.join(folder, f"{MODEL}-{CHECKSUM}.th")):
-            raise RuntimeError(f"the htdemucs model is missing from {folder}; rebuild the tool with: cw add demucs")
-        # shifts=0: Demucs' random time shift is left out, so a song gives the same stems on every run
-        _SEPARATOR = Separator(model=MODEL, repo=Path(folder), device="cpu", shifts=0, overlap=0.25, split=True)
+        folder = Path(os.environ.get("CW_FILES_DIR") or Path(sys.prefix) / "files") / "model"
+        # Turn off random time shifts so repeated runs give the same stems.
+        _SEPARATOR = LocalSeparator(model=MODEL, repo=folder, device="cpu", shifts=0, overlap=0.25, split=True)
     return _SEPARATOR
 
 
@@ -84,7 +110,7 @@ def _back(stem, rate, channels, samples):
 def _wav(stem, rate):
     """16-bit WAV bytes and the peak level in dBFS (None for silence)."""
     pcm = (stem * 2 ** 15).round().clamp(-2 ** 15, 2 ** 15 - 1).to(torch.int16)
-    peak = int(pcm.abs().max()) if pcm.numel() else 0
+    peak = int(pcm.int().abs().max()) if pcm.numel() else 0
     out = io.BytesIO()
     with wave.open(out, "wb") as file:
         file.setnchannels(pcm.shape[0])

@@ -3,12 +3,17 @@ import json
 import os
 import sys
 
+# PyTorch calls getpass.getuser during import. The isolated Windows environment
+# can omit USERNAME and has no Unix pwd fallback.
+if os.name == "nt" and not os.environ.get("USERNAME"):
+    os.environ["USERNAME"] = "creativeworkshop"
+
 import numpy as np
 import spandrel
 import torch
 from PIL import Image, ImageOps
 
-MODEL = "RealESRGAN_x4plus.pth"
+MODEL = "RealESRGAN_x4plus.safetensors"
 TILE, PAD = 256, 48           # tiles of 256 pixels, each seen with 48 more on every side so the seams match
 MAX_SIDE, MAX_PIXELS = 16384, 64_000_000
 SAVE = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "TIFF": "tiff", "BMP": "bmp"}
@@ -36,11 +41,11 @@ def _model():
     return _MODEL
 
 
-def _upscale(rgb, tile=TILE, pad=PAD):
-    """rgb: height x width x 3, floats from 0 to 1. Returns the picture 4 times wider and taller."""
+def _upscale(rgb, tile=TILE, pad=PAD, scale=4):
+    """rgb: height x width x 3, floats from 0 to 1. Downsample each padded tile before cropping."""
     model = _model()
     height, width, _ = rgb.shape
-    out = np.empty((height * 4, width * 4, 3), dtype=np.float32)
+    out = np.empty((height * scale, width * scale, 3), dtype=np.float32)
     picture = torch.from_numpy(np.ascontiguousarray(rgb.transpose(2, 0, 1)))[None]
     with torch.inference_mode():
         for top in range(0, height, tile):
@@ -49,8 +54,12 @@ def _upscale(rgb, tile=TILE, pad=PAD):
                 y0, x0 = max(top - pad, 0), max(left - pad, 0)
                 y1, x1 = min(bottom + pad, height), min(right + pad, width)
                 result = model(picture[:, :, y0:y1, x0:x1])[0].clamp_(0, 1).numpy()
-                keep = result[:, (top - y0) * 4:(bottom - y0) * 4, (left - x0) * 4:(right - x0) * 4]
-                out[top * 4:bottom * 4, left * 4:right * 4] = keep.transpose(1, 2, 0)
+                patch = result.transpose(1, 2, 0)
+                if scale != 4:
+                    patch = _resize(patch, ((x1 - x0) * scale, (y1 - y0) * scale))
+                y, x = (top - y0) * scale, (left - x0) * scale
+                out[top * scale:bottom * scale, left * scale:right * scale] = patch[
+                    y:y + (bottom - top) * scale, x:x + (right - left) * scale]
     return out
 
 
@@ -68,6 +77,8 @@ def _layers(image):
         alpha = None if transparent is None else np.where(samples == transparent, 0.0, 1.0).astype(np.float32)
         gray = np.clip(samples, 0, 65535) / 65535
         return np.repeat(gray[..., None], 3, axis=2), alpha, "I;16"
+    if image.mode in ("L", "RGB", "1") and image.has_transparency_data:
+        image = image.convert("RGBA" if image.mode == "RGB" else "LA")
     if image.mode == "P":
         image = image.convert("RGBA" if "transparency" in image.info else "RGB")
     elif image.mode == "PA":
@@ -87,7 +98,7 @@ def _layers(image):
 
 def _assemble(colour, alpha, mode):
     if mode == "I;16":
-        gray = np.round(colour.mean(axis=2) * 65535).astype(np.uint16)
+        gray = np.round(np.clip(colour.mean(axis=2), 0, 1) * 65535).astype(np.uint16)
         if alpha is None:
             return Image.fromarray(gray)  # 16-bit gray
         mode, colour = "LA", np.repeat(gray[..., None] / 65535, 3, axis=2)  # transparency needs 8-bit gray here
@@ -103,30 +114,31 @@ def _assemble(colour, alpha, mode):
 def upscale(params):
     settings = params.get("settings") or {}
     scale = int(settings.get("scale", 4))
+    if scale not in (2, 3, 4):
+        raise ValueError("Choose an upscale factor of 2, 3 or 4")
     with Image.open(params["inputs"]["image"]["path"]) as image:
         frames = getattr(image, "n_frames", 1)
         if frames > 1:
             raise Refusal(f"this is an animation with {frames} frames, and only a still picture can be upscaled",
                           "take the frames out with image.animated.extract-frames and upscale those")
+        width, height = image.size
+        size = (width * scale, height * scale)
+        if max(size) > MAX_SIDE or size[0] * size[1] > MAX_PIXELS:
+            raise Refusal(f"{width}x{height} upscaled {scale} times would be {size[0]}x{size[1]}, larger than the "
+                          f"{MAX_SIDE} pixels a side and {MAX_PIXELS // 1_000_000} megapixels this utility makes",
+                          "use a smaller scale, or crop the picture first")
         image.load()
         kind = image.format
         icc = image.info.get("icc_profile")
         image = ImageOps.exif_transpose(image)
         exif = image.getexif()
-    width, height = image.size
-    size = (width * scale, height * scale)
-    if max(size) > MAX_SIDE or size[0] * size[1] > MAX_PIXELS:
-        raise Refusal(f"{width}x{height} upscaled {scale} times would be {size[0]}x{size[1]}, larger than the "
-                      f"{MAX_SIDE} pixels a side and {MAX_PIXELS // 1_000_000} megapixels this utility makes",
-                      "use a smaller scale, or crop the picture first")
+    size = (image.width * scale, image.height * scale)
     if image.mode == "CMYK":          # the colours are converted, so its CMYK profile no longer applies
         icc = None
     colour, alpha, mode = _layers(image)
-    colour = _upscale(colour)
+    colour = _upscale(colour, scale=scale)
     if alpha is not None:   # bilinear: Lanczos would leave a faint haze over fully transparent areas
         alpha = _resize(alpha[..., None], size, Image.Resampling.BILINEAR)[..., 0]
-    if scale != 4:
-        colour = _resize(colour, size)
     picture = _assemble(colour, alpha, mode)
 
     kind = kind if kind in SAVE else "PNG"

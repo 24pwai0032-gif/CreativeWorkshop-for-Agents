@@ -18,8 +18,8 @@ photo stored sideways with a camera orientation tag comes out upright.
 
 It runs offline on the CPU. The first use downloads about 300 MB: the CPU build of PyTorch and the 67 MB
 model. On four CPU threads a 480x320 picture takes about 40 seconds to become 1920x1280, and time grows
-with the number of pixels. Large pictures go through in overlapping tiles, so memory stays under about 2 GB
-whatever the size. The same picture always gives the same file.
+with the number of pixels. The model processes overlapping tiles and resizes each tile before assembly.
+Memory use still grows with the output size. The same picture always gives the same file.
 
 What it adds is the model's best guess at detail, not information the picture never had: it makes edges,
 text and textures crisp, but it can't recover a face or a number plate that was a blur. Results of more than

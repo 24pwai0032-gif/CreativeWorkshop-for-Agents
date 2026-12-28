@@ -82,6 +82,18 @@ class DemucsTests(unittest.TestCase):
             files = {name: archive.read(name) for name in archive.namelist()}
         return reply["result"]["outputs"]["archive"], files
 
+    def test_negative_full_scale_is_not_silence(self):
+        sys.path.insert(0, os.path.join(HERE, "..", "src"))
+        try:
+            import adapter
+            data, peak = adapter._wav(torch.tensor([[-1.0, 0.0, 0.0]]), 16000)
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(peak, 0.0)
+        samples, rate = read(io.BytesIO(data))
+        self.assertEqual(rate, 16000)
+        self.assertEqual(float(samples[0, 0]), -1.0)
+
     def test_describe(self):
         reply = self.call({"method": "describe"})[0]["result"]
         self.assertEqual(reply["bindings"], ["audio.separate.stems@1", "audio.separate.vocals@1"])
