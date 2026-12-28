@@ -17,6 +17,9 @@ PROVIDER = "harfbuzz"
 def _layout(inp, text, direction):
     with open(inp, "rb") as f:
         data = f.read()
+    if data[:4] == b"ttcf":
+        count = int.from_bytes(data[8:12], "big")
+        raise ValueError(f"this file is a collection of {count} fonts. Export the one you want as a TTF or OTF file")
     if data[:4] in (b"wOFF", b"wOF2"):
         raise ValueError("WOFF and WOFF2 fonts cannot be read here, convert to TTF or OTF with font.convert.desktop")
     blob = hb.Blob(data)
@@ -25,6 +28,7 @@ def _layout(inp, text, direction):
         raise ValueError("font contains no readable glyphs")
     font = hb.Font(face)
     buf = hb.Buffer()
+    buf.cluster_level = hb.BufferClusterLevel.MONOTONE_CHARACTERS
     buf.add_str(text)
     buf.guess_segment_properties()
     if direction in ("ltr", "rtl"):
@@ -79,6 +83,8 @@ def _shape(inp, text, font_size, direction):
         "descent": desc,
         "line_gap": line_gap,
         "glyph_count": len(glyphs),
+        # measured as the empty box that would show in their place
+        "missing_characters": "".join(dict.fromkeys(text[i.cluster] for i in infos if not i.codepoint)),
         "glyphs": glyphs,
     }
 

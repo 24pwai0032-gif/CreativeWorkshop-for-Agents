@@ -1,5 +1,6 @@
 """xhtml2pdf provider: speaks provider-protocol@1 for HTML and CSS to PDF conversion."""
 import base64
+import codecs
 import importlib.metadata
 import io
 import itertools
@@ -14,6 +15,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from PIL import Image
+from reportlab import rl_config
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import textobject
 from reportlab.platypus.flowables import Flowable
@@ -23,6 +25,8 @@ from xhtml2pdf.default import DEFAULT_CSS
 from xhtml2pdf.util import getSize
 
 logging.getLogger("xhtml2pdf").setLevel(logging.ERROR)
+# ReportLab writes the current time and a random ID into every PDF unless asked for repeatable output.
+rl_config.invariant = 1
 
 PROVIDER = "xhtml2pdf"
 
@@ -323,13 +327,39 @@ def _require_resources(missing, undrawn, log):
         raise MissingResource("conversion stopped because an image on the page cannot be read")
 
 
+_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", re.I)
+
+
+def _read_page(path, encoding):
+    """The text of a page. Prefer a byte-order mark, an explicit legacy encoding, valid UTF-8, then the declared charset."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig", "replace")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", "replace")
+    try:
+        name = codecs.lookup(encoding).name
+    except LookupError:  # would otherwise be reported as an unimplemented capability
+        raise ValueError(f"unknown encoding {encoding!r}, use a name such as utf-8, utf-16 or latin-1") from None
+    if name != "utf-8":
+        return data.decode(name, "replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    declared = _CHARSET.search(data[:4096])
+    try:
+        name = codecs.lookup(declared[1].decode("ascii")).name if declared else "cp1252"
+        # Pages that name Latin-1 or ASCII are read as Windows-1252, which adds curly quotes and the euro sign.
+        return data.decode("cp1252" if name in ("iso8859-1", "ascii") else name, "replace")
+    except LookupError:
+        return data.decode("cp1252", "replace")
+
+
 def html_to_pdf(inp, s, out_dir):
     enc = str(s.get("encoding", "utf-8")).strip() or "utf-8"
-    try:
-        with open(inp, encoding=enc, errors="replace") as f:
-            html_text = f.read()
-    except LookupError:  # would otherwise be reported as an unimplemented capability
-        raise ValueError(f"unknown encoding {enc!r}, use a name such as utf-8, utf-16 or latin-1") from None
+    html_text = _read_page(inp, enc)
     out = os.path.join(out_dir, "document.pdf")
     missing, unloaded, undrawn = set(), {}, set()
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
@@ -345,7 +375,7 @@ def html_to_pdf(inp, s, out_dir):
                 vars(parser).update(form)
                 parser.pisaTagOBJECT = parser.pisaTagEMBED = _undrawn_tag(undrawn)
                 policy = ResourceAccessPolicy(allow_remote=False, base_dir=None)
-                status = pisa.CreatePDF(html_text, dest=dst, encoding=enc, resource_policy=policy, default_css=CSS)
+                status = pisa.CreatePDF(html_text, dest=dst, encoding="utf-8", resource_policy=policy, default_css=CSS)
             finally:
                 xhtml2pdf_reportlab.MarkedCanvas = original
                 context.getFile = files.getFile

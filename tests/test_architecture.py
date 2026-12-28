@@ -345,6 +345,67 @@ class Graphs(unittest.TestCase):
                          "wire.type-mismatch")
         self.assertFalse(error_code(lambda: pipeline.plan("video.subtitle.burn-in", [self.CLIP], {"subtitle": self.SRT})))
 
+    def test_color_look_blueprint_can_feed_match_look(self):
+        pipeline = self.s["pipeline"]
+        steps = pipeline.compile({
+            "name": "color look round trip",
+            "inputs": {"clip": "Video"},
+            "outputs": {"video": {"type": "Video", "from": "$matched"}},
+            "steps": {
+                "look": {"use": "video.analyze.color-look-blueprint", "in": "$inputs.clip"},
+                "matched": {"use": "video.color.match-look",
+                            "in": {"video": "$inputs.clip", "reference": "$look.blueprint"}},
+            },
+        })
+        self.assertEqual(steps[1]["wires"]["reference"], ("step", 0, "blueprint"))
+        for reference, kind in (("reference.mp4", "Video"), ("color-look.zip", "Archive")):
+            with self.subTest(reference=reference):
+                steps = pipeline.compile(pipeline.load("video.color.match-look", {"reference": reference}))
+                self.assertEqual(steps[0]["wires"]["reference"], ("file", reference, kind))
+
+    def test_sound_blueprint_can_feed_match_mix(self):
+        pipeline = self.s["pipeline"]
+        graph = {"name": "t", "inputs": {"clip": "Video"},
+                 "steps": {"blueprint": {"use": "video.analyze.sound-blueprint", "in": "$inputs.clip"},
+                            "mix": {"use": "video.audio.match-mix",
+                                     "in": {"video": "$inputs.clip", "reference": "$blueprint.blueprint"}}},
+                 "outputs": {"video": {"type": "Video", "from": "$mix.video"}}}
+        self.assertFalse(error_code(lambda: pipeline.compile(graph)))
+        with tempfile.TemporaryDirectory() as folder:
+            saved = os.path.join(folder, "sound-blueprint.json")
+            with open(saved, "w", encoding="utf-8") as f:
+                json.dump({"kind": "sound-blueprint", "version": 1}, f)
+            self.assertFalse(error_code(lambda: pipeline.plan("video.audio.match-mix", [self.CLIP], {"reference": saved})))
+            self.assertFalse(error_code(lambda: pipeline.plan("video.audio.match-mix", [self.CLIP], {"reference": self.CLIP})))
+
+    def test_brand_extract_kit_can_feed_apply_kit(self):
+        pipeline = self.s["pipeline"]
+        steps = pipeline.compile({
+            "name": "brand-chain",
+            "inputs": {"logo": "Image"},
+            "outputs": {"card": {"type": "Image", "from": "$card"}},
+            "steps": {
+                "kit": {"use": "design.brand.extract-kit", "in": "$inputs.logo"},
+                "card": {"use": "design.brand.apply-kit", "in": {"source": "$inputs.logo", "kit": "$kit"}},
+            },
+        })
+        self.assertEqual([s["block_id"] for s in steps], ["design.brand.extract-kit", "design.brand.apply-kit"])
+        self.assertEqual(steps[1]["wires"], {"source": ("input",), "kit": ("step", 0, "kit")})
+
+        # Also accepts a raw Image reference directly on kit without wire.type-mismatch
+        raw_steps = pipeline.compile({
+            "name": "brand-raw",
+            "inputs": {"logo": "Image"},
+            "outputs": {"card": {"type": "Image", "from": "$card"}},
+            "steps": {
+                "card": {"use": "design.brand.apply-kit", "in": {"source": "$inputs.logo", "kit": "$inputs.logo"}},
+            },
+        })
+        self.assertEqual(len(raw_steps), 1)
+
+        plan = pipeline.plan("design.brand.restyle", [FIXTURE])
+        self.assertEqual(plan["outputs"], {"kit": "Archive", "card": "Image"})
+
 
 class Errors(unittest.TestCase):
     def setUp(self):
@@ -462,6 +523,47 @@ class Errors(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["plan", "image.geometry.scale", "--factor=3", FIXTURE]), 0)
             self.assertIn("factor=3", out.getvalue())
+
+    def test_cli_reads_numbers_as_people_type_them(self):
+        cli = self.s["interface"]
+        for args, shown in ((["image.geometry.resize", "--width", "0512"], "width=512"),
+                            (["image.geometry.resize", "--width", "08"], "width=8"),
+                            (["image.geometry.resize", "--width", "1e3"], "width=1000"),
+                            (["image.geometry.crop", "--aspect", "5e-1"], "aspect=0.5"),
+                            (["image.geometry.crop", "--aspect", "0.8"], "aspect=0.8")):
+            with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 0)
+                self.assertIn(shown, out.getvalue())
+
+    def test_cli_checks_single_and_double_bounds_before_rendering(self):
+        cli = self.s["interface"]
+        for tool, flag, value, message in (("document.pdf.crop", "left", "-1", "at least 0"),
+                                           ("video.timeline.split-scenes", "min_seconds", "-1", "between 0 and 3600"),
+                                           ("video.timeline.split-scenes", "threshold", "101", "between 1 and 100")):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["plan", tool, FIXTURE, f"--{flag}={value}"]), 1)
+                self.assertIn(message, err.getvalue())
+
+    def test_cli_rejects_non_decimal_and_non_finite_numbers(self):
+        for text in ("0x10", "1_0", ".inf", "1e999", "nan"):
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as err:
+                args = ["plan", "image.geometry.crop", FIXTURE, "--aspect", text]
+                self.assertEqual(self.s["interface"].main(args), 1)
+                self.assertIn(f"aspect takes one number, got '{text}'", err.getvalue())
+
+    def test_cli_refuses_a_ratio_or_clock_time_for_a_number(self):
+        cli = self.s["interface"]
+        for args, hint in ((["image.geometry.crop", "--aspect", "1:1"], "1 is square"),
+                           (["image.geometry.crop", "--aspect", "16:9"], "1.78 is 16:9"),
+                           (["audio.master.compress", "--ratio", "4:1"], "ratio is"),
+                           (["video.timeline.trim", "--start", "1:30"], "in seconds")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 1)
+                self.assertIn(f"{args[1][2:]} takes one number, got '{args[2]}'", err.getvalue())
+                self.assertIn(hint, err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:  # a text setting keeps its ratio as typed
+            self.assertEqual(cli.main(["plan", "image.geometry.pad", FIXTURE, "--aspect", "1:1"]), 0)
+            self.assertIn("aspect=1:1", out.getvalue())
 
     def test_wrong_type_is_a_wire_error(self):
         self.assertEqual(error_code(self.compile(["analyze.properties", "filter.blur"])), "wire.type-mismatch")

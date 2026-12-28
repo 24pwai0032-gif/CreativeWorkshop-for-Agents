@@ -1606,8 +1606,23 @@ def _measure(root, media, hide, freeze):
     return bounds, fixed
 
 
+def _drawing_scale(root):
+    """How large one unit of the viewBox is shown, across and down. 1 if the file does not say."""
+    box = _view_box(root)
+    sizes = [_length(root.get(name) or "") if re.fullmatch(r"\s*[\d.+e-]+\s*(?:px|mm|cm|in|pt|pc|q)?\s*", root.get(name) or "", re.I) else None
+             for name in ("width", "height")]
+    scales = [size / unit for size, unit in zip(sizes, box[2:]) if size and size > 0] if box else []
+    if not scales:
+        return 1.0, 1.0
+    align = root.get("preserveAspectRatio", "")
+    if "none" in align and len(scales) == 2:
+        return tuple(scales)
+    return (max(scales) if "slice" in align else min(scales),) * 2
+
+
 def _crop_svg(svg_text, padding):
     root = ET.fromstring(svg_text)
+    across, down = _drawing_scale(root)
     if re.search(r"\bdrop-shadow\(", svg_text, re.I) and not _plain_css(root):
         # A selector this cropper cannot follow may still paint a shadow.
         return svg_text, root.get("viewBox", "")
@@ -1630,8 +1645,8 @@ def _crop_svg(svg_text, padding):
         w = max(1.0, max_x - min_x)
         h = max(1.0, max_y - min_y)
         root.attrib["viewBox"] = " ".join(f"{n:g}" if abs(float(f"{n:g}") - n) < 0.001 else f"{n:.12g}" for n in (min_x, min_y, w, h))
-        root.attrib["width"] = f"{w:g}"
-        root.attrib["height"] = f"{h:g}"
+        root.attrib["width"] = f"{w * across:g}"
+        root.attrib["height"] = f"{h * down:g}"
     return ET.tostring(root, encoding="unicode", xml_declaration=False), root.attrib.get("viewBox", "")
 
 
@@ -1677,6 +1692,13 @@ def _optimize_svg(svg_text, options):
             elem.setAttributeNS(_XLINK_NS, "xlink:href", link.value)
     if links:
         doc.documentElement.setAttribute("xmlns:xlink", _XLINK_NS)
+    # Scour would swap the width and height for a viewBox. The drawing then fills the page it is on, so add the viewBox here and keep both.
+    root = doc.documentElement
+    size = [re.fullmatch(r"\s*(\d+(?:\.\d+)?|\.\d+)(?:px)?\s*", root.getAttribute(name)) for name in ("width", "height")]
+    boxed = not root.hasAttribute("viewBox") and all(number and float(number[1]) > 0 for number in size)
+    if boxed:
+        root.setAttribute("viewBox", f"0 0 {size[0][1]} {size[1][1]}")
+    if links or boxed:
         svg_text = doc.toxml()
     # Scour does not rename #id{...} or url("#id") in a style sheet, nor timings and labels. Keep the names when one is used there.
     used = {name for elem in elems if elem.localName == "style" for child in elem.childNodes
@@ -1736,7 +1758,7 @@ def invoke(params):
         opts.remove_metadata = True
         opts.strip_ids = False
         opts.shorten_ids = bool(s.get("shorten_ids", False))
-        opts.enable_viewboxing = True
+        opts.enable_viewboxing = False      # it drops the width and height. _optimize_svg adds the viewBox
         opts.embed_rasters = False      # on by default, and it would open any file or web address the SVG links to
         opts.indent_type = "none"
         opts.newlines = False

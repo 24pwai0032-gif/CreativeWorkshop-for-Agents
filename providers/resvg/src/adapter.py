@@ -1,4 +1,5 @@
 """resvg provider: speaks provider-protocol@1 for SVG rasterization, path normalization, and text outlining."""
+import codecs
 import contextlib
 import json
 import os
@@ -92,12 +93,11 @@ def _check_size(inp, width, height, zoom, out_dir):
         raise ValueError(f"output of {w:.0f}x{h:.0f} pixels is too large to render; lower zoom, width or height")
 
 
-def _find_missing_linked_images(svg_path):
+def _find_missing_linked_images(svg_path, base_dir):
     try:
         tree = ET.parse(svg_path)
     except (ET.ParseError, OSError):
         return []
-    base_dir = Path(svg_path).parent.resolve()
     svg = "{http://www.w3.org/2000/svg}"
     xlink_href = "{http://www.w3.org/1999/xlink}href"
     missing = []
@@ -265,14 +265,49 @@ def _write_variables(inp, out_dir):
     return out
 
 
-@contextlib.contextmanager
-def _without_variables(inp, out_dir):
-    path = _write_variables(inp, out_dir)
+def _write_utf8(inp, out_dir):
+    """Write a UTF-8 copy of an SVG that is in UTF-16 or in the encoding it declares: resvg reads only UTF-8."""
+    with open(inp, "rb") as f:
+        data = f.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    elif data.startswith((b"<\0", b"\0<")):
+        encoding = "utf-16-le" if data[0] else "utf-16-be"
+    else:
+        try:
+            data.decode("utf-8")
+            return inp      # whatever it declares, this is how it was always read
+        except UnicodeDecodeError:
+            declared = re.match(rb"<\?xml\s[^>]*?\bencoding\s*=\s*[\"']([\w.-]+)[\"']", data)
+        try:
+            encoding = codecs.lookup(declared[1].decode("ascii")).name if declared else ""
+        except LookupError:
+            return inp
+        # Only character sets. Python also registers transforms such as unicode_escape.
+        if not encoding.startswith(("iso8859-", "cp", "mac-", "koi8-", "shift_jis", "euc_", "big5", "gb")):
+            return inp
     try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        return inp          # resvg explains what is wrong
+    text = re.sub(r"\A<\?xml\s[^>]*\?>", "", text)     # UTF-8 needs no declaration
+    handle, out = tempfile.mkstemp(".svg", dir=out_dir)
+    with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    return out
+
+
+@contextlib.contextmanager
+def _readable(inp, out_dir):
+    """The SVG in a form that resvg reads in full: UTF-8, with the values of CSS variables."""
+    text = _write_utf8(inp, out_dir)
+    path = text
+    try:
+        path = _write_variables(text, out_dir)
         yield path
     finally:
-        if path != inp:
-            os.remove(path)
+        for copy in {text, path} - {inp}:
+            os.remove(copy)
 
 
 def render_raster(inp, s, out_dir):
@@ -288,15 +323,15 @@ def render_raster(inp, s, out_dir):
     if width == 0 and height == 0 and zoom != 1.0:
         kwargs["zoom"] = zoom
 
-    with _without_variables(inp, out_dir) as drawing:
+    with _readable(inp, out_dir) as drawing:
         _check_size(drawing, width, height, zoom, out_dir)
         png_bytes = resvg_py.svg_to_bytes(svg_path=drawing, **kwargs)
+        missing = _find_missing_linked_images(drawing, Path(inp).parent.resolve())
     out = os.path.join(out_dir, "rendered.png")
     with open(out, "wb") as f:
         f.write(png_bytes)
     w, h = _png_size(png_bytes)
     props = {"width": w, "height": h, "format": "png"}
-    missing = _find_missing_linked_images(inp)
     if missing:
         props["warnings"] = [f"Missing linked SVG image: {link!r}" for link in missing]
     return {"image": {"path": out, "format": "png", "props": props}}
@@ -305,7 +340,7 @@ def render_raster(inp, s, out_dir):
 def svg_normalize(inp, s, out_dir):
     indent = int(s.get("indent", 2))
     out = os.path.join(out_dir, "normalized.svg")
-    with _without_variables(inp, out_dir) as drawing:
+    with _readable(inp, out_dir) as drawing:
         warnings = _outline_text(drawing, out, [*_resources(inp), "--indent", str(indent) if indent > 0 else "none"])
     with open(out, encoding="utf-8") as f:
         svg = f.read()
@@ -318,7 +353,7 @@ def svg_normalize(inp, s, out_dir):
 def text_to_path(inp, s, out_dir):
     default_font = str(s.get("default_font", "sans-serif")).strip() or "sans-serif"
     out = os.path.join(out_dir, "outlined.svg")
-    with _without_variables(inp, out_dir) as drawing:
+    with _readable(inp, out_dir) as drawing:
         warnings = _outline_text(drawing, out, _resources(inp), default_font)
     with open(out, encoding="utf-8") as f:
         svg = f.read()

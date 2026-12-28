@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageOps
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -112,6 +112,42 @@ class Adapter(unittest.TestCase):
                                                      "gap": 0, "tile_width": 40})["result"]["outputs"]["image"]
         grid = _open_copy(out["path"]).convert("RGB")
         self.assertEqual([grid.getpixel((x, 10)) for x in (60, 100)], [(0, 0, 255), (0, 255, 0)])
+
+    def test_grid_leaves_no_image_out(self):
+        paths = [self.png(f"{i}.png", Image.new("RGB", (40, 40), (0, 0, 40 * i))) for i in range(1, 6)]
+
+        def grid(count, **settings):
+            return self.invoke("image.composite.grid@1", {"extra_images": ",".join(paths[:count]), "gap": 0,
+                                                          "tile_width": 40, **settings})
+
+        self.assertIn("6 images do not fit a grid of 2 columns and 2 rows. Use rows 3", grid(5)["error"]["message"])
+        self.assertIn("2 images do not fit a grid of 1 columns and 1 rows. Use rows 2", grid(1, columns=1, rows=1)["error"]["message"])
+        whole = _open_copy(grid(5, rows=3)["result"]["outputs"]["image"]["path"]).convert("RGB")
+        self.assertEqual([whole.getpixel((20 + 40 * (i % 2), 10 + 20 * (i // 2)))[2] for i in range(1, 6)], [40, 80, 120, 160, 200])
+        self.assertIn("result", grid(3))        # exactly full
+        self.assertIn("result", grid(1))        # fewer images repeat, as before
+
+    def test_grid_with_too_many_images_for_any_number_of_rows(self):
+        extra = ",".join([self.rgba] * 12)
+        error = self.invoke("image.composite.grid@1", {"extra_images": extra, "columns": 1, "rows": 12})["error"]["message"]
+        self.assertIn("13 images do not fit", error)
+        self.assertIn("Use more columns", error)
+
+    def test_rounded_corners_are_smooth_and_alike(self):
+        for size in ((120, 90), (121, 91)):
+            for radius in (3, 30, 500):
+                with self.subTest(size=size, radius=radius):
+                    path = self.png("flat.png", Image.new("RGB", size, "red"))
+                    out = self.invoke("image.composite.border@1", {"width": 0, "radius": radius}, path)["result"]["outputs"]["image"]
+                    alpha = _open_copy(out["path"]).getchannel("A")
+                    self.assertGreater(len(set(alpha.tobytes())), 3)        # soft steps, not only on and off
+                    self.assertLess(alpha.getpixel((0, 0)), 16)
+                    self.assertEqual(alpha.getpixel((size[0] // 2, size[1] // 2)), 255)
+                    for turn in (Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM):
+                        self.assertEqual(alpha.transpose(turn).tobytes(), alpha.tobytes())
+                    curve = min(radius, size[0] // 2, size[1] // 2)
+                    if curve * 2 + 2 < size[0]:       # the straight edge between the corners is untouched
+                        self.assertEqual(set(alpha.crop((curve + 1, 0, size[0] - curve - 1, 1)).tobytes()), {255})
 
     def test_webp_tiles_preserve_png_transparent_color(self):
         image = Image.new("RGB", (64, 48), "blue")
@@ -370,6 +406,110 @@ class Adapter(unittest.TestCase):
                 out = self.invoke("image.composite.overlay@1", settings, base)["result"]["outputs"]["image"]
                 self.assertEqual(_open_copy(out["path"]).getchannel("B").getbbox(), box)
 
+    def overlaid(self, base, overlay, **settings):
+        out = self.invoke("image.composite.overlay@1", {"overlay_path": overlay, "opacity": 1, **settings}, base)
+        return _open_copy(out["result"]["outputs"]["image"]["path"])
+
+    def test_overlay_is_never_cut_off_or_lost(self):
+        base = self.png("base.png", Image.new("RGB", (400, 200), "white"))
+        frame = Image.new("RGBA", (400, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(frame).rectangle((0, 0, 399, 199), outline="red", width=4)
+        frame = self.png("frame.png", frame)
+        logo, tall = (self.png(name, Image.new("RGB", size, "black")) for name, size in (("logo.png", (100, 100)), ("tall.png", (50, 400))))
+        corners = ("top-left", "top-right", "bottom-left", "bottom-right")
+        for position in (*corners, "center"):
+            with self.subTest(position=position):
+                whole = self.overlaid(base, frame, position=position, scale=1)       # with the usual margin of 16
+                for at in ((0, 0), (399, 0), (0, 199), (399, 199)):
+                    self.assertEqual(whole.getpixel(at), (255, 0, 0))
+                for overlay, scale, margin, size in ((tall, 0.25, 16, (25, 200)), (logo, 0.45, 40, (180, 180)),
+                                                     (logo, 0.1, 500, (40, 40)), (logo, 0.1, 16, (40, 40))):
+                    ink = ImageOps.invert(self.overlaid(base, overlay, position=position, scale=scale, margin=margin).convert("L")).getbbox()
+                    self.assertIsNotNone(ink)
+                    self.assertEqual((ink[2] - ink[0], ink[3] - ink[1]), size)
+        ink = ImageOps.invert(self.overlaid(base, logo, position="bottom-right", scale=0.1).convert("L")).getbbox()
+        self.assertEqual(ink, (344, 144, 384, 184))       # with room enough, the margin is as asked
+        ink = ImageOps.invert(self.overlaid(base, logo, position="top-left", scale=2).convert("L")).getbbox()
+        self.assertEqual(ink, (0, 0, 400, 200))            # larger than the picture on purpose
+
+    def test_an_added_picture_keeps_its_colours(self):
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        turned = srgb.replace(b"rXYZ", b"????", 1).replace(b"gXYZ", b"rXYZ", 1).replace(b"????", b"gXYZ", 1)     # its red is our green
+        red = Image.new("RGB", (40, 40), (255, 0, 0))
+        paths = {}
+        for name, profile in (("plain", None), ("srgb", srgb), ("turned", turned), ("damaged", srgb[:40] + b"\0" * 60)):
+            paths[name] = os.path.join(self.dir, name + ".png")
+            red.save(paths[name], **({"icc_profile": profile} if profile else {}))
+        for capability, setting, more in (("image.composite.overlay@1", "overlay_path", {"scale": 1, "opacity": 1}),
+                                          ("image.composite.blend@1", "top_path", {"mode": "lighten", "opacity": 1})):
+            for base, added, expected in (("turned", "plain", (0, 255, 0)), ("turned", "srgb", (0, 255, 0)), ("plain", "turned", (0, 255, 0)),
+                                          ("turned", "turned", (255, 0, 0)), ("plain", "srgb", (255, 0, 0)), ("plain", "plain", (255, 0, 0)),
+                                          ("plain", "damaged", (255, 0, 0))):
+                with self.subTest(capability=capability, base=base, added=added):
+                    if "blend" in capability and expected != (255, 0, 0):
+                        expected = (255, 255, 0)            # the lightest of both, and the base is red in its own space
+                    out = self.invoke(capability, {setting: paths[added], **more}, paths[base])["result"]["outputs"]["image"]
+                    for value, wanted in zip(_open_copy(out["path"]).getpixel((20, 20)), expected):
+                        self.assertAlmostEqual(value, wanted, delta=3)
+
+    def dpi_of(self, source):
+        """The resolution that a file states, in whole numbers. Pillow says 1 when a TIFF states none."""
+        dpi = _open_copy(source).info.get("dpi")
+        return tuple(round(float(n)) for n in dpi) if dpi and dpi[0] > 1 else None
+
+    def test_every_edit_keeps_the_print_size(self):
+        path = os.path.join(self.dir, "scan.png")
+        Image.radial_gradient("L").resize((300, 200)).convert("RGB").save(path, dpi=(300, 300))
+        edits = {"geometry.scale": {"factor": 2}, "geometry.resize": {"width": 30}, "geometry.rotate": {"degrees": 10, "expand": True},
+                 "geometry.crop": {"aspect": 1}, "geometry.flip": {}, "geometry.trim": {}, "geometry.auto-orient": {}, "geometry.pad": {},
+                 "adjust.invert": {}, "adjust.grayscale": {}, "adjust.posterize": {"bits": 4}, "adjust.auto-enhance": {},
+                 "adjust.brightness-contrast": {}, "adjust.curves": {}, "adjust.hue-saturation": {}, "adjust.levels": {}, "adjust.threshold": {},
+                 "adjust.tint": {}, "adjust.white-balance": {}, "filter.blur": {"radius": 2}, "filter.sharpen": {}, "filter.pixelate": {},
+                 "filter.vignette": {}, "color.convert-profile": {"target": "lab"}, "composite.border": {}, "composite.blend": {},
+                 "composite.grid": {}, "composite.mask": {}, "composite.overlay": {}, "composite.text": {}, "composite.watermark": {}}
+        for name, settings in edits.items():
+            with self.subTest(edit=name):
+                reply = self.invoke(f"image.{name}@1", settings, path)
+                self.assertIn("result", reply, reply)
+                self.assertEqual(self.dpi_of(reply["result"]["outputs"]["image"]["path"]), (300, 300))
+
+    def test_converted_and_sliced_pictures_keep_the_print_size(self):
+        for name in ("scan.png", "scan.jpg", "scan.tif"):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150))
+            for fmt in ("png", "jpeg", "tiff", "webp"):
+                with self.subTest(source=name, fmt=fmt):
+                    out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path)["result"]["outputs"]["image"]
+                    self.assertEqual(self.dpi_of(out["path"]), None if fmt == "webp" else (300, 150))
+            for fmt in ("png", "jpeg"):
+                archive = self.invoke("image.geometry.slice@1", {"format": fmt}, path)["result"]["outputs"]["archive"]["path"]
+                with zipfile.ZipFile(archive) as tiles:
+                    pictures = [tiles.read(tile) for tile in tiles.namelist() if not tile.endswith(".json")]
+                self.assertEqual([self.dpi_of(io.BytesIO(picture)) for picture in pictures], [(300, 150)] * 4)
+
+    def test_print_size_follows_a_turned_picture(self):
+        exif = Image.Exif()
+        exif[274] = 6       # stored on its side
+        for name in ("turned.jpg", "turned.tif", "turned.png"):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150), exif=exif)
+            out = self.invoke("image.format.convert@1", {"format": "png", "quality": 90}, path)["result"]["outputs"]["image"]
+            self.assertEqual(((out["props"]["width"], out["props"]["height"]), self.dpi_of(out["path"])), ((40, 60), (150, 300)), name)
+        path = os.path.join(self.dir, "flat.png")
+        Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150))
+        for degrees, expected in ((90, (150, 300)), (-90, (150, 300)), (180, (300, 150)), (0, (300, 150)), (30, None)):
+            out = self.invoke("image.geometry.rotate@1", {"degrees": degrees, "expand": True}, path)["result"]["outputs"]["image"]
+            self.assertEqual(self.dpi_of(out["path"]), expected, degrees)
+
+    def test_no_print_size_is_made_up(self):
+        for name, options in (("plain.png", {}), ("plain.jpg", {}), ("plain.tif", {}), ("unknown.jpg", {"dpi": (1, 1)})):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, **options)
+            for fmt in ("png", "jpeg", "tiff"):
+                with self.subTest(source=name, fmt=fmt):
+                    out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path)["result"]["outputs"]["image"]
+                    self.assertIsNone(self.dpi_of(out["path"]))
+
     def test_transparent_padding_and_border_keep_partial_alpha(self):
         pixel = (220, 80, 40, 128)
         path = self.png("translucent.png", Image.new("RGBA", (1, 1), pixel))
@@ -493,6 +633,23 @@ class Adapter(unittest.TestCase):
         px2 = _open_copy(desat["result"]["outputs"]["image"]["path"]).getpixel((1, 1))
         self.assertEqual(px2[0], px2[1])
         self.assertEqual(px2[1], px2[2])
+
+    def test_contrast_ignores_hidden_pixels(self):
+        def edited(image):
+            out = self.invoke("image.adjust.brightness-contrast@1", {"contrast": 1.8}, self.png("logo.png", image))
+            return _open_copy(out["result"]["outputs"]["image"]["path"])
+        logo = Image.new("RGB", (20, 20), (150, 110, 90))
+        logo.paste((40, 60, 80), (0, 0, 10, 20))
+        expected = ImageEnhance.Contrast(logo).enhance(1.8)
+        self.assertEqual(edited(logo).tobytes(), expected.tobytes())
+        for hidden in ((0, 0, 0, 0), (255, 255, 255, 0)):
+            with self.subTest(hidden=hidden):
+                image = Image.new("RGBA", (60, 60), hidden)
+                image.paste(logo, (20, 20))
+                result = edited(image)
+                self.assertEqual(result.crop((20, 20, 40, 40)).convert("RGB").tobytes(), expected.tobytes())
+                self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertEqual(edited(Image.new("RGBA", (4, 4), (0, 0, 0, 0))).getchannel("A").getextrema(), (0, 0))
 
     def test_levels_curves_threshold_tint_wb_and_auto_enhance(self):
         for cap, settings in (
@@ -1240,6 +1397,280 @@ class Adapter(unittest.TestCase):
             r, g, b, a = im.convert("RGBA").getpixel((12, 12))
             self.assertEqual(a, 255)
             self.assertGreater(b, r)
+
+    def test_text_image_from_files_saved_by_windows_programs(self):
+        def typeset(encoding, words="Hello\nWorld\n"):
+            path = os.path.join(self.dir, "words.txt")
+            with open(path, "w", encoding=encoding) as f:
+                f.write(words)
+            return self.call({"method": "invoke", "params": {
+                "capability": "design.typeset.text-image@1", "settings": {"size": 24},
+                "inputs": {"text": {"path": path, "format": "txt"}}, "output_dir": self.dir}})[0]
+
+        def picture(encoding):
+            response = typeset(encoding)
+            self.assertIn("result", response, response)
+            image = _open_copy(response["result"]["outputs"]["image"]["path"])
+            return image.size, image.tobytes()
+
+        expected = picture("utf-8")
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(picture(encoding), expected)
+        # The built-in font has no accents. The message names the letters as they were typed.
+        self.assertIn("cannot draw these characters: '\u00e9'", typeset("cp1252", "Caf\u00e9")["error"]["message"])
+
+
+    def _playback(self, path):
+        """What a viewer plays: each frame's time and colour, and the loop count (None plays once)."""
+        with Image.open(path) as im:
+            frames = []
+            for index in range(im.n_frames):
+                im.seek(index)
+                im.load()                             # WebP knows a frame's time only after this
+                frames.append((int(im.info["duration"]), im.convert("RGB").getpixel((8, 8))))
+            return frames, im.info.get("loop")
+
+    def test_animated_color_adjust_keeps_webp_timing(self):
+        path = os.path.join(self.dir, "timed.webp")
+        times = [40, 60, 80, 500]
+        for alpha in (255, 128):
+            frames = [Image.new("RGBA", (16, 16), (*color, alpha)) for color in
+                      ((200, 60, 60), (60, 200, 60), (60, 60, 200), (200, 200, 60))]
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=times, loop=3, lossless=True)
+            with self.subTest(alpha=alpha):
+                out = self.invoke("image.animated.color-adjust", {"brightness": 10}, path)["result"]["outputs"]["image"]
+                played, loop = self._playback(out["path"])
+                self.assertEqual([time for time, _ in played], times)
+                self.assertEqual(loop, 3)
+
+    def test_animated_color_adjust_keeps_the_gif_loop_count(self):
+        path = os.path.join(self.dir, "loops.gif")
+        for alpha in (255, 0):
+            frames = [Image.new("RGBA", (16, 16), color) for color in ("red", "green", "blue")]
+            for frame in frames:
+                frame.putpixel((0, 0), (0, 0, 0, alpha))
+            for loop in (None, 0, 3):                 # no loop count plays once, 0 plays forever
+                options = {} if loop is None else {"loop": loop}
+                frames[0].save(path, save_all=True, append_images=frames[1:], duration=[80, 140, 220], disposal=2,
+                               **options)
+                self.assertEqual(self._playback(path)[1], loop)
+                with self.subTest(alpha=alpha, loop=loop):
+                    out = self.invoke("image.animated.color-adjust", {"contrast": 10}, path)["result"]["outputs"]["image"]
+                    played, kept = self._playback(out["path"])
+                    self.assertEqual([time for time, _ in played], [80, 140, 220])
+                    self.assertEqual(kept, loop)
+                    self.assertEqual(out["props"]["loop"], loop)
+
+    def test_animated_color_adjust_leaves_out_the_apng_poster(self):
+        poster, red, blue = [Image.new("RGB", (16, 16), color) for color in ("white", "red", "blue")]
+        for separate in (True, False):
+            frames = [poster, red, blue] if separate else [red, blue]
+            frames[0].save(self.rgba, save_all=True, append_images=frames[1:], default_image=separate,
+                           duration=[120, 300], loop=0)
+            with self.subTest(default_image=separate):
+                out = self.invoke("image.animated.color-adjust", {})["result"]["outputs"]["image"]
+                self.assertEqual(out["props"]["frames"], 2)
+                self.assertEqual(self._playback(out["path"]), ([(120, (255, 0, 0)), (300, (0, 0, 255))], 0))
+
+    def test_convert_profile_gives_the_same_file_every_time(self):
+        # The sRGB or LAB profile Pillow builds is stamped with the current time.
+        path = self.png("photo.png", Image.new("RGB", (8, 8), (200, 120, 40)))
+        for target, name in (("srgb", "image.png"), ("lab", "image.tiff")):
+            with self.subTest(target=target):
+                files = []
+                for _ in range(2):
+                    out = self.invoke("image.color.convert-profile@1", {"target": target}, path)
+                    out = out["result"]["outputs"]["image"]["path"]
+                    with Image.open(out) as image:
+                        profile = image.info["icc_profile"]
+                    self.assertEqual(struct.unpack(">6H", profile[24:36]), (2000, 1, 1, 0, 0, 0))
+                    ImageCms.ImageCmsProfile(io.BytesIO(profile))  # still a valid profile
+                    with open(out, "rb") as f:
+                        files.append(f.read())
+                self.assertEqual(files[0], files[1])
+
+
+    def _make_brand_logo(self, name="brand_logo.png", dark_bg=False):
+        path = os.path.join(self.dir, name)
+        bg = (14, 18, 28) if dark_bg else (250, 250, 252)
+        im = Image.new("RGB", (240, 160), bg)
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(im)
+        draw.rounded_rectangle([24, 24, 116, 136], radius=18, fill=(22, 119, 86))
+        draw.ellipse([132, 30, 212, 110], fill=(234, 88, 12))
+        draw.rectangle([132, 118, 212, 136], fill=(29, 78, 216))
+        im.save(path, "PNG")
+        return path
+
+    def test_brand_refuses_invisible_images_and_unsupported_glyphs(self):
+        blank = self.png("blank.png", Image.new("RGBA", (36, 36)))
+        logo = self._make_brand_logo()
+        for path, name, note in [(blank, "", "transparent"), (logo, "你好", "cannot draw")]:
+            reply = self.invoke("design.brand.extract-kit@1", {"brand_name": name}, path)
+            self.assertIn(note, reply["error"]["message"])
+
+    def test_brand_reports_when_text_cannot_fit_in_the_layout(self):
+        logo = self._make_brand_logo()
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit",
+            "settings": {"eyebrow": "W" * 180},
+            "inputs": {"source": {"path": logo}, "kit": {"path": logo}},
+            "output_dir": self.dir,
+        }})[0]
+        self.assertIn("does not fit", reply["error"]["message"])
+
+    def test_brand_contrast_uses_the_exact_ratio(self):
+        logo = self.png("threshold.png", Image.new("RGB", (50, 50), "#787864"))
+        reply = self.invoke("design.brand.extract-kit@1", {}, logo)
+        with zipfile.ZipFile(reply["result"]["outputs"]["kit"]["path"]) as zf:
+            kit = json.loads(zf.read("brand-kit.json"))
+        self.assertEqual(kit["colors"]["primary"]["hex"], "#787864")
+        self.assertEqual(kit["colors"]["on_primary"]["hex"], "#000000")
+        self.assertGreaterEqual(kit["contrast"]["on_primary"]["ratio"], 4.5)
+
+    def test_brand_extract_kit_outputs_structured_archive_and_wcag_tokens(self):
+        logo = self._make_brand_logo("acme_logo.png", dark_bg=False)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"brand_name": "Acme Labs", "mode": "auto"},
+            "inputs": {"image": {"path": logo}},
+            "output_dir": self.dir,
+        }})[0]
+        kit_out = reply["result"]["outputs"]["kit"]
+        self.assertEqual(kit_out["format"], "zip")
+        self.assertEqual(kit_out["props"]["brand_name"], "Acme Labs")
+        self.assertEqual(kit_out["props"]["default_theme"], "light")
+
+        with zipfile.ZipFile(kit_out["path"], "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(names, ["brand-kit.json", "brand-sheet.png", "tokens.css", "tokens.json"])
+            for info in zf.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+            kit_data = json.loads(zf.read("brand-kit.json").decode("utf-8"))
+            self.assertEqual(kit_data["brand_name"], "Acme Labs")
+            self.assertTrue(kit_data["contrast"]["ink_on_light_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["muted_on_light_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["ink_on_dark_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["muted_on_dark_bg"]["aa_normal"])
+
+            css = zf.read("tokens.css").decode("utf-8")
+            self.assertIn("--brand-primary:", css)
+            self.assertIn('[data-theme="dark"]', css)
+
+            dtcg = json.loads(zf.read("tokens.json").decode("utf-8"))
+            self.assertEqual(dtcg["color"]["brand"]["primary"]["$type"], "color")
+            token = dtcg["color"]["brand"]["primary"]["$value"]
+            self.assertEqual(token["colorSpace"], "srgb")
+            self.assertEqual(token["hex"], kit_data["colors"]["primary"]["hex"])
+            self.assertEqual([round(v * 255) for v in token["components"]], kit_data["colors"]["primary"]["rgb"])
+            self.assertEqual(dtcg["radius"]["sm"]["$value"], {"value": 8, "unit": "px"})
+
+            with Image.open(io.BytesIO(zf.read("brand-sheet.png"))) as sheet:
+                self.assertEqual(sheet.size, (1200, 800))
+
+        # Dark background logo auto-detects dark default theme
+        dark_logo = self._make_brand_logo("dark_logo.png", dark_bg=True)
+        dark_dir = os.path.join(self.dir, "dark_out")
+        os.makedirs(dark_dir, exist_ok=True)
+        dark_reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"mode": "auto"},
+            "inputs": {"image": {"path": dark_logo}},
+            "output_dir": dark_dir,
+        }})[0]
+        self.assertEqual(dark_reply["result"]["outputs"]["kit"]["props"]["default_theme"], "dark")
+
+    def test_brand_apply_kit_renders_all_layouts_from_brief_and_image(self):
+        logo = self._make_brand_logo("brand_src.png", dark_bg=False)
+        kit_dir = os.path.join(self.dir, "kit_out")
+        os.makedirs(kit_dir, exist_ok=True)
+        kit_zip = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"brand_name": "Sonic Studio"},
+            "inputs": {"image": {"path": logo}},
+            "output_dir": kit_dir,
+        }})[0]["result"]["outputs"]["kit"]["path"]
+
+        brief_path = os.path.join(self.dir, "brief.json")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "eyebrow": "RELEASE 2.0",
+                "headline": "Ship Brand Systems in Seconds",
+                "subhead": "Extract WCAG-verified tokens and restyle social cards, posters, and slides deterministically.",
+                "cta": "Explore the Kit",
+                "stats": [
+                    {"value": "4.5:1+", "label": "WCAG AA Contrast"},
+                    {"value": "4 Formats", "label": "Ready Layouts"},
+                    {"value": "100%", "label": "Deterministic"},
+                ],
+            }, f)
+
+        expected = {
+            "social-card": (1200, 1200),
+            "og-banner": (1200, 630),
+            "poster": (1080, 1350),
+            "slide": (1600, 900),
+        }
+        for layout, size in expected.items():
+            out_dir = os.path.join(self.dir, f"layout_{layout}")
+            os.makedirs(out_dir, exist_ok=True)
+            res = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.apply-kit",
+                "settings": {"layout": layout, "theme": "dark" if layout == "poster" else "auto"},
+                "inputs": {"source": {"path": brief_path}, "kit": {"path": kit_zip}},
+                "output_dir": out_dir,
+            }})[0]["result"]["outputs"]["image"]
+            self.assertEqual(res["format"], "png")
+            with Image.open(res["path"]) as im:
+                self.assertEqual(im.size, size, layout)
+
+        # Also works when source is a featured Image AND kit is a raw reference Image
+        raw_dir = os.path.join(self.dir, "raw_img_apply")
+        os.makedirs(raw_dir, exist_ok=True)
+        raw_res = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit",
+            "settings": {"layout": "og-banner", "headline": "Direct Reference Styling"},
+            "inputs": {"source": {"path": logo}, "kit": {"path": logo}},
+            "output_dir": raw_dir,
+        }})[0]["result"]["outputs"]["image"]
+        with Image.open(raw_res["path"]) as im:
+            self.assertEqual(im.size, (1200, 630))
+
+    def test_brand_kit_capabilities_are_byte_for_byte_deterministic(self):
+        import hashlib
+        logo = self._make_brand_logo("det_logo.png", dark_bg=False)
+        brief_path = os.path.join(self.dir, "det_brief.json")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            json.dump({"headline": "Deterministic Output", "subhead": "Identical bytes every run.", "cta": "Verify"}, f)
+
+        kit_hashes = []
+        card_hashes = []
+        for idx in (1, 2):
+            kdir = os.path.join(self.dir, f"det_kit_{idx}")
+            adir = os.path.join(self.dir, f"det_apply_{idx}")
+            os.makedirs(kdir, exist_ok=True)
+            os.makedirs(adir, exist_ok=True)
+            kpath = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.extract-kit",
+                "settings": {"brand_name": "Determinism Co", "mode": "light"},
+                "inputs": {"image": {"path": logo}},
+                "output_dir": kdir,
+            }})[0]["result"]["outputs"]["kit"]["path"]
+            with open(kpath, "rb") as f:
+                kit_hashes.append(hashlib.sha256(f.read()).hexdigest())
+
+            apath = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.apply-kit",
+                "settings": {"layout": "social-card", "theme": "auto"},
+                "inputs": {"source": {"path": brief_path}, "kit": {"path": kpath}},
+                "output_dir": adir,
+            }})[0]["result"]["outputs"]["image"]["path"]
+            with open(apath, "rb") as f:
+                card_hashes.append(hashlib.sha256(f.read()).hexdigest())
+
+        self.assertEqual(kit_hashes[0], kit_hashes[1])
+        self.assertEqual(card_hashes[0], card_hashes[1])
 
 
 if __name__ == "__main__":

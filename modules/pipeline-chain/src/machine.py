@@ -761,7 +761,13 @@ def _validate(block, given, where):
             raise _error("setting.invalid", f"{name} must be one of {', '.join(map(str, rule['enum']))}, got {value!r}",
                          f"for example {name}: {rule['enum'][0]}", where)
         if "minimum" in rule and value < rule["minimum"] or "maximum" in rule and value > rule["maximum"]:
-            raise _error("setting.invalid", f"{name} must be between {rule.get('minimum')} and {rule.get('maximum')}, got {value!r}",
+            if "minimum" in rule and "maximum" in rule:
+                bounds = f"between {rule['minimum']} and {rule['maximum']}"
+            elif "minimum" in rule:
+                bounds = f"at least {rule['minimum']}"
+            else:
+                bounds = f"at most {rule['maximum']}"
+            raise _error("setting.invalid", f"{name} must be {bounds}, got {value!r}",
                          f"for example {name}: {rule.get('default', rule.get('minimum'))}", where)
         result[name] = value
     return result
