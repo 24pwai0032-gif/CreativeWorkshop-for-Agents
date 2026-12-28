@@ -1615,6 +1615,15 @@ def _heading_outline(doc, minimum):
     return outline
 
 
+def _chapter_filename(index, digits, titles):
+    # Keep the original title in the manifest. The numeric prefix also disambiguates repeats.
+    title = titles[0] if titles else "Front matter"
+    title = unicodedata.normalize("NFC", title)
+    words = re.sub(r"[^\w -]+", " ", title).split()
+    label = " ".join(words).encode("utf-8")[:120].decode("utf-8", "ignore").strip()
+    return f"{index:0{digits}d} - {label or 'Chapter'}.pdf"
+
+
 def _chapter_ranges(doc, depth):
     # Page numbers in the outline and the exported manifest are one-based.
     starts = {1: []}
@@ -1633,7 +1642,7 @@ def _chapter_ranges(doc, depth):
     cursor = 0
     for index, first in enumerate(pages, 1):
         last = pages[index] - 1 if index < len(pages) else len(doc)
-        chapter = {"file": f"chapter_{index:0{digits}d}.pdf", "titles": starts[first],
+        chapter = {"file": _chapter_filename(index, digits, starts[first]), "titles": starts[first],
                    "first_page": first, "last_page": last}
         # Promote children whose parent is outside this chapter to the nearest available level.
         outline, parents = [], []
@@ -1667,8 +1676,12 @@ def pdf_split_bookmarks(inp, s, out_dir):
                     part.insert_pdf(doc, from_page=chapter["first_page"] - 1, to_page=chapter["last_page"] - 1)
                     if outline:
                         part.set_toc(outline)
-                    archive.writestr(zipfile.ZipInfo(chapter["file"]),
-                                     part.tobytes(garbage=3, deflate=True, no_new_id=True))
+                    path = os.path.join(work, "part.pdf")
+                    part.save(path, garbage=3, deflate=True, no_new_id=True)
+                entry = zipfile.ZipInfo(chapter["file"])
+                entry.file_size = os.path.getsize(path)
+                with open(path, "rb") as source, archive.open(entry, "w") as output:
+                    shutil.copyfileobj(source, output)
                 chapters.append(chapter)
             manifest = json.dumps({"chapters": chapters}, indent=2, ensure_ascii=False)
             archive.writestr(zipfile.ZipInfo("manifest.json"), manifest.encode("utf-8"))
