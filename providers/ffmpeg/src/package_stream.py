@@ -3,7 +3,6 @@ import json
 import os
 import zipfile
 
-FORMATS = ("hls", "dash")
 DEFAULT_HEIGHTS = (1080, 720, 480)
 DEFAULT_VIDEO_KBPS = (
     (1080, 5000),

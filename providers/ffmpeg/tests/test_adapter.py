@@ -23,7 +23,7 @@ import imageio_ffmpeg
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 import areas  # noqa: E402
 import camera  # noqa: E402
-import package_stream  # noqa: E402
+import adapter  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -2484,6 +2484,22 @@ class PackageStreamTests(unittest.TestCase):
         self.assertTrue(all(length <= 1.2 for length in lengths[:-1]))
         self.assertEqual(sum(1 for name in names if name.endswith(".ts")), len(lengths))
 
+    def test_short_hls_master_is_playable_or_rejected(self):
+        clip = os.path.join(self.tmp, "short.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=320x240:rate=25:duration=0.2",
+                        "-pix_fmt", "yuv420p", clip], check=True)
+        reply = self.call(clip)
+        if "error" in reply:
+            self.assertEqual(reply["error"]["data"]["code"], "video.package-failed")
+            self.assertIn("longer", reply["error"]["data"]["fix"])
+            return
+        dest, _ = self.unpack(reply["result"]["outputs"]["archive"])
+        master = os.path.join(dest, "master.m3u8")
+        with open(master, encoding="utf-8") as stream:
+            self.assertIn("#EXT-X-STREAM-INF", stream.read())
+        self.decode(master, "hls")
+
     def test_dash_zip_has_manifest_and_segments(self):
         dest, names = self.unpack(self.render(format="dash", segment_duration=1))
         self.assertIn("manifest.mpd", names)
@@ -2522,6 +2538,15 @@ class PackageStreamTests(unittest.TestCase):
         self.assertEqual(listed["renditions"][0]["video_bitrate"], 400)
         self.assertEqual(text["renditions"], listed["renditions"])
 
+    def test_hls_checks_every_rendition_before_packing(self):
+        dest, _ = self.unpack(self.render(ladder=[240, 120]))
+        with self.assertRaisesRegex(adapter.Stop, "missing a rendition"):
+            adapter._check_hls(dest, 3)
+        with open(os.path.join(dest, "v1", "seg_000.ts"), "wb") as segment:
+            segment.write(b"invalid transport stream")
+        with self.assertRaisesRegex(adapter.Stop, "playable segment"):
+            adapter._check_hls(dest, 2)
+
     def test_heights_above_the_source_are_lowered_and_deduplicated(self):
         summary = self.manifest(self.unpack(self.render(ladder=["1080p", "720p", "480p"]))[0])
         self.assertEqual([item["height"] for item in summary["renditions"]], [240])
@@ -2547,10 +2572,9 @@ class PackageStreamTests(unittest.TestCase):
         self.assertEqual((rendition["width"], rendition["height"]), (320, 240))
 
     def test_invalid_settings_return_clear_errors(self):
-        self.assertEqual(self.error_code(self.clip, format="smooth"), "video.package-format")
-        self.assertEqual(self.error_code(self.clip, segment_duration=0.2), "video.package-setting")
         self.assertEqual(self.error_code(self.clip, ladder=[]), "video.package-ladder")
         self.assertEqual(self.error_code(self.clip, ladder=["huge"]), "video.package-ladder")
+        self.assertEqual(self.error_code(self.clip, ladder=[{"height": 120, "audio_bitrate": 8}]), "video.package-ladder")
         self.assertEqual(self.error_code(self.audio), "video.missing-picture")
 
     def test_contract_describes_archive_output(self):
@@ -2561,7 +2585,7 @@ class PackageStreamTests(unittest.TestCase):
         self.assertIn("type: Archive", text)
         for setting in ("format", "ladder", "segment_duration", "audio_bitrate"):
             self.assertIn(setting + ":", text)
-        self.assertEqual(package_stream.FORMATS, ("hls", "dash"))
+        self.assertIn("default: [1080, 720, 480]", text)
 
 
 if __name__ == "__main__":

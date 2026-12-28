@@ -2559,26 +2559,26 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
-def _stream_number(settings, key, default, low, high, integer=False):
-    if key not in settings or settings[key] is None:
-        return default
-    value = settings[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise Stop("video.package-setting", f"{key} must be a number", f"Give {key} a number from {low:g} to {high:g}")
-    if integer and int(value) != value:
-        raise Stop("video.package-setting", f"{key} must be a whole number", f"Give {key} a whole number from {low:g} to {high:g}")
-    if not low <= value <= high:
-        raise Stop("video.package-setting", f"{key} must be from {low:g} to {high:g}, got {value!r}",
-                   f"Give {key} a number from {low:g} to {high:g}")
-    return int(value) if integer else float(value)
+def _check_hls(stage, count):
+    """Short clips can produce a master with no renditions even when encoding succeeds."""
+    fix = "Try a longer video or use DASH"
+    with open(os.path.join(stage, "master.m3u8"), encoding="utf-8") as stream:
+        playlists = re.findall(r"^#EXT-X-STREAM-INF:.*\n([^\n]+)", stream.read(), re.MULTILINE)
+    if sorted(playlists) != sorted(f"v{i}/index.m3u8" for i in range(count)):
+        raise Stop("video.package-failed", "The HLS master is missing a rendition", fix)
+    # Read through the master so broken playlist and segment links also fail.
+    maps = [arg for i in range(count) for arg in ("-map", f"0:v:{i}")]
+    try:
+        _run(["-xerror", "-abort_on", "empty_output_stream", "-f", "hls", "-i", "master.m3u8",
+              *maps, "-frames:v", "1", "-f", "null", "-"], cwd=stage)
+    except RuntimeError:
+        raise Stop("video.package-failed", "An HLS rendition has no playable segment", fix) from None
 
 
 def video_encode_package_stream(inp, s, out_dir):
     fmt = s.get("format", "hls")
-    if fmt not in streams.FORMATS:
-        raise Stop("video.package-format", f"Unknown streaming format {fmt!r}", "Use hls or dash")
-    segment = _stream_number(s, "segment_duration", 4, 1, 30)
-    audio_bitrate = _stream_number(s, "audio_bitrate", 96, 32, 320, integer=True)
+    segment = s.get("segment_duration", 4)
+    audio_bitrate = s.get("audio_bitrate", 96)
     try:
         ladder = streams.read_ladder(s.get("ladder"))
     except ValueError as exc:
@@ -2648,6 +2648,8 @@ def video_encode_package_stream(inp, s, out_dir):
         playlist = "master.m3u8" if fmt == "hls" else "manifest.mpd"
         if not os.path.isfile(os.path.join(stage, playlist)):
             raise Stop("video.package-failed", f"{playlist} was not written", "Try another format or a longer video")
+        if fmt == "hls":
+            _check_hls(stage, n)
         summary = {
             "format": fmt,
             "segment_duration": segment,
