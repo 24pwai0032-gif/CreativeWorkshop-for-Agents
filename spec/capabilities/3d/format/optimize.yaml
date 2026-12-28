@@ -1,0 +1,9 @@
+capability: 3d.format.optimize
+version: 1.0.0
+summary: Tidy a 3D model for faster loading by merging and reordering its data, saved as GLB.
+inputs:
+  mesh: { type: Mesh, primary: true }
+outputs:
+  mesh: { type: Mesh, primary: true }
+settings: {}
+deterministic: true
