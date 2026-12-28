@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 import wave
+import xml.etree.ElementTree as ET
 import zipfile
 
 import imageio_ffmpeg
@@ -2342,6 +2343,7 @@ class PackageStreamTests(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp()
         cls.clip = os.path.join(cls.tmp, "clip.mp4")
         cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        cls.wide = os.path.join(cls.tmp, "wide.mp4")
         cls.odd = os.path.join(cls.tmp, "odd.mkv")
         cls.audio = os.path.join(cls.tmp, "tone.wav")
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
@@ -2350,6 +2352,8 @@ class PackageStreamTests(unittest.TestCase):
                        check=True, capture_output=True)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=15:duration=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.wide], check=True, capture_output=True)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=321x241:rate=15:duration=2",
                         "-c:v", "mpeg4", cls.odd], check=True, capture_output=True)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", cls.audio],
@@ -2392,10 +2396,12 @@ class PackageStreamTests(unittest.TestCase):
         with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as stream:
             return json.load(stream)
 
-    def probe_format(self, path):
-        return subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "csv=p=0", path],
-            text=True).strip()
+    def decode(self, path, fmt, audio=False):
+        maps = ["-map", "0:v"]
+        if audio:
+            maps += ["-map", "0:a"]
+        return subprocess.run([FFMPEG, "-v", "error", "-xerror", "-f", fmt, "-i", path,
+                               *maps, "-f", "null", "-"], capture_output=True, check=True)
 
     def test_hls_zip_has_master_playlist_and_segments(self):
         archive = self.render(format="hls")
@@ -2409,9 +2415,7 @@ class PackageStreamTests(unittest.TestCase):
             master = stream.read()
         self.assertIn("#EXT-X-STREAM-INF", master)
         self.assertIn("RESOLUTION=320x240", master)
-        probed = self.probe_format(os.path.join(dest, "master.m3u8"))
-        self.assertIn("hls", probed)
-        self.assertGreater(float(probed.split(",")[-1]), 2.5)
+        self.decode(os.path.join(dest, "master.m3u8"), "hls", audio=True)
 
     def test_hls_segments_follow_segment_duration(self):
         dest, names = self.unpack(self.render(format="hls", segment_duration=1))
@@ -2427,9 +2431,17 @@ class PackageStreamTests(unittest.TestCase):
         self.assertIn("manifest.mpd", names)
         self.assertTrue(any(name.startswith("init-") and name.endswith(".m4s") for name in names))
         self.assertTrue(any(name.startswith("chunk-") and name.endswith(".m4s") for name in names))
-        probed = self.probe_format(os.path.join(dest, "manifest.mpd"))
-        self.assertIn("dash", probed)
-        self.assertGreater(float(probed.split(",")[-1]), 2.5)
+        self.decode(os.path.join(dest, "manifest.mpd"), "dash", audio=True)
+
+    def test_dash_default_ladder_preserves_16_by_9(self):
+        dest, _ = self.unpack(self.render(self.wide, format="dash"))
+        manifest = os.path.join(dest, "manifest.mpd")
+        video_sets = ET.parse(manifest).findall(".//{*}AdaptationSet[@contentType='video']")
+        self.assertEqual(len(video_sets), 1)
+        self.assertEqual(video_sets[0].attrib["par"], "16:9")
+        renditions = video_sets[0].findall("{*}Representation")
+        self.assertEqual([int(item.attrib["height"]) for item in renditions], [540, 480])
+        self.decode(manifest, "dash")
 
     def test_ladder_writes_each_requested_height(self):
         dest, names = self.unpack(self.render(ladder=["240p", "120p"]))
@@ -2441,6 +2453,9 @@ class PackageStreamTests(unittest.TestCase):
         self.assertIn("RESOLUTION=320x240", master)
         self.assertIn("RESOLUTION=160x120", master)
         self.assertIn("v1/index.m3u8", names)
+        uris = [line for line in master.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(uris, ["v0/index.m3u8", "v1/index.m3u8"])
+        self.decode(os.path.join(dest, "master.m3u8"), "hls", audio=True)
 
     def test_ladder_accepts_objects_and_json_text(self):
         listed = self.manifest(self.unpack(self.render(ladder=[{"height": 120, "video_bitrate": 400}]))[0])
@@ -2460,11 +2475,11 @@ class PackageStreamTests(unittest.TestCase):
         with open(os.path.join(dest, "master.m3u8"), encoding="utf-8") as stream:
             master = stream.read()
         self.assertNotIn("mp4a", master)
-        self.assertIn("hls", self.probe_format(os.path.join(dest, "master.m3u8")))
+        self.decode(os.path.join(dest, "master.m3u8"), "hls")
         dash_dest, dash_names = self.unpack(self.render(self.silent, format="dash"))
         self.assertIn("manifest.mpd", dash_names)
         self.assertFalse(self.manifest(dash_dest)["has_audio"])
-        self.assertIn("dash", self.probe_format(os.path.join(dash_dest, "manifest.mpd")))
+        self.decode(os.path.join(dash_dest, "manifest.mpd"), "dash")
 
     def test_odd_dimensions_become_even(self):
         summary = self.manifest(self.unpack(self.render(self.odd, ladder=[240]))[0])

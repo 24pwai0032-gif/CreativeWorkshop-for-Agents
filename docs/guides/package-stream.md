@@ -12,6 +12,6 @@ HLS writes `master.m3u8`, one `v0/index.m3u8` playlist per rendition, and `.ts` 
 
 - `format` is `hls` by default, or `dash`.
 - Omit `ladder` to use 1080, 720 and 480. Give heights such as `720` or `"720p"`, or objects with `height` and optional `video_bitrate` and `audio_bitrate` in kbps. A JSON text list works too.
-- Heights above the source are lowered to the source height, and repeats are removed. If every requested height is above the source, the source size is kept as one rendition. Odd sizes are rounded down to even numbers.
+- Heights above the source are lowered to the source height, and repeats are removed. If every requested height is above the source, the source size is kept as one rendition. Odd sizes are rounded down to even numbers. DASH keeps the same display shape across renditions, including when rounding changes a rendition's pixel dimensions.
 - `segment_duration` is the target segment length in seconds, from 1 to 30, default 4.
 - `audio_bitrate` is the sound bitrate in kbps, default 96. A silent video is packaged without sound.

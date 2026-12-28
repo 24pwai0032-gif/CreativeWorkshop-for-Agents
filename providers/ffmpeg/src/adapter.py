@@ -2546,9 +2546,12 @@ def video_encode_package_stream(inp, s, out_dir):
         n = len(renditions)
         splits = "".join(f"[s{i}]" for i in range(n))
         graph = [f"[0:V:0]split={n}{splits}"]
+        # DASH representations in one adaptation set must have exactly the same display shape.
+        # A rounded raster width can require slightly non-square pixels to keep that shape.
+        aspect = f"setdar={width}/{height}:max=2147483647" if fmt == "dash" else "setsar=1"
         for i, item in enumerate(renditions):
-            graph.append(f"[s{i}]scale={item['width']}:{item['height']}:flags=bicubic,setsar=1,format=yuv420p[v{i}]")
-        args = ["-i", inp, "-filter_complex", ";".join(graph)]
+            graph.append(f"[s{i}]scale={item['width']}:{item['height']}:flags=bicubic,{aspect},format=yuv420p[v{i}]")
+        args = ["-i", os.path.abspath(inp), "-filter_complex", ";".join(graph)]
         for i in range(n):
             args += ["-map", f"[v{i}]"]
         if keep_audio:
@@ -2573,14 +2576,14 @@ def video_encode_package_stream(inp, s, out_dir):
             stream_map = " ".join((f"v:{i},a:{i}" if keep_audio else f"v:{i}") for i in range(n))
             args += ["-f", "hls", "-hls_time", f"{segment:.3f}", "-hls_playlist_type", "vod",
                      "-hls_flags", "independent_segments",
-                     "-hls_segment_filename", os.path.join(stage, "v%v", "seg_%03d.ts"),
+                     "-hls_segment_filename", "v%v/seg_%03d.ts",
                      "-master_pl_name", "master.m3u8", "-var_stream_map", stream_map,
-                     os.path.join(stage, "v%v", "index.m3u8")]
+                     "v%v/index.m3u8"]
         else:
             sets = "id=0,streams=v id=1,streams=a" if keep_audio else "id=0,streams=v"
             args += ["-f", "dash", "-seg_duration", f"{segment:.3f}",
-                     "-adaptation_sets", sets, os.path.join(stage, "manifest.mpd")]
-        _run(args, even_frame=False)
+                     "-adaptation_sets", sets, "manifest.mpd"]
+        _run(args, cwd=stage, even_frame=False)
 
         playlist = "master.m3u8" if fmt == "hls" else "manifest.mpd"
         if not os.path.isfile(os.path.join(stage, playlist)):

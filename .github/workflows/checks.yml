@@ -34,8 +34,8 @@ permissions:
 jobs:
   checks:
     name: checks (${{ matrix.os }})
-    # Linux and Windows run the full provider suite and need extra time.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 20 || 40 }}
+    # Allow time for the full provider suites while keeping every runner time-boxed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'ubuntu-latest' && 25 || 20 }}
     strategy:
       fail-fast: false
       matrix:
