@@ -1953,8 +1953,9 @@ def _pack_zip(stage_dir, zip_path, manifest=None):
             if not os.path.isfile(full):
                 continue
             info = zipfile.ZipInfo(fname, date_time=(2020, 1, 1, 0, 0, 0))
-            with open(full, "rb") as src:
-                zf.writestr(info, src.read())
+            info.file_size = os.path.getsize(full)
+            with open(full, "rb") as src, zf.open(info, "w") as entry:
+                shutil.copyfileobj(src, entry)
             names.append(fname)
         if manifest is not None:
             info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
@@ -2124,10 +2125,14 @@ def video_timeline_split_scenes(inp, s, out_dir):
     digits = max(4, len(str(len(times) - 1)))
     out = os.path.join(out_dir, "scenes.zip")
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        scenes = []
         for index, (start, end) in enumerate(zip(times, times[1:]), 1):
-            path = os.path.join(stage, f"scene_{index:0{digits}d}.mp4")
-            _export_scene(inp, info, start, end, path)
-        files = _pack_zip(stage, out, {"cuts_seconds": times[1:-1], "duration_seconds": times[-1]})
+            name = f"scene_{index:0{digits}d}.mp4"
+            _export_scene(inp, info, start, end, os.path.join(stage, name))
+            scenes.append({"file": name, "start_seconds": start, "end_seconds": end})
+        manifest = {"cuts_seconds": times[1:-1], "duration_seconds": times[-1],
+                    "scenes": scenes}
+        files = _pack_zip(stage, out, manifest)
     return {"archive": {"path": out, "format": "zip",
                         "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
 

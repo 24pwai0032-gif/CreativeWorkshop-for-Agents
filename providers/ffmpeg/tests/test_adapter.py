@@ -382,6 +382,8 @@ class FFmpegAdapterTests(unittest.TestCase):
                                    audio="aevalsrc='0.6*sin(2*PI*440*t)*between(t,1.1,1.4)':s=16000:d=4")
         manifest, clips = self.split_scenes(clip)
         self.assertEqual(manifest["cuts_seconds"], [0.7, 2.1])
+        self.assertEqual(manifest["scenes"][1], {"file": "scene_0002.mp4", "start_seconds": 0.7, "end_seconds": 2.1})
+        self.assertEqual(manifest["scenes"][-1]["end_seconds"], 3.0)
         self.assertEqual(manifest["files"], ["scene_0001.mp4", "scene_0002.mp4", "scene_0003.mp4"])
         pixels = [self.scene_pixels(path) for path in clips]
         self.assertEqual(list(map(len, pixels)), [7, 14, 9])
@@ -399,6 +401,15 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertEqual(len(clips), 1)
             self.assertEqual(len(self.scene_pixels(clips[0])), 20)
             self.assertFalse(adapter._probe(clips[0])["has_audio"])
+
+    def test_split_scenes_handles_fractional_rates_and_audio_ending_early(self):
+        clip = self.make_edit_clip("fractional", "color=black:s=96x64:r=30000/1001:d=4,"
+                                   "drawbox=color=white:t=fill:enable='between(n,17,76)'",
+                                   audio="sine=frequency=500:duration=0.35")
+        manifest, clips = self.split_scenes(clip)
+        self.assertEqual([len(self.scene_pixels(path)) for path in clips], [17, 60, 43])
+        self.assertAlmostEqual(manifest["cuts_seconds"][0], 17 * 1001 / 30000, places=6)
+        self.assertLess(self.loudness(clips[-1], 0, 1), 5)
 
     def test_split_scenes_rejects_audio_and_invalid_settings(self):
         for source, settings in [(self.audio, {}), (self.video, {"min_seconds": -1}),
