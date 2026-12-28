@@ -25,6 +25,7 @@ import areas  # noqa: E402
 import camera  # noqa: E402
 import adapter  # noqa: E402
 import speed_ramp  # noqa: E402
+import camera_move  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -3297,6 +3298,286 @@ class SpeedRampTests(unittest.TestCase):
             self.assertIn(preset, text)
         for setting in ("strength", "focus", "easing", "keyframes", "fps", "preserve_audio"):
             self.assertIn(setting + ":", text)
+
+
+class CameraMoveTests(unittest.TestCase):
+    """Directed camera moves on a black clip with one white square in the middle."""
+
+    WIDTH, HEIGHT = 320, 240
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.marker = os.path.join(cls.tmp, "marker.mp4")
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        cls.still = os.path.join(cls.tmp, "still.png")
+        cls.odd = os.path.join(cls.tmp, "odd.mkv")
+        cls.small = os.path.join(cls.tmp, "small.mp4")
+        cls.vfr = os.path.join(cls.tmp, "vfr.mp4")
+        draw = "drawbox=x=140:y=100:w=40:h=40:color=white:t=fill"
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=black:size={cls.WIDTH}x{cls.HEIGHT}:rate=15:duration=2",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-vf", draw,
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.marker],
+                       check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=black:size={cls.WIDTH}x{cls.HEIGHT}:rate=15:duration=2", "-vf", draw,
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=black:size={cls.WIDTH}x{cls.HEIGHT}", "-vf", draw, "-frames:v", "1", cls.still],
+                       check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:size=321x241:rate=15:duration=1",
+                        "-vf", draw, "-c:v", "mpeg4", cls.odd], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:size=24x24:rate=10:duration=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.small], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=2",
+                        "-vf", "select='if(lt(t,1),1,not(mod(n,3)))'", "-fps_mode", "vfr",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.vfr], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, path, settings=None, port="video"):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": f"{port}.effects.camera-move@1", "settings": settings or {},
+            "inputs": {port: {"path": path, "format": os.path.splitext(path)[1].lstrip(".")}},
+            "output_dir": out_dir,
+        }}
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        proc = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        return json.loads(proc.stdout.splitlines()[0])
+
+    def render(self, path=None, *, port="video", **settings):
+        reply = self.call(path or self.marker, settings, port=port)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["video"]
+
+    def error_code(self, path, **settings):
+        reply = self.call(path, settings)
+        self.assertIn("error", reply, reply)
+        return reply["error"]["data"]["code"]
+
+    def frames(self, path, width=None, height=None):
+        width = width or self.WIDTH
+        height = height or self.HEIGHT
+        raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        size = width * height
+        return [raw[i * size:(i + 1) * size] for i in range(len(raw) // size)]
+
+    def blob(self, frame, width=None, height=None):
+        width = width or self.WIDTH
+        height = height or self.HEIGHT
+        xs, ys = [], []
+        for y in range(height):
+            row = frame[y * width:(y + 1) * width]
+            for x in range(width):
+                if row[x] > 180:
+                    xs.append(x)
+                    ys.append(y)
+        if not xs:
+            return None
+        return {
+            "w": max(xs) - min(xs) + 1,
+            "h": max(ys) - min(ys) + 1,
+            "cx": (min(xs) + max(xs)) / 2,
+            "cy": (min(ys) + max(ys)) / 2,
+        }
+
+    def streams(self, path):
+        text = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True).stderr
+        return text
+
+    def test_crash_zoom_in_enlarges_the_middle_and_stays_centred(self):
+        video = self.render(preset="crash-zoom-in", strength=1)
+        frames = self.frames(video["path"])
+        first, last = self.blob(frames[0]), self.blob(frames[-1])
+        self.assertAlmostEqual(first["w"], 40, delta=4)
+        self.assertGreater(last["w"], first["w"] * 1.6)
+        self.assertAlmostEqual(last["cx"], self.WIDTH / 2, delta=4)
+        self.assertAlmostEqual(last["cy"], self.HEIGHT / 2, delta=4)
+        self.assertEqual((video["props"]["width"], video["props"]["height"]), (self.WIDTH, self.HEIGHT))
+
+    def test_crash_zoom_out_starts_close_and_ends_wide(self):
+        frames = self.frames(self.render(preset="crash-zoom-out", strength=1)["path"])
+        first, last = self.blob(frames[0]), self.blob(frames[-1])
+        self.assertGreater(first["w"], last["w"] * 1.6)
+        self.assertAlmostEqual(last["w"], 40, delta=4)
+
+    def test_dolly_in_is_gentler_than_crash_zoom(self):
+        dolly = self.frames(self.render(preset="dolly-in", strength=1)["path"])
+        crash = self.frames(self.render(preset="crash-zoom-in", strength=1)["path"])
+        self.assertGreater(self.blob(dolly[-1])["w"], self.blob(dolly[0])["w"] + 8)
+        self.assertLess(self.blob(dolly[-1])["w"], self.blob(crash[-1])["w"])
+
+    def test_punch_in_reaches_its_zoom_early_and_holds(self):
+        frames = self.frames(self.render(preset="punch-in", strength=1)["path"])
+        mid, last = self.blob(frames[len(frames) // 2]), self.blob(frames[-1])
+        self.assertGreater(mid["w"], 52)
+        self.assertAlmostEqual(mid["w"], last["w"], delta=3)
+
+    def test_whip_and_pan_move_the_view_sideways(self):
+        right = self.frames(self.render(preset="whip-pan-right", strength=1)["path"])
+        left = self.frames(self.render(preset="pan-left", strength=1)["path"])
+        self.assertGreater(self.blob(right[0])["cx"], self.blob(right[-1])["cx"] + 40)
+        self.assertLess(self.blob(left[0])["cx"], self.blob(left[-1])["cx"] - 30)
+        self.assertAlmostEqual(self.blob(right[0])["cy"], self.blob(right[-1])["cy"], delta=3)
+
+    def test_tilt_moves_the_view_vertically(self):
+        up = self.frames(self.render(preset="tilt-up", strength=1)["path"])
+        down = self.frames(self.render(preset="tilt-down", strength=1)["path"])
+        self.assertLess(self.blob(up[0])["cy"], self.blob(up[-1])["cy"] - 25)
+        self.assertGreater(self.blob(down[0])["cy"], self.blob(down[-1])["cy"] + 25)
+
+    def test_handheld_drifts_without_leaving_the_picture(self):
+        frames = self.frames(self.render(preset="handheld", strength=1)["path"])
+        centres = [self.blob(frame) for frame in frames]
+        self.assertTrue(all(centres))
+        xs = [c["cx"] for c in centres]
+        ys = [c["cy"] for c in centres]
+        self.assertGreater(max(xs) - min(xs), 3)
+        self.assertGreater(max(ys) - min(ys), 3)
+        self.assertLess(max(xs) - min(xs), 40)
+
+    def test_dutch_angle_rotates_the_square_and_keeps_corners_filled(self):
+        frames = self.frames(self.render(preset="dutch-angle", strength=1)["path"])
+        first, last = self.blob(frames[0]), self.blob(frames[-1])
+        self.assertAlmostEqual(first["w"], first["h"], delta=3)
+        self.assertGreater(last["w"], first["w"] + 6)
+        # a rotated square has dark corners inside its bounding box
+        width, height = self.WIDTH, self.HEIGHT
+        frame = frames[-1]
+        xs, ys = [], []
+        for y in range(height):
+            for x in range(width):
+                if frame[y * width + x] > 180:
+                    xs.append(x); ys.append(y)
+        corner = frame[min(ys) * width + min(xs)]
+        self.assertLess(corner, 80)
+
+    def test_fisheye_changes_the_picture_and_fills_the_frame(self):
+        plain = self.frames(self.marker)
+        fish = self.frames(self.render(preset="fisheye", strength=1)["path"])
+        self.assertGreater(self.blob(fish[0])["w"], self.blob(plain[0])["w"] + 4)
+        for width, height in [(160, 90), (90, 160)]:
+            with self.subTest(width=width, height=height):
+                bright = os.path.join(self.tmp, f"white-{width}.mp4")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"color=white:size={width}x{height}:rate=10:duration=0.5",
+                                "-c:v", "libx264", bright], check=True, capture_output=True)
+                frame = self.frames(self.render(bright, preset="fisheye", strength=1)["path"], width, height)[-1]
+                self.assertGreater(min(frame), 240)
+
+    def test_fisheye_easing_changes_when_the_picture_bends(self):
+        # An off-centre marker moves inward as the lens distortion increases.
+        still = os.path.join(self.tmp, "off-centre.png")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=320x240,drawbox=x=245:y=110:w=16:h=20:color=white:t=fill",
+                        "-frames:v", "1", still], check=True)
+        centres = {}
+        for easing in ("ease-in", "ease-out"):
+            video = self.render(still, port="image", preset="fisheye", strength=0.8, duration=1, fps=10, easing=easing)
+            centres[easing] = [self.blob(frame)["cx"] for frame in self.frames(video["path"])]
+        self.assertAlmostEqual(centres["ease-in"][0], centres["ease-out"][0], delta=1)
+        self.assertGreater(centres["ease-in"][5], centres["ease-out"][5] + 2)
+        self.assertGreater(centres["ease-in"][0], centres["ease-in"][-1] + 4)
+
+    def test_full_camera_path_fits_the_windows_command_line(self):
+        from unittest.mock import patch
+        import adapter
+
+        keys = [{"t": 2 * i / 63, "x": 0.48 + i / 1400, "y": 0.46 + i / 1100,
+                 "zoom": 1.1 + i / 100, "rotation": 7 * i / 63} for i in range(64)]
+        settings = {"preset": "custom-path", "keyframes": keys, "fps": 10}
+        with patch.object(adapter, "_run", wraps=adapter._run) as run:
+            video = adapter.video_effects_camera_move(self.silent, settings, self.tmp)["video"]
+        command = subprocess.list2cmdline([FFMPEG, "-hide_banner", "-y", "-nostdin", *run.call_args.args[0]])
+        self.assertLess(len(command), 32767)
+        frames = self.frames(video["path"])
+        self.assertEqual(len(frames), 20)
+        self.assertGreater(self.blob(frames[-1])["w"], self.blob(frames[0])["w"] + 12)
+
+    def test_custom_path_follows_zoom_and_look_at_keyframes(self):
+        keys = [{"t": 0, "zoom": 1, "x": 0.5}, {"t": 2, "zoom": 2, "x": 0.7}]
+        frames = self.frames(self.render(preset="custom-path", keyframes=keys, easing="linear")["path"])
+        first, last = self.blob(frames[0]), self.blob(frames[-1])
+        self.assertAlmostEqual(first["w"], 40, delta=4)
+        self.assertGreater(last["w"], 65)
+        self.assertLess(last["cx"], first["cx"] - 40)
+        as_text = self.frames(self.render(preset="custom-path", keyframes=json.dumps(keys), easing="linear")["path"])
+        self.assertEqual(len(as_text), len(frames))
+
+    def test_still_picture_becomes_a_clip_of_the_requested_length(self):
+        video = self.render(self.still, port="image", preset="dolly-in", duration=2, fps=24)
+        self.assertAlmostEqual(video["props"]["duration"], 2, delta=0.15)
+        self.assertFalse(video["props"]["has_audio"])
+        frames = self.frames(video["path"])
+        self.assertGreater(len(frames), 40)
+        self.assertGreater(self.blob(frames[-1])["w"], self.blob(frames[0])["w"] + 4)
+
+    def test_single_frame_gif_and_avif_are_held_at_the_requested_rate(self):
+        for fmt, codec in [("gif", "gif"), ("avif", "libaom-av1")]:
+            with self.subTest(format=fmt):
+                still = os.path.join(self.tmp, f"single.{fmt}")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:size=80x64",
+                                "-frames:v", "1", "-c:v", codec, still], check=True, capture_output=True)
+                video = self.render(still, port="image", duration=0.75, fps=20)
+                self.assertAlmostEqual(video["props"]["duration"], 0.75, delta=0.03)
+                self.assertEqual(len(self.frames(video["path"], 80, 64)), 15)
+
+    def test_animated_gif_keeps_its_own_length(self):
+        animated = os.path.join(self.tmp, "animated.gif")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=80x64:r=10:d=0.5",
+                        animated], check=True, capture_output=True)
+        video = self.render(animated, port="image", duration=2, fps=10)
+        self.assertEqual(len(self.frames(video["path"], 80, 64)), 5)
+
+    def test_silent_video_stays_silent_and_audio_can_be_dropped(self):
+        silent = self.render(self.silent, preset="dolly-in")
+        self.assertFalse(silent["props"]["has_audio"])
+        kept = self.render(preset="dolly-in")
+        self.assertTrue(kept["props"]["has_audio"])
+        dropped = self.render(preset="dolly-in", preserve_audio=False)
+        self.assertFalse(dropped["props"]["has_audio"])
+
+    def test_odd_dimensions_become_even(self):
+        video = self.render(self.odd, preset="dolly-in")
+        self.assertEqual(video["props"]["width"] % 2, 0)
+        self.assertEqual(video["props"]["height"] % 2, 0)
+        self.assertEqual((video["props"]["width"], video["props"]["height"]), (320, 240))
+
+    def test_variable_frame_rate_is_evened_out(self):
+        video = self.render(self.vfr, preset="dolly-in", fps=30)
+        text = self.streams(video["path"])
+        self.assertIn("30 fps", text)
+        self.assertAlmostEqual(video["props"]["duration"], 1.8, delta=0.25)
+
+    def test_invalid_settings_return_clear_errors(self):
+        self.assertEqual(self.error_code(self.marker, preset="custom-path"), "video.camera-keyframes")
+        self.assertEqual(self.error_code(self.marker, preset="custom-path", keyframes=[]), "video.camera-keyframes")
+        self.assertEqual(self.error_code(self.marker, preset="custom-path",
+                                         keyframes=[{"t": 2}, {"t": 1}]), "video.camera-keyframes")
+        self.assertEqual(self.error_code(self.marker, preset="dolly-in",
+                                         keyframes=[{"t": 0}, {"t": 1}]), "video.camera-keyframes")
+        self.assertEqual(self.error_code(self.small, preset="dolly-in"), "video.picture-too-small")
+        audio = os.path.join(self.tmp, "tone.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", audio],
+                       check=True, capture_output=True)
+        self.assertEqual(self.error_code(audio), "video.missing-picture")
+
+    def test_contract_lists_every_preset_and_setting(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ADAPTER))))
+        for port in ("video", "image"):
+            spec = os.path.join(root, "spec", "capabilities", port, "effects", "camera-move.yaml")
+            with open(spec, encoding="utf-8") as stream:
+                text = stream.read()
+            self.assertIn(f"type: {port.title()}", text)
+            for preset in camera_move.PRESETS:
+                self.assertIn(preset, text)
+            for setting in ("strength", "easing", "fps", "keyframes"):
+                self.assertIn(setting + ":", text)
 
 
 if __name__ == "__main__":
