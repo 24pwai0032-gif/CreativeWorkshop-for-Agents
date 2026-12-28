@@ -40,7 +40,9 @@ def profile(data):
         for kind, body in _chunks(data):
             if kind == b"iCCP":
                 try:
-                    return zlib.decompress(body.split(b"\0", 1)[1][1:])
+                    decoder = zlib.decompressobj()
+                    raw = decoder.decompress(body.split(b"\0", 1)[1][1:], 16 * 1024 * 1024)
+                    return raw if decoder.eof else None
                 except (zlib.error, IndexError):
                     return None
     return None

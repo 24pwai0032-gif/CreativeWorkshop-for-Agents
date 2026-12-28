@@ -691,6 +691,108 @@ class MotionTests(unittest.TestCase):
             self.assertAlmostEqual(data["intervals"][3]["dx"], 2/320, delta=.002)
 
 
+class Panorama(unittest.TestCase):
+    """A wall of shapes, photographed by a camera that turns on one spot."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir, random = tmp.name, np.random.default_rng(3)
+        cls.scene = cv2.resize(random.integers(60, 200, (30, 80, 3), np.uint8), (2400, 900), interpolation=cv2.INTER_CUBIC)
+        for x, y, size, *color in random.integers(0, (2400, 900, 40, 255, 255, 255), (900, 6)).tolist():
+            cv2.rectangle(cls.scene, (x, y), (x + size + 6, y + size // 2 + 6), color, -1)
+        cls.left, cls.middle, cls.right = (cls.view(angle, f"view{angle}.png") for angle in (-28, 0, 28))
+        cls.other = cls.save("other.png", random.integers(0, 255, (300, 400, 3), np.uint8))
+
+    @classmethod
+    def save(cls, name, picture):
+        path = os.path.join(cls.dir, name)
+        cv2.imwrite(path, picture)
+        return path
+
+    @classmethod
+    def view(cls, degrees, name):
+        cos, sin = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+        lens = np.array([[350, 0, 200], [0, 350, 150], [0, 0, 1.0]])
+        wall = np.array([[600, 0, 1200], [0, 600, 450], [0, 0, 1.0]])
+        turn = np.array([[cos, 0, sin], [0, 1, 0], [-sin, 0, cos]])
+        return cls.save(name, cv2.warpPerspective(cls.scene, lens @ np.linalg.inv(turn) @ np.linalg.inv(wall),
+                                                  (400, 300), flags=cv2.INTER_AREA))
+
+    def call(self, capability, path, settings=None, **others):
+        out = tempfile.mkdtemp(dir=self.dir)
+        inputs = {"image": {"path": path}, **{name: {"path": other} for name, other in others.items()}}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": capability, "inputs": inputs, "settings": settings or {}, "output_dir": out}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+        return reply["result"]["outputs"] if "result" in reply else reply["error"]["data"]
+
+    def join(self, path, following, *more, **settings):
+        return self.call("image.composite.panorama@1", path, {"extra_images": ",".join(more), **settings},
+                         following=following)
+
+    def test_photos_in_any_order_become_one_wide_picture(self):
+        for order in ((self.left, self.middle, self.right), (self.right, self.left, self.middle)):
+            image = self.join(*order)["image"]
+            self.assertGreater(image["props"]["width"], 680)
+            self.assertEqual(cv2.imread(image["path"]).shape[:2], (image["props"]["height"], image["props"]["width"]))
+
+    def test_the_same_photos_give_the_same_file(self):
+        first, second = (self.join(self.left, self.middle)["image"]["path"] for _ in range(2))
+        with open(first, "rb") as one, open(second, "rb") as two:
+            self.assertEqual(one.read(), two.read())
+
+    def test_edges(self):
+        kept = cv2.imread(self.join(self.left, self.middle, self.right, edges="transparent")["image"]["path"], -1)
+        self.assertEqual(kept.shape[2], 4)
+        self.assertTrue(0 < (kept[..., 3] == 0).mean() < 0.3)
+        cut = cv2.imread(self.join(self.left, self.middle, self.right)["image"]["path"])
+        self.assertLess(cut.shape[0], kept.shape[0])
+        self.assertGreater(cut.max(axis=2)[[0, -1]].min(), 5)        # no empty corner is left
+
+    def test_a_flat_poster_scanned_in_parts(self):
+        parts = [self.save(f"part{x}.png", self.scene[100:700, x:x + 600]) for x in (0, 350)]
+        image = self.join(*parts, kind="flat", edges="black")["image"]
+        self.assertAlmostEqual(image["props"]["width"], 950, delta=12)
+
+    def test_a_photo_of_something_else_is_named_instead_of_dropped(self):
+        self.assertIn("other.png", self.join(self.left, self.middle, self.other)["message"])
+        self.assertIn("do not share enough", self.join(self.left, self.other)["message"])
+
+    def test_crop_keeps_a_one_pixel_strip(self):
+        import panorama
+        picture = np.ones((4, 1400, 3), np.uint8)
+        mask = np.ones((4, 1400), bool)
+        mask[:, 0] = False
+        self.assertEqual(panorama._crop(picture, mask).shape, (4, 1399, 3))
+
+    def test_no_overlap_names_both_inputs(self):
+        message = self.join(self.left, self.other)["message"]
+        for path in (self.left, self.other):
+            self.assertIn(os.path.basename(path), message)
+
+    def test_a_missing_photo_is_named(self):
+        reply = self.join(self.left, self.middle, os.path.join(self.dir, "gone.png"))
+        self.assertEqual(reply["code"], "input.unreadable")
+        self.assertIn("gone.png", reply["message"])
+
+    def test_a_comma_in_a_file_name(self):
+        path = self.save("right, evening.png", cv2.imread(self.right))
+        self.assertEqual(self.join(self.left, self.middle, path)["image"]["props"]["photos"], 3)
+
+    def test_the_colour_profile_stays(self):
+        import photos
+        icc = b"\0" * 16 + b"RGB " + b"\0" * 108
+        tagged = []
+        for path in (self.left, self.middle):
+            tagged.append(path[:-4] + "-icc.png")
+            photos.write(tagged[-1], cv2.imread(path), icc)
+        with open(self.join(*tagged)["image"]["path"], "rb") as f:
+            self.assertEqual(photos.profile(f.read()), icc)
+
+
 class MergeExposures(unittest.TestCase):
     """A room and a window: the left half is far darker than the right, so no single photo shows both."""
 
