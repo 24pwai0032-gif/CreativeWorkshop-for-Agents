@@ -9,12 +9,14 @@ import zlib
 import fontTools
 from fontTools import subset as ft_subset
 from fontTools.fontBuilder import FontBuilder
+from fontTools.merge import Merger, Options as MergeOptions
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.qu2cuPen import Qu2CuPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import icon_font  # noqa: E402
@@ -419,6 +421,98 @@ def instance_static(inp, s, out_dir):
                                "bytes": os.path.getsize(out)}}}
 
 
+def _part(path, name, characters=None):
+    """A static font with curves that TrueType can hold, reduced to the characters when given."""
+    font = TTFont(path)
+    if "fvar" in font:
+        raise ValueError(f"the {name} font is variable. Pick one weight with font.instance.static first")
+    if "glyf" not in font and "CFF " not in font:
+        raise ValueError(f"the {name} font has no outlines that can be combined, such as a font of colour pictures")
+    if characters is not None:
+        options = ft_subset.Options()
+        options.layout_features = ["*"]         # joining, ligatures and marks travel with the letters
+        options.name_IDs, options.notdef_outline, options.hinting = ["*"], True, False
+        subsetter = ft_subset.Subsetter(options=options)
+        subsetter.populate(unicodes=characters)
+        subsetter.subset(font)
+    return font
+
+
+def _as_truetype(font):
+    """Redraw PostScript curves as TrueType ones, which both parts must share."""
+    if "glyf" in font:
+        return
+    glyphs, drawn = font.getGlyphSet(), {}
+    for glyph_name in font.getGlyphOrder():
+        pen = TTGlyphPen(None)
+        glyphs[glyph_name].draw(Cu2QuPen(pen, max_err=font["head"].unitsPerEm / 1000, reverse_direction=True))
+        drawn[glyph_name] = pen.glyph()
+    advances = {glyph_name: advance for glyph_name, (advance, _) in font["hmtx"].metrics.items()}
+    for tag in ("CFF ", "VORG"):
+        if tag in font:
+            del font[tag]
+    builder = FontBuilder(font=font)
+    builder.isTTF = True
+    font.sfntVersion = "\x00\x01\x00\x00"
+    builder.setupGlyf(drawn)
+    builder.setupHorizontalMetrics({glyph_name: (advance, getattr(drawn[glyph_name], "xMin", 0))
+                                    for glyph_name, advance in advances.items()})
+    builder.setupMaxp()
+
+
+def merge_combine(inp, s, out_dir, other):
+    fmt = str(s.get("format", "ttf"))
+    wanted = str(s.get("unicodes", "") or "").strip()
+    try:
+        chosen = set(ft_subset.parse_unicodes(wanted)) if wanted else None
+    except ValueError:
+        raise ValueError(f"unicodes must look like U+0600-06FF,U+0750-077F, not {wanted!r}") from None
+    with TTFont(inp) as font, TTFont(other) as more:
+        have, offered = set(font.getBestCmap() or {}), set(more.getBestCmap() or {})
+    if not have:
+        raise ValueError("the main font has no characters that text can use")
+    extra = (offered if chosen is None else offered & chosen) - have
+    if not extra:
+        raise ValueError("the second font has none of the characters asked for that the main font lacks, "
+                         "so there is nothing to add")
+    main, added = _part(inp, "main"), _part(other, "second", extra)
+    for part in (main, added):
+        _as_truetype(part)
+        part.flavor = None
+        for tag in ("DSIG", "cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH", "kern") if part is added else ("DSIG",):
+            if tag in part:
+                del part[tag]
+    # Bring both to one grid. A bigger second script is one drawn on a coarser grid and then read on this one.
+    grid, scale = main["head"].unitsPerEm, float(s.get("scale", 1))
+    size = round(grid * scale)
+    if added["head"].unitsPerEm != size:
+        scale_upem(added, size)
+    added["head"].unitsPerEm = grid
+    paths = []
+    for number, part in enumerate((main, added)):
+        paths.append(os.path.join(out_dir, f".part{number}.ttf"))
+        part.save(paths[-1])
+        part.close()
+    options = MergeOptions()
+    options.drop_tables = ["DSIG", "vhea", "vmtx", "MATH", "FFTM", "PCLT", "meta"]
+    merged = Merger(options=options).merge(paths)
+    for path in paths:
+        os.remove(path)
+    lost = (have | extra) - set(merged.getBestCmap() or {})
+    if lost:
+        raise RuntimeError(f"{len(lost)} characters did not fit in the combined font")
+    family = str(s.get("family", "") or "").strip()
+    if family:
+        _set_names(merged, family, _name(merged, 17) or _name(merged, 2) or "Regular")
+    out = os.path.join(out_dir, f"font.{fmt}")
+    merged.flavor = None if fmt == "ttf" else fmt
+    merged.recalcTimestamp = False
+    merged.save(out)
+    return {"font": {"path": out, "format": fmt,
+                     "props": {"format": fmt, "characters": len(have | extra), "added_characters": len(extra),
+                               "glyphs": len(merged.getGlyphOrder()), "bytes": os.path.getsize(out)}}}
+
+
 HANDLERS = {
     "font.convert.web": convert_web,
     "font.convert.desktop": convert_desktop,
@@ -428,6 +522,7 @@ HANDLERS = {
     "font.inspect.coverage": inspect_coverage,
     "font.inspect.metadata": inspect_metadata,
     "font.instance.static": instance_static,
+    "font.merge.combine": merge_combine,
     "font.subset.characters": subset_characters,
 }
 
@@ -442,9 +537,11 @@ def invoke(params):
         return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
-    _require_single(params["inputs"]["font"]["path"])
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != "font"}
+    for item in params["inputs"].values():
+        _require_single(item["path"])
     return {"outputs": HANDLERS[cap](params["inputs"]["font"]["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+                                     params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):
