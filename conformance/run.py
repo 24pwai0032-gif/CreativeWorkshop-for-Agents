@@ -62,6 +62,7 @@ CAPABILITY_FIXTURES = {
     "video.restore.remove-object": os.path.join(ROOT, "conformance", "fixtures", "video", "passer-by.mp4"),
     "video.effects.blur-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.effects.hide-areas": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
+    "video.segment.remove-background": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.transform.reframe-smart": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "image.analyze.text": os.path.join(ROOT, "conformance", "fixtures", "image", "text-sample.png"),
     "image.animated.optimize": os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif"),
