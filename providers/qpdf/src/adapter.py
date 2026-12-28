@@ -7,6 +7,8 @@ import re
 import shutil
 import sys
 import textwrap
+import unicodedata
+from pathlib import PureWindowsPath
 
 import pikepdf
 from pikepdf.form import ExtendedAppearanceStreamGenerator
@@ -102,11 +104,16 @@ ROLES = {"attachment": "/Unspecified", "source": "/Source", "data": "/Data", "su
          "alternative": "/Alternative"}
 
 
+def _attachment_key(name):
+    # Match extraction on case-insensitive file systems and normalized Unicode.
+    return unicodedata.normalize("NFC", name).rstrip(" .").casefold()
+
+
 def _free_name(name, taken):
     """The name itself, or "name (2).txt" when the PDF already holds another file called that."""
     stem, ext = os.path.splitext(name)
     number, free = 1, name
-    while free.casefold() in taken:
+    while _attachment_key(free) in taken:
         number += 1
         free = f"{stem} ({number}){ext}"
     return free
@@ -114,28 +121,41 @@ def _free_name(name, taken):
 
 def attach(inp, s, out_dir, file):
     out = os.path.join(out_dir, "document.pdf")
-    paths = [file, *(part.strip().strip('"') for part in str(s.get("extra_files", "")).split(",") if part.strip())]
+    extra = s.get("extra_files", "")
+    if isinstance(extra, str):  # direct provider calls use the public, comma-separated setting
+        extra = [part.strip().strip('"') for part in extra.split(",") if part.strip()]
+    paths = [file, *extra]
+    names = s.get("_input_names", [])[1:]
+    if len(names) != len(paths):
+        names = [os.path.basename(path) for path in paths]
     missing = [path for path in paths if not os.path.isfile(path)]
     if missing:
         raise ValueError(f"these files to attach do not exist: {', '.join(missing)}")
     role = pikepdf.Name(ROLES[str(s.get("role", "attachment"))])
     with _open(inp) as pdf:
-        held = {hashlib.sha256(spec.get_file().read_bytes()).hexdigest(): name for name, spec in pdf.attachments.items()}
-        taken, added, skipped = {name.casefold() for name in pdf.attachments}, [], []
-        for path in paths:
+        held = {(_attachment_key(name), hashlib.sha256(spec.get_file().read_bytes()).digest()): name
+                for name, spec in pdf.attachments.items()}
+        taken = {"manifest.json", *(_attachment_key(name) for name in pdf.attachments)}
+        added, skipped = [], []
+        for path, original in zip(paths, names, strict=True):
+            if (not original or re.search(r'[/\\:<>"|?*\x00-\x1f\x7f]', original)
+                    or original.endswith((" ", ".")) or PureWindowsPath(original).is_reserved()):
+                raise ValueError(f"rename {original!r} so it can be extracted on any platform")
             with open(path, "rb") as f:
                 data = f.read()
-            mark = hashlib.sha256(data).hexdigest()
-            if held.get(mark, "").casefold() == os.path.basename(path).casefold():      # already in there
-                skipped.append(held[mark])
+            mark = hashlib.sha256(data).digest()
+            key = (_attachment_key(original), mark)
+            if key in held:
+                skipped.append(held[key])
                 continue
-            name = _free_name(os.path.basename(path), taken)
+            name = _free_name(original, taken)
             kind = FILE_TYPES.get(os.path.splitext(name)[1].lower()) or mimetypes.guess_type(name)[0]
             spec = pikepdf.AttachedFileSpec(pdf, data, filename=name, description=str(s.get("description", "")),
                                             mime_type=kind or "application/octet-stream", relationship=role)
             pdf.attachments[name] = spec          # also lists it in /AF, where archive and invoice programs look
-            taken.add(name.casefold())
-            held[mark] = name
+            taken.add(_attachment_key(name))
+            held[key] = name
+            held[_attachment_key(name), mark] = name
             added.append(name)
         if s.get("open_panel", False):
             pdf.Root.PageMode = pikepdf.Name.UseAttachments

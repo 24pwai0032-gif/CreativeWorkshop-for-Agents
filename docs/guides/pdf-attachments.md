@@ -21,7 +21,9 @@ out again, use `document.extract.attachments`.
   overlooks the files.
 
 Two files with one name are both kept, the second as `report (2).csv`. A file
-that is already inside under the same name is not stored twice.
+that is already inside under the same name is not stored twice. The name
+`manifest.json` is reserved for the extraction report. A file with that name
+is stored as `manifest (2).json`.
 
 Phones and web browsers often do not show attachments, and some mail systems
 block PDFs that contain programs. An e-invoice (ZUGFeRD, Factur-X) also needs

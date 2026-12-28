@@ -10,5 +10,5 @@ outputs:
 steps:
   text: { use: document.extract.text, in: $inputs.pdf }
   tables: { use: document.extract.tables, in: $inputs.pdf, with: {"format":"json"} }
-  attachments: { use: document.extract.attachments, in: $inputs.pdf }
+  attachments: { use: document.extract.attachments, in: $inputs.pdf, with: { allow_empty: true } }
   page: { use: document.render.pages, in: $inputs.pdf, with: {"page":1,"dpi":150} }

@@ -363,6 +363,18 @@ class AttachTests(unittest.TestCase):
                                           capture_output=True, text=True, encoding="utf-8").stdout)
         return reply["result"]["outputs"]["document"] if "result" in reply else reply["error"]["message"]
 
+    def test_repeated_bytes_keep_distinct_names_and_skip_matching_pairs(self):
+        first, second = self.saved("a.csv"), self.saved("b.csv")
+        again = self.attach(first, second, first)
+        self.assertEqual(again["props"]["attached"], ["a.csv", "b.csv"])
+        self.assertEqual(again["props"]["already_attached"], ["a.csv"])
+
+    def test_leaves_room_for_the_archive_manifest_and_normalizes_collisions(self):
+        result = self.attach(self.saved("manifest.json"), self.saved("one/café.csv"), self.saved("two/cafe\u0301.csv", b"2"))
+        names = result["props"]["attached"]
+        self.assertEqual(names[0], "manifest (2).json")
+        self.assertTrue(names[2].endswith(" (2).csv"))
+
     def test_files_come_back_byte_for_byte_with_name_type_and_note(self):
         table, picture = self.saved("Umsätze 2026.csv"), self.saved("logo.png", bytes(range(256)))
         made = self.attach(table, picture, description="Behind chart 2", role="data")
