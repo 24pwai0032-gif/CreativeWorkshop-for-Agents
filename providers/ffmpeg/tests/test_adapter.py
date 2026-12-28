@@ -3580,5 +3580,164 @@ class CameraMoveTests(unittest.TestCase):
                 self.assertIn(setting + ":", text)
 
 
+class AutoClipTests(unittest.TestCase):
+    """Long spoken videos are scanned for the best clip windows, and raw footage is edited into a tight clip."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        run = lambda args: subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, capture_output=True)
+        picture = ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=60"]
+        # three spoken stretches: loud (2 to 20), quiet (23 to 41), medium (44 to 57), with pauses between
+        voice = ("0.5*sin(2*PI*300*t)*if(between(t,2,20),1,0)"
+                 "+0.08*sin(2*PI*300*t)*if(between(t,23,41),1,0)"
+                 "+0.3*sin(2*PI*300*t)*if(between(t,44,57),1,0)")
+        cls.talk = os.path.join(cls.tmp, "talk.mp4")
+        cls.no_audio = os.path.join(cls.tmp, "no-audio.mp4")
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        run([*picture, "-f", "lavfi", "-i", f"aevalsrc='{voice}':s=48000:d=60", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", cls.talk])
+        run(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=20", "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.no_audio])
+        run(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=10", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+             "-t", "10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", cls.silent])
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, capability, video, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": capability, "settings": settings or {},
+            "inputs": {"video": {"path": video}},
+            "output_dir": out_dir,
+        }}
+        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        return json.loads(out.splitlines()[0])
+
+    def found(self, settings=None):
+        reply = self.call("video.analyze.find-clips@1", self.talk, settings)
+        self.assertIn("result", reply, reply)
+        path = reply["result"]["outputs"]["clips"]["path"]
+        with open(path, encoding="utf-8") as stream:
+            return path, json.load(stream)
+
+    def edited(self, video, settings=None):
+        reply = self.call("video.timeline.auto-clip@1", video, settings)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["video"]
+
+    def probe(self, video):
+        text = subprocess.run([FFMPEG, "-hide_banner", "-i", video], capture_output=True, text=True).stderr
+        duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+        size = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", text)
+        seconds = int(duration.group(1)) * 3600 + int(duration.group(2)) * 60 + float(duration.group(3))
+        return {"duration": seconds, "width": int(size.group(1)), "height": int(size.group(2)),
+                "has_video": "Video:" in text, "has_audio": "Audio:" in text}
+
+    def loudness(self, video):
+        text = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-i", video, "-af", "ebur128=peak=true",
+                               "-f", "null", "-"], capture_output=True, text=True).stderr
+        summary = text[text.rfind("Summary:"):]
+        integrated = float(re.search(r"I:\s*(-?[\d.]+)", summary).group(1))
+        peak = float(re.search(r"Peak:\s*(-?[\d.]+)", summary).group(1))
+        return integrated, peak
+
+    def test_find_clips_ranks_the_louder_burst_first_and_snaps_to_pauses(self):
+        path, data = self.found({"min_duration": 10})
+        self.assertEqual(os.path.basename(path), "clips.json")
+        self.assertAlmostEqual(data["source_duration"], 60.0, delta=0.1)
+        self.assertGreaterEqual(data["silence"]["pause_count"], 3)
+        self.assertTrue(0 < data["speech"]["speech_ratio"] < 1)
+        clips = data["clips"]
+        self.assertGreaterEqual(len(clips), 3)
+        self.assertEqual([c["rank"] for c in clips], list(range(1, len(clips) + 1)))
+        for clip in clips:
+            for key in ("rank", "start", "end", "duration", "score", "peak_db", "speech_ratio", "reason"):
+                self.assertIn(key, clip)
+            self.assertTrue(0 <= clip["score"] <= 100)
+            self.assertAlmostEqual(clip["duration"], clip["end"] - clip["start"], delta=0.01)
+            self.assertGreaterEqual(clip["duration"], 10 - 0.05)
+            self.assertLessEqual(clip["duration"], 60 + 0.05)
+        scores = [c["score"] for c in clips]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        loud = [c for c in clips if c["start"] < 10]
+        quiet = [c for c in clips if 21 < c["start"] < 30]
+        self.assertTrue(loud and quiet, clips)
+        self.assertLess(loud[0]["rank"], quiet[0]["rank"])
+        self.assertGreater(loud[0]["peak_db"], quiet[0]["peak_db"] + 6)
+        # edges land inside the pauses around the loud stretch (0 to 2, and 20 to 23)
+        self.assertTrue(0.0 <= loud[0]["start"] <= 2.0, loud[0])
+        self.assertTrue(20.0 <= loud[0]["end"] <= 23.0, loud[0])
+        self.assertTrue(20.0 <= quiet[0]["start"] <= 23.0, quiet[0])
+        self.assertTrue(41.0 <= quiet[0]["end"] <= 44.0, quiet[0])
+
+    def test_find_clips_respects_length_limits_and_count(self):
+        _, data = self.found({"min_duration": 15, "max_duration": 20, "max_clips": 2})
+        self.assertLessEqual(len(data["clips"]), 2)
+        for clip in data["clips"]:
+            self.assertGreaterEqual(clip["duration"], 15 - 0.05)
+            self.assertLessEqual(clip["duration"], 20 + 0.05)
+
+    def test_auto_clip_removes_long_pauses_and_shortens_the_video(self):
+        out = self.edited(self.talk)
+        info = self.probe(out["path"])
+        self.assertTrue(info["has_video"] and info["has_audio"])
+        # about 11 seconds of pauses, minus a short breath kept around each cut
+        self.assertLess(info["duration"], 53.0)
+        self.assertGreater(info["duration"], 47.0)
+        self.assertEqual(out["props"]["segments"], 3)
+        self.assertGreater(out["props"]["removed_seconds"], 8.0)
+        loud, peak = self.loudness(out["path"])
+        self.assertAlmostEqual(loud, -14.0, delta=1.5)
+        self.assertLessEqual(peak, -1.0)
+
+    def test_keeping_pauses_preserves_duration_while_reframing(self):
+        out = self.edited(self.talk, {"remove_silence": False, "aspect_ratio": "1:1"})
+        info = self.probe(out["path"])
+        self.assertAlmostEqual(info["duration"], 60.0, delta=0.15)
+        self.assertEqual(info["width"], info["height"])
+        self.assertEqual(out["props"]["segments"], 1)
+
+    def test_vertical_aspect_ratio_is_exact_9_by_16(self):
+        out = self.edited(self.talk, {"aspect_ratio": "9:16"})
+        info = self.probe(out["path"])
+        self.assertLess(info["width"], info["height"])
+        self.assertEqual(info["width"] * 16, info["height"] * 9)
+        self.assertEqual(info["width"] % 2 + info["height"] % 2, 0)
+
+    def test_punch_in_across_segments_renders_cleanly(self):
+        out = self.edited(self.talk, {"punch_in": True, "aspect_ratio": "4:5"})
+        info = self.probe(out["path"])
+        self.assertTrue(info["has_video"] and info["has_audio"])
+        self.assertGreaterEqual(out["props"]["segments"], 2)
+        self.assertEqual(info["width"] * 5, info["height"] * 4)
+        self.assertEqual((info["width"], info["height"]), (out["props"]["width"], out["props"]["height"]))
+
+    def test_start_and_end_limit_the_edited_window(self):
+        out = self.edited(self.talk, {"start": 23, "end": 41, "remove_silence": False})
+        info = self.probe(out["path"])
+        self.assertAlmostEqual(info["duration"], 18.0, delta=0.15)
+        self.assertEqual(out["props"]["window_start"], 23.0)
+        self.assertEqual(out["props"]["window_end"], 41.0)
+        tail = self.edited(self.talk, {"start": 44, "remove_silence": False})
+        self.assertAlmostEqual(self.probe(tail["path"])["duration"], 16.0, delta=0.15)
+
+    def test_missing_silent_and_invalid_ranges_are_reported_clearly(self):
+        reply = self.call("video.analyze.find-clips@1", self.no_audio)
+        self.assertEqual(reply["error"]["data"]["code"], "video.clip-no-audio", reply)
+        reply = self.call("video.timeline.auto-clip@1", self.no_audio)
+        self.assertEqual(reply["error"]["data"]["code"], "video.clip-no-audio", reply)
+        for capability in ("video.analyze.find-clips@1", "video.timeline.auto-clip@1"):
+            reply = self.call(capability, self.silent)
+            self.assertEqual(reply["error"]["data"]["code"], "video.clip-silent", reply)
+        for settings in ({"start": 30, "end": 20}, {"start": 10, "end": 10}):
+            reply = self.call("video.timeline.auto-clip@1", self.talk, settings)
+            self.assertEqual(reply["error"]["data"]["code"], "video.invalid-range", reply)
+        kept = self.edited(self.no_audio, {"remove_silence": False, "aspect_ratio": "9:16"})
+        self.assertFalse(self.probe(kept["path"])["has_audio"])
+
+
 if __name__ == "__main__":
     unittest.main()
