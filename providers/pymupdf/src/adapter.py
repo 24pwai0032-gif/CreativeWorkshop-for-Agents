@@ -1446,17 +1446,38 @@ def _check_form(doc):
                 pending.append((kids, kind))
 
 
+def _goes_on(line, following, width):
+    """Whether a heading goes on in the next line of its block. width is that of the text on the page.
+
+    Then its size stays, and the next word had no room in this line. In a list of short headings it had.
+    """
+    box, title, size = line["box"], following["title"], line["size"]
+    after = following["box"]
+    if size != following["size"] or re.match(r"(?:\d+(?:\.\d+)*[.)]|[^\w\s])\s", title):
+        return False
+    if abs(after.y0 - box.y0) < size / 2:           # a number apart from its heading, on the same line
+        return bool(re.fullmatch(r"\d{1,2}(?:\.\d+)*[.)]?", line["title"]) and re.search(r"[^\W\d]", title)
+                    and 0 <= after.x0 - box.x1 < 3 * size)
+    word = after.width * (len(title.split()[0]) + 1) / len(title)
+    return box.y0 < after.y0 < box.y0 + 2 * size and box.width + 1.1 * word > width
+
+
+def _joined(title, following):
+    # A word can go on in the next line. A hyphen that is only there for the break goes.
+    if title.endswith(("\u2010", "\u00ad")):
+        return title[:-1] + following
+    return title + (" " if re.search(r"[^\w]-$|[^-]$", title) else "") + following
+
+
 def _heading_outline(doc, minimum):
-    sizes = Counter()
-    lines = []
-    margins = Counter()
+    sizes, margins, lines = Counter(), Counter(), []
     for page in doc:
         for field in page.widgets(types=[fitz.PDF_WIDGET_TYPE_SIGNATURE]):
             if doc.xref_get_key(field.xref, "V")[0] != "null":
                 raise ValueError("this PDF is signed, and editing it would break the signature")
         flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
-        for block in page.get_text("dict", flags=flags, sort=True)["blocks"]:
-            for line in block.get("lines", []):
+        for block, content in enumerate(page.get_text("dict", flags=flags, sort=True)["blocks"]):
+            for line in content.get("lines", []):
                 # Invisible OCR and other unpainted text must not become visible bookmark titles.
                 spans = [s for s in line["spans"] if s["char_flags"] & 24 and s["alpha"]]
                 title = " ".join("".join(s["text"] for s in spans).split())
@@ -1464,19 +1485,32 @@ def _heading_outline(doc, minimum):
                     continue
                 size = round(max(spans, key=lambda s: len(s["text"].strip()))["size"], 1)
                 sizes[size] += len(title)
-                if len(title) > 150 or title.isdecimal():
-                    continue
                 box = fitz.Rect(line["bbox"]) * page.rotation_matrix
                 margin = box.y1 < page.rect.height * 0.1 or box.y0 > page.rect.height * 0.9
                 if margin:
                     margins[title] += 1
-                lines.append((page.number, box.y0, box.x0, title, size, margin))
+                lines.append({"page": page.number, "block": block, "box": box, "title": title, "size": size, "margin": margin})
 
     if not minimum and sizes:
         minimum = sizes.most_common(1)[0][0] * 1.15
+    edges = {}
+    for line in lines:
+        left, right = edges.get(line["page"], (line["box"].x0, line["box"].x1))
+        edges[line["page"]] = min(left, line["box"].x0), max(right, line["box"].x1)
+    headings, last = [], None
+    for line in lines:
+        if line["size"] < minimum or len(line["title"]) > 150 or (line["margin"] and margins[line["title"]] > 1):
+            last = None
+            continue
+        left, right = edges[line["page"]]
+        if last and (last["page"], last["block"]) == (line["page"], line["block"]) and _goes_on(last, line, right - left):
+            headings[-1][3] = _joined(headings[-1][3], line["title"])
+        else:
+            headings.append([line["page"], line["box"].y0, line["box"].x0, line["title"], line["size"]])
+        last = line
     outline, parents = [], []
-    for number, top, _, title, size, margin in sorted(lines):
-        if size < minimum or (margin and margins[title] > 1):
+    for number, top, _, title, size in sorted(headings):
+        if title.isdecimal():
             continue
         # A smaller heading nests under the previous larger one, even when a level is skipped.
         while parents and size >= parents[-1]:
