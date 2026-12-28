@@ -34,8 +34,8 @@ permissions:
 jobs:
   checks:
     name: checks (${{ matrix.os }})
-    # Windows provider tests take longer; keep the other runners time-boxed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
+    # Allow the Ubuntu and Windows provider suites enough time to finish.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'ubuntu-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
