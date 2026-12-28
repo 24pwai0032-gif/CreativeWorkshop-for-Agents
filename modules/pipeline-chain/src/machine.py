@@ -9,6 +9,7 @@ and every step carries its `wires`: which port reads the input, an earlier step,
 import base64
 import math
 import os
+import posixpath
 import re
 import shutil
 from urllib.parse import quote, unquote
@@ -319,7 +320,10 @@ TOO_MUCH = f"the linked pictures are over {ALL_PICTURE_BYTES // 1_000_000} MB to
 MOST_WARNINGS = 20
 ATTRIBUTE = re.compile(rb"""\s+([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*')""")
 URL = re.compile("[A-Za-z][A-Za-z0-9+.-]*:|/")
+NS = "\x1f"
+SVG = "http://www.w3.org/2000/svg"
 XLINK = "http://www.w3.org/1999/xlink"
+XML_BASE = NS.join(("http://www.w3.org/XML/1998/namespace", "base", "xml"))
 # For a file with a mistake in it: a rough look at whether it links to a picture at all.
 LINKED = re.compile(rb"""<(?:[\w.-]+:)?(?:image|feImage)\s(?:[^<]*?\s)?(?:[\w.-]+:)?href\s*=\s*["'](?!\s*(?:[a-z][a-z0-9+.-]*:|[/\\#"']))""", re.I)
 
@@ -335,35 +339,60 @@ def _embed_pictures(path):
     wide = b"\0" in data        # UTF-16: a parser reads it, but the replacements below need one byte per character
     if b"href" not in (data.replace(b"\0", b"") if wide else data):
         return None, []
-    folder, links, names = os.path.realpath(os.path.dirname(os.path.abspath(path))), [], ["href", "xlink:href"]
+    folder = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    links, scopes = [], []
+    encoding = "utf-8"
+    is_svg = False
+
+    def declaration(version, declared, standalone):
+        nonlocal encoding
+        encoding = declared or encoding
 
     def start(tag, attributes):
-        names.extend(name[6:] + ":href" for name, value in attributes.items() if value == XLINK and name.startswith("xmlns:"))
-        if tag.rpartition(":")[2] in ("image", "feImage"):
-            name = next((name for name in names if name in attributes), None)     # a plain href wins, as in every tool
-            if name:
-                links.append((parser.CurrentByteIndex, name, attributes[name]))
+        nonlocal is_svg
+        parts = tag.split(NS)
+        if scopes:
+            parent, legacy_svg = scopes[-1]
+            legacy_svg = legacy_svg and len(parts) == 1
+        else:
+            parent, legacy_svg = "", tag == "svg"
+            is_svg = legacy_svg or parts[:2] == [SVG, "svg"]
+        base = _picture_base(parent, attributes.get(XML_BASE, ""))
+        scopes.append((base, legacy_svg))
+        name = parts[1] if parts[0] == SVG else tag if legacy_svg else ""
+        if not is_svg or base is None or name not in ("image", "feImage"):
+            return
+        if "href" in attributes:      # SVG href takes precedence over XLink.
+            links.append((parser.CurrentByteIndex, "href", attributes["href"], base))
+        else:
+            for attr, link in attributes.items():
+                if attr.startswith(XLINK + NS + "href" + NS):
+                    links.append((parser.CurrentByteIndex, attr.rsplit(NS, 1)[1] + ":href", link, base))
+                    break
 
-    parser = expat.ParserCreate()
+    parser = expat.ParserCreate(namespace_separator=NS)
+    parser.namespace_prefixes = True       # keep the prefix for finding the original bytes
     parser.specified_attributes = True      # leave out what only the DOCTYPE says
     parser.StartElementHandler = start
+    parser.EndElementHandler = lambda tag: scopes.pop()
+    parser.XmlDeclHandler = declaration
     try:
         parser.Parse(data, True)
     except (expat.ExpatError, ValueError, LookupError) as error:     # some tools still read such a file
         return None, [f"Linked pictures were not put into the SVG: it is not valid XML in UTF-8 ({error})."] if LINKED.search(data) else []
     changes, embedded, skipped, known, room = [], set(), {}, {}, ALL_PICTURE_BYTES
-    for at, name, link in links:
+    for at, name, link, base in links:
         file = link.strip().replace("\\", "/")      # as browsers do
         if not file or file.startswith("#") or URL.match(file):
             continue
         try:
             if wide:
                 raise _Skipped("the SVG is saved as UTF-16, save it as UTF-8")
-            span = _value_span(data, at, name.encode())
+            span = _value_span(data, at, name.encode(encoding))
             if not span:
                 raise _Skipped("it is written inside a DOCTYPE entity")
             file, _, fragment = file.partition("#")
-            picture = _linked_file(folder, unquote(file.partition("?")[0]))
+            picture = _linked_file(folder, posixpath.join(base, _relative_picture_name(file)))
             if picture not in known:
                 try:
                     known[picture] = _read_picture(picture, room)
@@ -408,13 +437,37 @@ def _value_span(data, at, name):
     return None
 
 
+def _relative_picture_name(url):
+    name = unquote(url.partition("#")[0].partition("?")[0])
+    # Going by the name alone comes first: on Windows, a look at //host/share already connects to that computer.
+    if name.startswith(("/", "\\")) or os.path.splitdrive(name)[0]:
+        raise _Skipped("it is outside the folder of the SVG")
+    if "\0" in name or len(name) > 4096:
+        raise _Skipped("there is no such file")
+    return name
+
+
+def _picture_base(parent, value):
+    """Resolve an inherited XML base to a relative directory without touching the filesystem."""
+    value = value.strip().replace("\\", "/")
+    if parent is None or URL.match(value):
+        return None
+    try:
+        name = _relative_picture_name(value)
+        if not name:
+            return parent
+        directory = name if name.endswith(("/", "/.", "/..")) or name in (".", "..") else posixpath.dirname(name)
+        return posixpath.normpath(posixpath.join(parent, directory))
+    except _Skipped:
+        return None
+
+
 def _linked_file(folder, name):
     """The file a relative link leads to, in the SVG's own folder or below it. Nothing outside is even looked at."""
     outside = _Skipped("it is outside the folder of the SVG")
-    # Going by the name alone comes first: on Windows, a look at //host/share already connects to that computer.
     if name.startswith(("/", "\\")) or os.path.splitdrive(name)[0]:
         raise outside
-    if "\0" in name or len(name) > 4096:
+    if len(name) > 4096:
         raise _Skipped("there is no such file")
     file = os.path.normpath(os.path.join(folder, name))
     if not _is_inside(folder, file) or not _is_inside(folder, os.path.realpath(file)):

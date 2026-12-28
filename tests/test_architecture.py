@@ -788,6 +788,37 @@ class LinkedPictures(unittest.TestCase):
                 self.assertIn(f'href="{self.uri(content, kind)}"/>', self.stored(f'<image href="{name}"/>')[1])
         self.assertIn(self.uri(b"<svg/>", "image/svg+xml") + '#b(1,2)%22"/>', self.stored('<image href="a.svg#b(1,2)&quot;"/>')[1])
 
+    def test_namespaces_distinguish_svg_images_and_xlink_attributes(self):
+        body = ('<g xmlns:xlink="urn:metadata"><image xlink:href="metadata.png" xl:href="photo.png"/></g>'
+                '<image xlink:href="photo.png"/>'
+                '<g xmlns="urn:metadata"><image href="metadata.png"/>'
+                '<svg:feImage xl:href="photo.png"/></g>'
+                '<image xmlns="" href="metadata.png"/>')
+        text, found, warnings = self.stored(body)
+        self.assertEqual((found, warnings), (text.replace('="photo.png"/>', f'="{self.uri(self.png)}"/>'), []))
+
+    def test_xml_base_uses_the_inherited_relative_directory(self):
+        self.save("sub/photo.png", b"GIF89a")
+        self.save("sub/50% sample.png", b"GIF89a")
+        body = ('<svg xmlns="http://www.w3.org/2000/svg" xml:base="sub/">'
+                '<g xml:base="drawing.svg?v=1"><image href="photo.png"/>'
+                '<image href="50%25%20sample.png?revision=2"/></g>'
+                '<g xml:base="../"><image href="photo.png"/></g></svg>')
+        text, found, warnings = self.stored(body, whole=True)
+        gif = self.uri(b"GIF89a", "image/gif")
+        self.assertEqual(found, text.replace("photo.png", gif, 1).replace("50%25%20sample.png?revision=2", gif)
+                         .replace("photo.png", self.uri(self.png)))
+        self.assertEqual(warnings, [])
+
+    def test_nonlocal_xml_bases_leave_images_linked(self):
+        for base in ("https://example.com/art/", "//example.com/art/", "file:///art/", "/art/", "%2Fart/"):
+            with self.subTest(base=base):
+                text, found, warnings = self.stored(f'<g xml:base="{base}"><image href="photo.png"/></g>')
+                self.assertEqual((found, warnings), (text, []))
+        text, found, warnings = self.stored('<g xml:base="../"><image href="photo.png"/></g>')
+        self.assertEqual(found, text)
+        self.assertIn("outside the folder", warnings[0])
+
     def test_other_text_stays_as_it_is(self):
         for body in (f'<image href="{self.folder}/photo.png"/>', '<image href="https://example.com/photo.png"/>', '<image href=""/>',
                      '<image href="//example.com/photo.png"/>', '<image href="#photo.png"/>', '<image href="data:image/png;base64,AAAA"/>',
