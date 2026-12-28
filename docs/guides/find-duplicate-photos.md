@@ -1,19 +1,25 @@
 # Find duplicate photos
 
-Put the photos in a ZIP, folders and all, and run:
+Put your photos in a ZIP. You can keep the folders inside it.
 
 ```sh
-bin/cw run image.analyze.find-duplicates holiday.zip -o holiday-checked/
+bin/cw run image.organize.deduplicate holiday.zip -o holiday-checked/
 ```
 
 On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
-You get two files:
+The output folder contains two files.
 
 - a report with every group of copies, the one to keep, and what was skipped
 - a ZIP of the photos without their copies, untouched and under their own names
 
-Your own files are not changed or deleted.
+Your original ZIP stays intact. To compare files without making a new archive,
+use [the duplicate photo report](duplicate-photos.md).
+
+Use up to 2,000 entries and 2 GiB uncompressed. The new ZIP contains only
+readable still photos up to 100 MiB and 50 megapixels each. Check the skipped
+list for animations, encrypted entries and unreadable files. Hidden system files
+are ignored. Keep the original archive until you have reviewed the results.
 
 Copies are found by what they show, so a photo sent through a chat app, made smaller
 or saved as WebP counts as the same photo. The copy with the most pixels is kept, and

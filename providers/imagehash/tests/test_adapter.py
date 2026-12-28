@@ -178,7 +178,7 @@ class FindDuplicatesTests(unittest.TestCase):
             for name, data in files.items():
                 archive.writestr(name, data)
         request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
-            "capability": "image.analyze.find-duplicates@1", "inputs": {"photos": {"path": path}}, "settings": settings,
+            "capability": "image.organize.deduplicate@1", "inputs": {"photos": {"path": path}}, "settings": settings,
             "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
         reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
                                           capture_output=True, text=True, encoding="utf-8").stdout)
@@ -234,6 +234,21 @@ class FindDuplicatesTests(unittest.TestCase):
                                              {"file": "broken.jpg", "reason": "cannot be read"}])
         self.assertEqual(list(unique), ["a.png"])
         self.assertIn("no pictures", self.find({"notes.txt": b"hello"})[0])
+
+    def test_unsafe_and_colliding_paths_never_reach_the_output(self):
+        data = self.saved(self.scene(1))
+        for path in ("../outside.png", "/root.png", "C:/outside.png", "A.png"):
+            with self.subTest(path=path):
+                message, output = self.find({"a.png": data, path: data})
+                self.assertIsNone(output)
+                self.assertIn("path", message)
+
+    def test_animated_images_are_never_reduced_to_the_first_frame(self):
+        first = self.scene(1)
+        gif = self.saved(first, "GIF", save_all=True, append_images=[self.scene(2)])
+        report, unique = self.find({"still.png": self.saved(first), "motion.gif": gif})
+        self.assertEqual(list(unique), ["still.png"])
+        self.assertEqual(report["skipped"][0]["file"], "motion.gif")
 
     def test_the_same_zip_gives_the_same_files(self):
         photos = {f"{seed}.png": self.saved(self.scene(seed)) for seed in (5, 6)}

@@ -57,12 +57,8 @@ def perceptual_hash(inp, s, out_dir):
     return {"hashes": {"path": out, "format": "json", "props": data}}
 
 
-# Read raster images directly. Ignore documents such as EPS that could start an external renderer.
-PHOTO_FORMATS = ("JPEG", "PNG", "GIF", "BMP", "TIFF", "WEBP", "AVIF", "JPEG2000", "PPM", "TGA")
-
-
 def _photo_signature(archive, entry):
-    with archive.open(entry) as stream, Image.open(stream, formats=PHOTO_FORMATS) as source:
+    with archive.open(entry) as stream, Image.open(stream, formats=album.PHOTO_FORMATS) as source:
         if getattr(source, "n_frames", 1) != 1 or source.width * source.height > 50_000_000:
             raise ValueError("expected a single still photo up to 50 megapixels")
         image = _visible_image(source).convert("RGB")
@@ -97,11 +93,7 @@ def duplicates(inp, s, out_dir):
         raise ValueError("distance must be a whole number between 0 and 16")
     photos, skipped = [], []
     with zipfile.ZipFile(inp) as archive:
-        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
-        if len(entries) > 2000 or sum(e.file_size for e in entries) > 2 * 1024 ** 3:
-            raise ValueError("split the collection into ZIPs of at most 2,000 files and 2 GiB uncompressed")
-        if len({e.filename for e in entries}) != len(entries):
-            raise ValueError("give each photo a unique path inside the ZIP")
+        entries = album.entries(archive)
         for entry in entries:
             if entry.flag_bits & 1 or entry.file_size > 100 * 1024 ** 2:
                 skipped.append(entry.filename)
@@ -152,7 +144,7 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap == "image.analyze.duplicates":
         return {"outputs": duplicates(params["inputs"]["archive"]["path"], params.get("settings") or {}, params["output_dir"])}
-    if cap == "image.analyze.find-duplicates":
+    if cap == "image.organize.deduplicate":
         return {"outputs": find_duplicates(params["inputs"]["photos"]["path"], params.get("settings") or {},
                                            params["output_dir"])}
     if cap != "image.analyze.perceptual-hash":
@@ -163,7 +155,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": getattr(imagehash, "__version__", "5.0.3"),
-            "bindings": ["image.analyze.find-duplicates@1", "image.analyze.perceptual-hash@1", "image.analyze.duplicates@1"]}
+            "bindings": ["image.organize.deduplicate@1", "image.analyze.perceptual-hash@1", "image.analyze.duplicates@1"]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -191,7 +183,7 @@ def main():
             resp = _error(rid, "provider.unsupported", f"imagehash does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
             fix = "check that the input is a valid image"
-            if req.get("params", {}).get("capability", "").split("@")[0] == "image.analyze.duplicates":
+            if req.get("params", {}).get("capability", "").split("@")[0] in ("image.analyze.duplicates", "image.organize.deduplicate"):
                 fix = "use a ZIP of still photos with unique names and no password"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")

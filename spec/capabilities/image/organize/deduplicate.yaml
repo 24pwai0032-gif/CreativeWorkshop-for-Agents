@@ -1,6 +1,6 @@
-capability: image.analyze.find-duplicates
+capability: image.organize.deduplicate
 version: 1.0.0
-summary: Find the duplicate photos in a ZIP, also resized, recompressed or converted copies, and keep the best one of each.
+summary: Make a new ZIP with one copy of each photo and a report of the duplicates, including resized or recompressed copies.
 inputs:
   photos: { type: Archive, primary: true, description: "a ZIP of pictures; folders inside are fine" }
 outputs:
