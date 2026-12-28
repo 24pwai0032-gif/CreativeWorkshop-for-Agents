@@ -24,6 +24,7 @@ bindings:
   - document.pdf.flatten@1
   - document.pdf.decrypt@1
   - document.pdf.crop@1
+  - document.extract.annotations@1
 
 version: 0.1.2
 status: experimental
