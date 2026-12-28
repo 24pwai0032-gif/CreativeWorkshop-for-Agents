@@ -704,5 +704,84 @@ class SlicesTests(unittest.TestCase):
         self.assertEqual(*files)
 
 
+class ReliefTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def saved(self, image, name="picture.png", **options):
+        path = os.path.join(self.tmp, name)
+        image.save(path, **options)
+        return path
+
+    def relief(self, path, **settings):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "image.convert.relief@1", "inputs": {"image": {"path": path}}, "settings": settings,
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        made = reply["result"]["outputs"]["mesh"]
+        return made["props"], trimesh.load_mesh(made["path"])
+
+    @staticmethod
+    def height(mesh, x, y):
+        """The height of the front at a place given as shares of the width and height."""
+        place = mesh.bounds[0][:2] + mesh.extents[:2] * (x, y)
+        front = mesh.vertices[mesh.vertices[:, 2] > 1e-6]
+        return front[np.hypot(*(front[:, :2] - place).T).argmin()][2]
+
+    @staticmethod
+    def corners():
+        """Black, but white at the top left and gray at the bottom right."""
+        image = Image.new("L", (120, 80), 0)
+        image.paste(255, (0, 0, 60, 40))
+        image.paste(128, (60, 40, 120, 80))
+        return image
+
+    def test_bright_parts_stand_out_and_nothing_is_mirrored(self):
+        props, mesh = self.relief(self.saved(self.corners()), width=60, depth=2, base=1, smooth=0)
+        self.assertTrue(mesh.is_volume)
+        np.testing.assert_allclose(mesh.extents, (60, 40, 3), atol=0.6)
+        self.assertEqual((props["width"], props["thickest"], props["watertight"]), (60, 3, True))
+        for x, y, wanted in ((0.2, 0.8, 3), (0.8, 0.8, 1), (0.2, 0.2, 1), (0.8, 0.2, 1 + 2 * 128 / 255)):
+            self.assertAlmostEqual(self.height(mesh, x, y), wanted, delta=0.02)
+
+    def test_a_lithophane_is_thick_where_the_photo_is_dark(self):
+        _, mesh = self.relief(self.saved(self.corners()), kind="lithophane", depth=2, base=1, smooth=0)
+        self.assertAlmostEqual(self.height(mesh, 0.2, 0.8), 1, delta=0.02)
+        self.assertAlmostEqual(self.height(mesh, 0.8, 0.8), 3, delta=0.02)
+        # A middle gray lets about a fifth of the light through, not half of it.
+        self.assertAlmostEqual(self.height(mesh, 0.8, 0.2), 1 + 2 * np.log((128 / 255) ** 2.2) / np.log(0.02), delta=0.02)
+
+    def test_the_longer_side_gets_the_width_and_phone_photos_stand_upright(self):
+        photo = self.corners().convert("RGB")
+        exif = Image.Exif()
+        exif[0x0112] = 6                    # turn right to see it upright
+        props, mesh = self.relief(self.saved(photo, "phone.jpg", exif=exif, quality=95), width=90, smooth=0)
+        self.assertAlmostEqual(props["height"], 90, delta=0.01)
+        self.assertAlmostEqual(props["width"], 60, delta=1)
+        self.assertGreater(self.height(mesh, 0.8, 0.8), self.height(mesh, 0.2, 0.8) + 1)
+
+    def test_cutouts_and_fine_depth_maps(self):
+        cutout = Image.new("RGBA", (80, 80), (255, 255, 255, 0))
+        cutout.paste((200, 200, 200, 255), (20, 20, 60, 60))
+        cutout.paste((90, 90, 90, 255), (20, 20, 40, 60))
+        _, mesh = self.relief(self.saved(cutout, "cutout.png"), depth=2, base=1, smooth=0)
+        self.assertAlmostEqual(self.height(mesh, 0.05, 0.5), 1, delta=0.01)
+        self.assertAlmostEqual(self.height(mesh, 0.65, 0.5), 3, delta=0.01)
+        slope = np.tile(np.linspace(20000, 21000, 200), (50, 1)).astype(np.uint16)
+        _, mesh = self.relief(self.saved(Image.fromarray(slope), "depth.png"), depth=10, detail=200, smooth=0.5)
+        steps = {round(z, 2) for z in mesh.vertices[:, 2]}
+        self.assertGreater(len(steps), 150)         # 8 bits would leave only four
+
+    def test_invert_formats_and_refusals(self):
+        path = self.saved(self.corners())
+        _, mesh = self.relief(path, invert=True, depth=2, base=1, smooth=0, format="glb")
+        self.assertAlmostEqual(self.height(mesh, 0.2, 0.8), 1, delta=0.02)
+        self.assertIn("even brightness", self.relief(self.saved(Image.new("RGB", (50, 50), "gray"), "flat.png"))[0])
+
+
 if __name__ == "__main__":
     unittest.main()

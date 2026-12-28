@@ -10,6 +10,7 @@ import numpy as np
 import trimesh
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relief  # noqa: E402
 import slices  # noqa: E402
 
 PROVIDER = "trimesh"
@@ -495,6 +496,13 @@ def mesh_boolean(inp, s, out_dir, tool):
     return made
 
 
+def image_convert_relief(inp, s, out_dir):
+    mesh, props = relief.build(inp, s)
+    made = _export_mesh(mesh, out_dir, str(s.get("format", "stl")))
+    made["mesh"]["props"].update(props)
+    return made
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
@@ -504,6 +512,7 @@ HANDLERS = {
     "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.transform": mesh_transform,
+    "image.convert.relief": image_convert_relief,
 }
 
 
@@ -511,8 +520,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
-    others = {name: item["path"] for name, item in params["inputs"].items() if name != "mesh"}
-    return {"outputs": HANDLERS[cap](params["inputs"]["mesh"]["path"],
+    primary = "image" if cap == "image.convert.relief" else "mesh"
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != primary}
+    return {"outputs": HANDLERS[cap](params["inputs"][primary]["path"],
                                      params.get("settings") or {}, params["output_dir"], **others)}
 
 
