@@ -1678,6 +1678,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     box_color = str(s.get("box_color", "black@0.5")).strip()
     pos = s.get("position", "bottom")
     m = int(s.get("margin", 16))
+    info = _probe(inp)
     coords = {
         "top": (f"(w-text_w)/2", str(m)),
         "center": ("(w-text_w)/2", "(h-text_h)/2"),
@@ -1695,7 +1696,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     if box_color:
         parts += ["box=1", f"boxcolor={box_color}", "boxborderw=8"]
     out = os.path.join(out_dir, "video.mp4")
-    _run(["-i", inp, "-vf", _square(_probe(inp)) + "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
+    _run(["-i", inp, "-vf", _square(info) + "drawtext=" + ":".join(parts)] + _video_encode_args() + [out])
     return {"video": _video_out(out, "mp4")}
 
 
