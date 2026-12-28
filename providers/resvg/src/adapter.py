@@ -34,6 +34,36 @@ def _run_usvg(args):
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout).strip()
         raise RuntimeError(f"usvg failed (exit {proc.returncode}): {msg[-400:]}")
+    return proc
+
+
+# usvg knows only the first of each. The others look like it, or come with Linux systems.
+GENERIC_FONTS = {
+    "serif": ("Times New Roman", "Liberation Serif", "Tinos", "Times", "Noto Serif", "DejaVu Serif", "FreeSerif"),
+    "sans-serif": ("Arial", "Liberation Sans", "Arimo", "Helvetica", "Noto Sans", "DejaVu Sans", "FreeSans"),
+    "monospace": ("Courier New", "Liberation Mono", "Cousine", "Menlo", "Noto Sans Mono", "DejaVu Sans Mono", "FreeMono"),
+}
+
+
+def _outline_text(inp, out, args=(), default_font="serif"):
+    """Turn the text into shapes. usvg drops text whose font is not installed, so give it one that is."""
+    # usvg takes the serif font for any other that is missing, without a word. An impossible name makes it tell.
+    default = "?" if default_font in GENERIC_FONTS else default_font
+    proc = _run_usvg(["--font-family", default, "--serif-family", "?", *args, inp, out])
+    missing = list(dict.fromkeys(re.findall(r"No match for '(.*)' font-family", proc.stderr)))
+    if not missing:
+        return []
+    listed = _run_usvg(["--list-fonts", inp, out]).stdout
+    installed = dict.fromkeys(re.findall(r"'([^']+) \([^()']*\)'", listed))
+    if not installed:
+        raise ValueError("this SVG has text, but no font is installed on this computer to draw it with")
+    fonts = {kind: next((name for name in names if name in installed), None) for kind, names in GENERIC_FONTS.items()}
+    fonts["serif"] = fonts["serif"] or fonts["sans-serif"] or next(iter(installed))
+    for kind, name in fonts.items():
+        args = [*args, f"--{kind}-family", name or fonts["serif"]]
+    _run_usvg(["--font-family", fonts.get(default_font) or default_font, *args, inp, out])
+    # A kind of font, such as serif, has no quotes. Any font of that kind will do.
+    return [f"Font not installed, another one is used: {names}" for names in missing if '"' in names and names != '"?"']
 
 
 def _check_size(inp, width, height, zoom, out_dir):
@@ -112,23 +142,26 @@ def render_raster(inp, s, out_dir):
 def svg_normalize(inp, s, out_dir):
     indent = int(s.get("indent", 2))
     out = os.path.join(out_dir, "normalized.svg")
-    args = ["--indent", str(indent) if indent > 0 else "none", inp, out]
-    _run_usvg(args)
+    warnings = _outline_text(inp, out, ["--indent", str(indent) if indent > 0 else "none"])
     with open(out, encoding="utf-8") as f:
         svg = f.read()
-    return {"vector": {"path": out, "format": "svg",
-                       "props": {"paths": svg.count("<path"), "bytes": os.path.getsize(out), "format": "svg"}}}
+    props = {"paths": svg.count("<path"), "bytes": os.path.getsize(out), "format": "svg"}
+    if warnings:
+        props["warnings"] = warnings
+    return {"vector": {"path": out, "format": "svg", "props": props}}
 
 
 def text_to_path(inp, s, out_dir):
     default_font = str(s.get("default_font", "sans-serif")).strip() or "sans-serif"
     out = os.path.join(out_dir, "outlined.svg")
-    _run_usvg(["--font-family", default_font, inp, out])
+    warnings = _outline_text(inp, out, default_font=default_font)
     with open(out, encoding="utf-8") as f:
         svg = f.read()
-    return {"vector": {"path": out, "format": "svg",
-                       "props": {"paths": svg.count("<path"), "remaining_text_nodes": svg.count("<text"),
-                                 "bytes": os.path.getsize(out), "format": "svg"}}}
+    props = {"paths": svg.count("<path"), "remaining_text_nodes": svg.count("<text"),
+             "bytes": os.path.getsize(out), "format": "svg"}
+    if warnings:
+        props["warnings"] = warnings
+    return {"vector": {"path": out, "format": "svg", "props": props}}
 
 
 HANDLERS = {

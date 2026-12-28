@@ -55,6 +55,43 @@ class ResvgTests(unittest.TestCase):
         }})[0]
         self.assertIn("131072x131072", res["error"]["message"])
 
+    def outline(self, font, capability="vector.text.to-path", **settings):
+        """Convert an SVG with one word."""
+        svg = os.path.join(self.tmp, "text.svg")
+        with open(svg, "w", encoding="utf-8") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text y="40" font-size="30"{font}>Out</text></svg>')
+        res = self.call({"method": "invoke", "params": {"capability": capability + "@1", "settings": settings,
+                         "inputs": {"vector": {"path": svg, "format": "svg"}}, "output_dir": self.tmp}})[0]
+        if "error" in res:
+            return res["error"]["message"], None
+        output = res["result"]["outputs"]["vector"]
+        with open(output["path"], encoding="utf-8") as f:
+            return f.read(), output["props"]
+
+    def test_text_in_a_font_that_is_not_installed_is_kept(self):
+        for capability in ("vector.text.to-path", "vector.svg.normalize"):
+            for font in ("", ' font-family="sans-serif"', ' font-family="monospace"', ' font-family="fantasy"', ' font-family="No Such Font"',
+                         ' font-family="No Such Font, serif"'):
+                with self.subTest(capability=capability, font=font):
+                    svg, props = self.outline(font, capability)
+                    if props is None:       # a computer without any font
+                        self.assertIn("no font is installed", svg)
+                        continue
+                    self.assertEqual(props["paths"], 1)
+                    self.assertGreater(len(svg), 500)
+                    warnings = props.get("warnings", [])
+                    self.assertEqual(any("No Such Font" in warning for warning in warnings), "No Such" in font)
+                    self.assertEqual(len(warnings), int("No Such" in font))
+
+    def test_the_default_font_can_be_a_kind_of_font(self):
+        for kind in ("sans-serif", "monospace", "serif"):
+            by_default, props = self.outline("", default_font=kind)
+            if props is not None:
+                self.assertEqual(by_default, self.outline(f' font-family="{kind}"')[0])
+        _, props = self.outline("", default_font="No Such Font")
+        if props is not None:
+            self.assertEqual((props["paths"], props["warnings"]), (1, ['Font not installed, another one is used: "No Such Font"']))
+
     def test_render_reports_unavailable_relative_images_in_the_reply(self):
         present = os.path.join(self.tmp, "ok image.png")
         shutil.copyfile(os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"), present)
