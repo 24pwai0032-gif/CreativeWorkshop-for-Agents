@@ -1255,18 +1255,27 @@ def video_effects_camera_move(inp, s, out_dir, *, image_input=False):
     return {"video": _video_out(out, "mp4")}
 
 
+def _track_end(inp, track, out_dir):
+    """When one track of a video ends, in seconds. The length in the header is that of the longest track."""
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        alone = os.path.join(stage, "track.mkv")
+        _run(["-i", inp, "-map", track, "-c", "copy", alone])
+        return _probe(alone)["duration"]
+
+
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))
     info = _probe(inp)
-    dur = info["duration"]
+    picture_end = sound_end = info["duration"]
+    if fo > 0 and info["has_audio"]:
+        picture_end, sound_end = _track_end(inp, "0:V:0", out_dir), _track_end(inp, "0:a:0", out_dir)
     vf, af = [], []
     if fi > 0:
         vf.append(f"fade=t=in:st=0:d={fi}")
         af.append(f"afade=t=in:st=0:d={fi}")
     if fo > 0:
-        st = max(0.0, dur - fo)
-        vf.append(f"fade=t=out:st={st:.4f}:d={fo}")
-        af.append(f"afade=t=out:st={st:.4f}:d={fo}")
+        vf.append(f"fade=t=out:st={max(0.0, picture_end - fo):.4f}:d={fo}")
+        af.append(f"afade=t=out:st={max(0.0, sound_end - fo):.4f}:d={fo}")
     out = os.path.join(out_dir, "video.mp4")
     args = ["-i", inp]
     if vf:
