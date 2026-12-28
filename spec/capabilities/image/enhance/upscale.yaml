@@ -1,6 +1,6 @@
 capability: image.enhance.upscale
 version: 1.0.0
-summary: Make a picture 2 to 4 times bigger with an AI model that adds plausible detail instead of the blur of an ordinary resize.
+summary: Upscale a picture 2 to 4 times, enlarging it to a higher resolution with an AI model that adds plausible detail instead of the blur of an ordinary resize.
 inputs:
   image: { type: Image, primary: true }
 outputs:
