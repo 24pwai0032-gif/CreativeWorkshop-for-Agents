@@ -2513,6 +2513,71 @@ def video_composite_overlay(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+REVERSE_BYTES = 300_000_000     # reversing holds every picture in memory, so long videos go piece by piece
+
+
+def _reversed_picture(inp, info, folder):
+    """The picture played backwards, as a lossless file next to a lossless copy of it forwards."""
+    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    width, height = _shown_width(info) or 320, info["height"] or 240
+    frames = max(8, min(600, REVERSE_BYTES // max(1, width * height * 3 // 2)))
+    exact = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p"]
+    look = f"{_sdr(info)}{_square(info)}fps={fps:g}:start_time=0,crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
+    _run(["-i", inp, "-map", "0:V:0", "-vf", look, *exact, "-g", "1", "-f", "segment",
+          "-segment_time", f"{(frames - 0.5) / fps:.6f}", "-reset_timestamps", "1", os.path.join(folder, "a%05d.mkv")],
+         even_frame=False)
+    pieces = sorted(name for name in os.listdir(folder) if re.fullmatch(r"a\d+\.mkv", name))
+    for name in pieces:
+        _run(["-i", os.path.join(folder, name), "-vf", "reverse", *exact, "-g", "1", os.path.join(folder, "r" + name)],
+             even_frame=False)
+    for listing, names in (("forward.txt", pieces), ("backward.txt", ["r" + name for name in reversed(pieces)])):
+        with open(os.path.join(folder, listing), "w", encoding="utf-8") as f:
+            f.writelines(f"file '{name}'\n" for name in names)
+    return fps
+
+
+def video_timeline_reverse(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture to play backwards", "choose a video")
+    boomerang, times = str(s.get("mode", "reverse")) == "boomerang", int(s.get("repeat", 1))
+    sound = info["has_audio"] and str(s.get("sound", "reverse")) == "reverse"
+    out = os.path.join(out_dir, "video.mp4")
+    with tempfile.TemporaryDirectory(dir=out_dir) as folder:
+        fps = _reversed_picture(inp, info, folder)
+        order = ["-f", "concat", "-safe", "0", "-i"]
+        args = [*order, os.path.join(folder, "forward.txt"), *order, os.path.join(folder, "backward.txt")]
+        if sound:
+            args += ["-i", inp]
+        # Both turning points would show twice, so the way back leaves out its first and its last picture.
+        count = int(re.findall(r"frame=\s*(\d+)", _run([*order, os.path.join(folder, "backward.txt"), "-map", "0:v",
+                                                       "-c", "copy", "-f", "null", "-"]))[-1])
+        if boomerang and count < 3:
+            raise Stop("video.too-short", "a boomerang needs at least three pictures", "choose a longer video")
+        length = count / fps
+        if boomerang:
+            graph = [f"[0:v]setpts=N/{fps:g}/TB[go]",
+                     f"[1:v]trim=start_frame=1:end_frame={count - 1},setpts=N/{fps:g}/TB[back]", "[go][back]concat=n=2:v=1[p]"]
+            back = (count - 2) / fps
+        else:
+            graph = [f"[1:v]setpts=N/{fps:g}/TB[p]"]
+        if sound:
+            whole = f"[2:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f}"
+            if boomerang:
+                graph += [f"{whole},asplit[s][t]", f"[t]areverse,atrim=start={1 / fps:.6f},asetpts=PTS-STARTPTS,"
+                          f"atrim=end={back:.6f}[u]", "[s][u]concat=n=2:v=0:a=1[q]"]
+            else:
+                graph += [f"{whole},areverse[q]"]
+        turn = out if times == 1 else os.path.join(folder, "turn.mkv")
+        encode = _video_encode_args("mp4") if times == 1 else ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
+                                                                "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
+        _run([*args, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
+              "-r", f"{fps:g}", *encode, turn], even_frame=False)
+        if times > 1:
+            _run(["-stream_loop", str(times - 1), "-i", turn, *_video_encode_args("mp4"), out], even_frame=False)
+    return {"video": _video_out(out, "mp4")}
+
+
 CAPTION_FONT = "Poppins ExtraBold"
 
 
@@ -3915,6 +3980,7 @@ HANDLERS = {
     "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.loop": ("video", video_timeline_loop),
+    "video.timeline.reverse": ("video", video_timeline_reverse),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.split-scenes": ("video", video_timeline_split_scenes),

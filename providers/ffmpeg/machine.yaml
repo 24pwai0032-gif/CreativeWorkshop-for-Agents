@@ -106,6 +106,7 @@ bindings:
   - video.timeline.speed-ramp@1
   - video.timeline.concat@1
   - video.timeline.loop@1
+  - video.timeline.reverse@1
   - video.timeline.replace-range@1
   - video.timeline.cut-out@1
   - video.timeline.split@1
