@@ -7,7 +7,6 @@ import json
 import math
 
 PRESETS = ("impact", "bullet-time", "flash-in", "flash-out", "ramp-up", "ramp-down", "custom")
-EASINGS = ("linear", "ease-in", "ease-out", "ease-in-out")
 MIN_SPEED = 0.1
 MAX_SPEED = 8.0
 MAX_KEYS = 32
@@ -65,6 +64,10 @@ def read_keyframes(value, duration):
 def _clamp_points(points, duration):
     cleaned = []
     for t, speed in points:
+        # Keep the last key clamped to the start and the first clamped to
+        # the end. Recovery beyond the clip must not replace a slow endpoint.
+        if cleaned and cleaned[-1][0] == duration:
+            break
         t = min(duration, max(0.0, t))
         speed = min(MAX_SPEED, max(MIN_SPEED, speed))
         if cleaned and t <= cleaned[-1][0] + 1e-9:
@@ -82,7 +85,7 @@ def curve(preset, strength, focus, duration, easing, keyframes=None):
     """Return (points, easing) for a preset. points are (source seconds, speed)."""
     s = float(strength)
     d = float(duration)
-    f = min(1.0, max(0.0, float(focus))) * d
+    f = focus * d
     chosen = easing or "ease-in-out"
 
     if preset == "custom":
@@ -103,7 +106,7 @@ def curve(preset, strength, focus, duration, easing, keyframes=None):
         return _clamp_points(points, d), easing or "linear"
 
     if preset == "bullet-time":
-        slow = max(MIN_SPEED, 0.55 - 0.4 * s)
+        slow = 1 - 0.85 * s
         span = 0.32 * d
         points = [
             (0.0, 1.0),
@@ -127,7 +130,7 @@ def curve(preset, strength, focus, duration, easing, keyframes=None):
 
     if preset == "ramp-down":
         start = 1 + 1.0 * s
-        end = max(0.2, 0.65 - 0.4 * s)
+        end = 1 - 0.75 * s
         return _clamp_points([(0.0, start), (d, end)], d), chosen
 
     raise ValueError(f"unknown preset {preset!r}")

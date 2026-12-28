@@ -2491,6 +2491,25 @@ class SpeedRampTests(unittest.TestCase):
         self.assertGreater(early["props"]["duration"], 2.2)
         self.assertGreater(late["props"]["duration"], 2.2)
 
+    def test_focus_at_either_endpoint_retains_the_slow_key(self):
+        for focus in (0, 1):
+            for preset, speed in (("bullet-time", 0.15), ("impact", 0.25)):
+                with self.subTest(preset=preset, focus=focus):
+                    points, easing = speed_ramp.curve(preset, 1, focus, 4, None)
+                    self.assertAlmostEqual(speed_ramp.speed_at(points, easing, 4 * focus), speed)
+            video = self.render(self.silent, preset="bullet-time", strength=1, focus=focus)
+            self.assertGreater(self.video_duration(video["path"]), 2.3)
+
+    def test_zero_strength_preserves_normal_speed(self):
+        for preset in speed_ramp.PRESETS:
+            if preset != "custom":
+                with self.subTest(preset=preset):
+                    points, _ = speed_ramp.curve(preset, 0, 0.5, 4, None)
+                    self.assertTrue(all(speed == 1 for _, speed in points), points)
+        for preset in ("bullet-time", "ramp-down"):
+            video = self.render(self.silent, preset=preset, strength=0)
+            self.assertAlmostEqual(self.video_duration(video["path"]), 2, delta=0.04)
+
     def test_custom_half_speed_doubles_the_length_from_a_list_or_json(self):
         keys = [{"t": 0, "speed": 0.5}, {"t": 2, "speed": 0.5}]
         listed = self.render(preset="custom", keyframes=keys)
@@ -2567,9 +2586,9 @@ class SpeedRampTests(unittest.TestCase):
         self.assertEqual(self.error_code(self.tone, preset="ramp-up",
                                          keyframes=[{"t": 0, "speed": 1}, {"t": 1, "speed": 1}]),
                          "video.speed-ramp-keyframes")
-        self.assertEqual(self.error_code(self.tone, preset="impact", strength=2), "video.speed-ramp-setting")
-        self.assertEqual(self.error_code(self.tone, preset="bullet-time", focus=1.5), "video.speed-ramp-setting")
-        self.assertEqual(self.error_code(self.tone, preset="spin"), "video.speed-ramp-preset")
+        self.assertEqual(self.error_code(self.tone, preset="custom",
+                                         keyframes=[{"t": 0, "speed": True}, {"t": 1, "speed": 1}]),
+                         "video.speed-ramp-keyframes")
 
     def test_contract_lists_presets_and_settings(self):
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ADAPTER))))

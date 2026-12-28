@@ -2559,34 +2559,13 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         return {"video": _video_out(out, fmt)}
 
 
-def _ramp_number(settings, key, default, low, high):
-    if key not in settings or settings[key] is None:
-        return default
-    value = settings[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise Stop("video.speed-ramp-setting", f"{key} must be a number", f"Give {key} a number from {low:g} to {high:g}")
-    if not low <= value <= high:
-        raise Stop("video.speed-ramp-setting", f"{key} must be from {low:g} to {high:g}, got {value!r}",
-                   f"Give {key} a number from {low:g} to {high:g}")
-    return float(value)
-
-
 def video_timeline_speed_ramp(inp, s, out_dir):
     preset = s.get("preset", "impact")
-    if preset not in ramps.PRESETS:
-        raise Stop("video.speed-ramp-preset", f"Unknown speed ramp {preset!r}",
-                   "Use one of: " + ", ".join(ramps.PRESETS))
     easing = s.get("easing")
-    if easing is not None and easing not in ramps.EASINGS:
-        raise Stop("video.speed-ramp-easing", f"Unknown easing {easing!r}",
-                   "Use one of: " + ", ".join(ramps.EASINGS))
-    strength = _ramp_number(s, "strength", 0.5, 0, 1)
-    focus = _ramp_number(s, "focus", 0.5, 0, 1)
-    fps = _ramp_number(s, "fps", None, 1, 120)
+    strength = s.get("strength", 0.5)
+    focus = s.get("focus", 0.5)
+    fps = s.get("fps")
     preserve_audio = s.get("preserve_audio", True)
-    if not isinstance(preserve_audio, bool):
-        raise Stop("video.speed-ramp-setting", "preserve_audio must be true or false",
-                   "Use true or false")
 
     if not os.path.isfile(inp):
         raise Stop("video.missing-picture", "No such file", "Choose a video")

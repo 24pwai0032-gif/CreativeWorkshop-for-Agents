@@ -23,7 +23,7 @@ settings:
     minimum: 0
     maximum: 1
     default: 0.5
-    description: how far the speeds move away from normal, from 0 (almost unchanged) to 1 (the full ramp)
+    description: how far preset speeds move away from normal, from 0 (normal speed) to 1 (the full ramp). Custom keyframes set their own speeds.
   focus:
     type: number
     minimum: 0
