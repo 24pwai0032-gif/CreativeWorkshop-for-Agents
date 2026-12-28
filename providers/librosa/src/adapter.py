@@ -1,4 +1,4 @@
-"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, and pitch analysis."""
+"""librosa provider: speaks provider-protocol@1 for beat, tempo and pitch analysis, and for matching two recordings."""
 import json
 import os
 import subprocess
@@ -11,6 +11,9 @@ import imageio_ffmpeg
 import librosa
 import numpy as np
 import soundfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import mic_sync  # noqa: E402
 
 PROVIDER = "librosa"
 
@@ -98,10 +101,15 @@ HANDLERS = {
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
 }
+VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
 
 
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap in VIDEO_HANDLERS:
+        inputs = params["inputs"]
+        return {"outputs": VIDEO_HANDLERS[cap](inputs["video"]["path"], inputs["audio"]["path"],
+                                               params["settings"], params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     return {"outputs": HANDLERS[cap](params["inputs"]["audio"]["path"],
@@ -110,7 +118,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": librosa.__version__,
-            "bindings": [f"{k}@1" for k in HANDLERS]}
+            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS)]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -134,6 +142,8 @@ def main():
                 resp = _error(rid, "protocol.unknown-method", f"unknown method {req.get('method')!r}", "use describe or invoke")
             else:
                 resp = {"jsonrpc": "2.0", "id": rid, "result": method(req.get("params") or {})}
+        except mic_sync.Stop as exc:
+            resp = _error(rid, exc.code, str(exc), exc.fix)
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"librosa does not implement {exc}", "check machine.yaml bindings")
         except Exception as exc:
