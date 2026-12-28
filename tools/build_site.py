@@ -1,4 +1,4 @@
-"""Build the search index, static CLI reference, job pages and sitemap.
+"""Build the search index, static CLI reference, job pages, sitemap and plain text directory.
 
     .venv/bin/python tools/build_site.py
 
@@ -192,13 +192,13 @@ def main(jobs=None):
     counts = {s: sum(1 for e in out if e["status"] == s) for s in ("working", "mapped", "gap")}
     projects = len({u.get("implementation") for u in research.get("utilities", [])
                     if u.get("implementation") not in (None, "recipe")})
-    write_reference(out, contracts)
+    write_reference(out, contracts, jobs)
     write_jobs(jobs, items, contracts)
     write_stats(len(out), counts["working"], len({e["domain"] for e in out}), projects)
     print(f"✓ {len(out)} utilities · {counts['working']} working · {counts['mapped']} mapped · {counts['gap']} gaps")
 
 
-def utility(item, contract, command=None):
+def utility(item, contract, command=None, guides=()):
     """One utility as HTML: names, file types, summary and settings. Job pages add a command and explain each setting."""
     uid = item["id"]
     flags = [f'<li><code>--{escape(name.replace("_", "-"))}</code> {escape(port["type"])} file '
@@ -223,6 +223,8 @@ def utility(item, contract, command=None):
         if item.get("recipe"):
             html.append(f'<p>A recipe with fixed settings. <a href="{REPO}/blob/main/{escape(contract["source"])}">'
                         'See its steps</a>.</p>')
+    for guide in guides:
+        html.append(f'<p><a href="jobs/{escape(guide["slug"])}.html">{escape(guide["title"])}</a></p>')
     if flags:
         html.append("<ul>" + "".join(flags) + "</ul>")
     return "\n".join([*html, "</article>"])
@@ -244,7 +246,12 @@ def page_template(name, current, prefix=""):
     return template
 
 
-def write_reference(items, contracts):
+def write_reference(items, contracts, jobs):
+    guides = {}
+    for group in jobs.values():
+        for job in group:
+            for uid in job["tools"]:
+                guides.setdefault(uid, []).append(job)
     groups = {}
     for item in items:
         if item["status"] == "working":
@@ -253,7 +260,7 @@ def write_reference(items, contracts):
     for domain, entries in groups.items():
         sections.append(f'<section id="{escape(domain)}"><h2>{escape(entries[0]["domainLabel"])}</h2>')
         for item in entries:
-            sections.append(utility(item, contracts[item["id"]]))
+            sections.append(utility(item, contracts[item["id"]], guides=guides.get(item["id"], ())))
         sections.append('<a class="back" href="#reference">Back to media types</a></section>')
     links = " ".join(f'<a href="#{escape(d)}">{escape(entries[0]["domainLabel"])}</a>'
                      for d, entries in groups.items())
@@ -328,7 +335,8 @@ def write_jobs(jobs, items, contracts):
     template = page_template("job", "jobs/", "../")
 
     def write(name, title, description, body):
-        values = {"title": escape(f"{title} · CreativeWorkshop"), "description": escape(description),
+        values = {"type": "CollectionPage" if name == "index.html" else "TechArticle",
+                  "title": escape(f"{title} | CreativeWorkshop"), "description": escape(description),
                   "url": SITE + "jobs/" + name.replace("index.html", ""), "heading": escape(title), "body": body}
         page = re.sub(r"\{\{ (\w+) \}\}", lambda match: values[match[1]], template)
         (folder / name).write_text(page, encoding="utf-8")
@@ -339,30 +347,41 @@ def write_jobs(jobs, items, contracts):
             for job in entries) + "</ul>"
 
     by_slug = {job["slug"]: job for group in jobs.values() for job in group}
-    for kind, group in jobs.items():
+    for group in jobs.values():
         for job in group:
             text = re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(job["text"]))
             write(job["slug"] + ".html", job["title"], job["description"], f"""
-<p>{text}</p>
-<p>Tools download the first time you use them, then run on your computer. They do not upload your file.</p>
-<h2>Ask your AI assistant</h2>
+<p itemprop="description">{text}</p>
+<h2>Ask your AI agent</h2>
+<p>Once you’ve <a href="{REPO}#get-started">set up CreativeWorkshop</a>, give Claude Code, Codex or another local agent the file path and a request like one of these.</p>
 <ul class="say">{"".join(f"<li>“{escape(line)}”</li>" for line in job["say"])}</ul>
-<p>This works with an assistant that can run commands on your computer, such as Claude Code or Cursor. The first time, give it this:</p>
-<div class="code-box"><pre><code>From now on, use {REPO} as my creative toolbox. Set it up and follow its AGENTS.md, so it is always ready.</code></pre></div>
-<h2>Or run it yourself</h2>
-<p>After <a href="{REPO}#for-developers-and-ai-agent-power-users">setup</a>, put your own file in place of the example. On Windows, use <code>bin\\cw.cmd</code>. The result is saved next to your file, which stays as it was.</p>
+<h2>Run it on your computer</h2>
+<p>Follow the <a href="{REPO}#from-the-command-line">command line setup</a>, then replace the sample filename with yours. On Windows, use <code>bin\\cw.cmd</code> in place of <code>bin/cw</code>. The tool downloads on first use and saves a new file next to the original.</p>
 {"".join(utility(items[uid], contracts[uid], f"bin/cw run {uid} {example}") for uid, example in job["tools"].items())}
-<h2>Related jobs</h2>
+<h2>Related guides</h2>
 {links(by_slug[slug] for slug in job["related"])}
-<p><a href="./">All common jobs</a> · <a href="../">Search all tools</a></p>""")
+<p><a href="./">All guides</a> · <a href="../">Search all tools</a></p>""")
 
     nav = " ".join(f'<a href="#{kind.lower()}">{escape(kind)}</a>' for kind in jobs)
-    write("index.html", "Common jobs for images, video, audio and PDF",
-          "Pick a job to see what it does, its limits, what to ask an AI assistant and the command to run. "
-          "The tools run on your own computer.", f"""
-<p>Pick a job to see what it does, its limits and how to run it. Looking for something else? <a href="../">Search all tools</a>.</p>
+    write("index.html", "Guides for image, video, audio and PDF editing",
+          "Follow CreativeWorkshop examples for editing files on your computer. Each guide includes a prompt for your AI agent, commands and practical limits.", f"""
+<p itemprop="description">Pick a task to see what works best, what to watch for and how to do it with an AI agent or a command. <a href="../">Search all tools</a>.</p>
 <nav aria-label="Media types">{nav}</nav>
 """ + "\n".join(f'<section id="{kind.lower()}"><h2>{escape(kind)}</h2>{links(group)}</section>' for kind, group in jobs.items()))
+
+    directory = [
+        "# CreativeWorkshop", "",
+        "> Free, open-source tools for editing local files on macOS, Windows and Linux. "
+        "Use an agent that can run commands, connect an MCP client or run the commands yourself.", "",
+        "## Using CreativeWorkshop", "",
+        f"- [Tool catalog]({SITE})",
+        f"- [Setup and first example]({REPO}#get-started)",
+        f"- [MCP server setup]({REPO}/blob/main/interfaces/interface-mcp/README.md)",
+        f"- [Working tools, file types and settings]({SITE}reference.html)", "",
+        "## Guides", "",
+        *(f'- [{job["title"]}]({SITE}jobs/{slug}.html)' for slug, job in by_slug.items()),
+    ]
+    (site / "llms.txt").write_text("\n".join(directory) + "\n", encoding="utf-8")
 
     urls = [SITE, SITE + "reference.html", SITE + "jobs/", *(f"{SITE}jobs/{slug}.html" for slug in by_slug)]
     (site / "sitemap.xml").write_text(

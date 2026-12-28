@@ -85,7 +85,7 @@
     const command = password || !runnable ? "describe " + id : "run " + id + " " + file + extraFlags + settings;
     const note = password
       ? "Review the settings, then use <code>run</code> with your PDF and your own passwords. The defaults are public."
-      : !runnable ? "Check the input type and settings before running this utility."
+      : !runnable ? "Check the input type and settings before running this tool."
       : 'Replace ' + filenames.join(" and ") + (extra.length ? ' with your files.' : ' with your file.') +
         ' <a href="reference.html#' + esc(id) + '">View settings</a>';
     if (mode === "ai") {
@@ -115,9 +115,9 @@
   }
 
   function detail(item) {
-    if (item.status === "mapped") return 'An implementation has been identified. <a href="' +
+    if (item.status === "mapped") return 'We’ve found a project that can do this. <a href="' +
       REPO + '/blob/main/CONTRIBUTING.md">Help build it</a> · <a href="' + REPO + '/blob/main/docs/research/coverage.md">Read the research</a>';
-    if (item.status === "gap") return 'We’re looking for an open-source implementation. <a href="' +
+    if (item.status === "gap") return 'Know an open-source project that can do this? <a href="' +
       REPO + '/issues/new?template=tool-suggestion.yml">Suggest a tool</a>';
     const spec = runSpec(item);
     const modes = Object.entries(MODES).map(([id, label]) =>
@@ -130,24 +130,38 @@
 
   const state = { task: "all", domain: "all", status: "all" };
 
+  function highlight(container, text, matches) {
+    if (!matches) {
+      container.textContent = text;
+      return;
+    }
+    for (const word of text.split(/([a-z0-9]+)/i)) {
+      if (!matches(word)) {
+        container.append(word);
+        continue;
+      }
+      const mark = document.createElement("mark");
+      mark.textContent = word;
+      container.append(mark);
+    }
+  }
+
   function card(item, matches, openIds) {
-    const highlight = text => matches
-      ? text.split(/([a-z0-9]+)/i).map(word => matches(word) ? `<mark>${esc(word)}</mark>` : esc(word)).join("")
-      : esc(text);
-    const io = item.input || item.output ? esc(item.input || "Any") + " → " + esc(item.output || "Any") : "";
-    return `<li><details class="result" data-id="${esc(item.id)}" ${openIds.has(item.id) ? "open" : ""}>
-      <summary>
-        <span class="row">
-          <span class="title">${highlight(item.title)}</span>
-          <span class="badge ${item.status}">${STATUS[item.status]}</span>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-        </span>
-        <span class="summary">${highlight(item.summary)}</span>
-        <span class="meta"><code>${esc(item.id)}</code><span class="io">${io}</span>
-          ${item.recipe ? '<span class="pill-tag">recipe</span>' : ""}</span>
-      </summary>
-      <div class="detail"></div>
-    </details></li>`;
+    const row = $("result-card").content.firstElementChild.cloneNode(true);
+    const details = row.querySelector("details");
+    details.dataset.id = item.id;
+    details.open = openIds.has(item.id);
+    highlight(row.querySelector(".title"), item.title, matches);
+    highlight(row.querySelector(".summary"), item.summary, matches);
+    const badge = row.querySelector(".badge");
+    badge.classList.add(item.status);
+    badge.textContent = STATUS[item.status];
+    row.querySelector("code").textContent = item.id;
+    if (item.input || item.output) {
+      row.querySelector(".io").textContent = (item.input || "Any") + " → " + (item.output || "Any");
+    }
+    row.querySelector(".pill-tag").hidden = !item.recipe;
+    return row;
   }
 
   function matchesStatus(item) {
@@ -158,7 +172,9 @@
 
   function renderTaskBrowse() {
     const counts = new Map();
-    for (const u of state.all) counts.set(u.task, (counts.get(u.task) || 0) + 1);
+    for (const u of state.all) {
+      if (u.status === "working") counts.set(u.task, (counts.get(u.task) || 0) + 1);
+    }
     $("task-grid").innerHTML = TASKS.filter((t) => counts.get(t.id)).map((t) =>
       "<button type=\"button\" class=\"task-card\" data-task=\"" + esc(t.id) + "\">" +
       "<span class=\"task-top\"><span class=\"task-name\">" + esc(t.label) + "</span><span class=\"task-n\">" + counts.get(t.id) + "</span></span>" +
@@ -166,16 +182,30 @@
     ).join("");
   }
 
+  function mediaButton(id, label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.domain = id;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", MEDIA[id]?.[1] || MORE_ICONS[id] || MORE_ICONS.media);
+    svg.append(path);
+    button.append(svg, MEDIA[id]?.[0] || label);
+    return button;
+  }
+
   function renderDomains(choices) {
     const main = choices.filter(([id]) => Object.hasOwn(MEDIA, id));
     const extra = choices.filter(([id]) => !Object.hasOwn(MEDIA, id));
     const bar = $("domains");
     const focused = bar.contains(document.activeElement);
-    bar.innerHTML = main.map(([id]) => {
-      const [label, path] = MEDIA[id];
-      return `<button type="button" data-domain="${id}" aria-pressed="${state.domain === id}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>${label}</button>`;
-    }).join("");
+    bar.replaceChildren(...main.map(([id, label]) => {
+      const button = mediaButton(id, label);
+      button.setAttribute("aria-pressed", state.domain === id);
+      return button;
+    }));
     if (extra.length) {
       const select = document.createElement("select");
       select.setAttribute("aria-label", "More media types");
@@ -245,7 +275,7 @@
 
   function more() {
     const batch = shown.slice(rendered, rendered + 24);
-    results.insertAdjacentHTML("beforeend", batch.map(r => card(r.item, matches, openIds)).join(""));
+    results.append(...batch.map(r => card(r.item, matches, openIds)));
     rendered += batch.length;
     $("more").hidden = rendered === shown.length;
     $("more").textContent = "Show more (" + (shown.length - rendered) + " remaining)";
@@ -290,7 +320,7 @@
     if (state.status === "coming") parts.push("Coming");
 
     const scope = parts.length ? " in " + parts.join(" · ") : "";
-    $("count").textContent = shown.length + (shown.length === 1 ? " utility" : " utilities") +
+    $("count").textContent = shown.length + (shown.length === 1 ? " tool" : " tools") +
       (query ? " for \u201C" + query + "\u201D" : "") + scope;
 
     results.replaceChildren();
@@ -298,7 +328,7 @@
     more();
     if (!shown.length) {
       results.innerHTML = '<li class="empty">Try another search or reset your filters. <a href="' +
-        REPO + '/issues/new?template=utility-request.yml">Request a utility</a></li>';
+        REPO + '/issues/new?template=utility-request.yml">Request a tool</a></li>';
     }
   }
 
@@ -359,12 +389,7 @@
     $("toolbar").hidden = false;
     $("filters").hidden = false;
     $("filter-toggle").onclick = event => showFilters(event.currentTarget.getAttribute("aria-expanded") !== "true");
-    $("media-list").innerHTML = state.labels.map(([id, label]) => {
-      const path = MEDIA[id]?.[1] || MORE_ICONS[id] || MORE_ICONS.media;
-      return `<button type="button" data-domain="${esc(id)}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
-        ${esc(MEDIA[id]?.[0] || label)}</button>`;
-    }).join("");
+    $("media-list").replaceChildren(...state.labels.map(([id, label]) => mediaButton(id, label)));
     $("media-list").onclick = event => {
       const button = event.target.closest("button");
       if (!button) return;
@@ -395,7 +420,7 @@
     $("task-grid").addEventListener("click", function (e) {
       const btn = e.target.closest("button[data-task]");
       if (!btn) return;
-      browse(btn.dataset.task, "all");
+      browse(btn.dataset.task, "working");
     });
     for (const link of [$("browse"), $("browse-working")]) {
       link.onclick = event => {
@@ -476,8 +501,8 @@
     })
     .then(setup)
     .catch(() => {
-      const retryUrl = esc(location.pathname + location.search + location.hash);
-      $("stats").innerHTML = 'Search could not load. <a id="retry" href="' + retryUrl + '">Retry</a> or <a href="reference.html">browse all tools</a>.';
+      $("stats").innerHTML = 'Search could not load. <a id="retry" href="">Retry</a> or <a href="reference.html">browse all tools</a>.';
+      $("retry").setAttribute("href", location.pathname + location.search + location.hash);
       $("retry").onclick = event => { event.preventDefault(); location.reload(); };
     });
 })();

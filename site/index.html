@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CreativeWorkshop · Creative tools for Claude and AI agents</title>
-  <meta name="description" content="Find free, open-source tools for images, video, audio, PDFs and more. Copy a prompt for your AI agent or run a command on your own computer.">
+  <title>Free creative tools for AI agents | CreativeWorkshop</title>
+  <meta name="description" content="Use CreativeWorkshop with Claude Code, Codex or an MCP client to remove backgrounds, caption videos and edit PDFs on your computer. Browse prompts and commands.">
   <link rel="canonical" href="https://imagine-art.github.io/CreativeWorkshop-for-Agents/">
   <meta name="theme-color" content="#ffffff">
-  <meta property="og:title" content="CreativeWorkshop · Creative tools for Claude and AI agents">
-  <meta property="og:description" content="Find open-source creative tools for your AI agent. Search by task and run them on your own computer.">
+  <meta property="og:title" content="Free creative tools for AI agents | CreativeWorkshop">
+  <meta property="og:description" content="Use CreativeWorkshop with Claude Code, Codex or an MCP client to remove backgrounds, caption videos and edit PDFs on your computer. Browse prompts and commands.">
   <meta property="og:url" content="https://imagine-art.github.io/CreativeWorkshop-for-Agents/">
   <meta property="og:image" content="https://raw.githubusercontent.com/imagine-art/CreativeWorkshop-for-Agents/main/docs/brand/social-preview.png">
   <meta property="og:image:alt" content="CreativeWorkshop by Imagine Art">
@@ -21,6 +21,10 @@
     {
       "@context": "https://schema.org",
       "@type": "SoftwareSourceCode",
+      "@id": "https://imagine-art.github.io/CreativeWorkshop-for-Agents/#creativeworkshop",
+      "description": "CreativeWorkshop is a free, open-source toolkit for editing images, video, audio and documents on your computer with an AI agent or the command line.",
+      "isAccessibleForFree": true,
+      "runtimePlatform": ["macOS", "Windows", "Linux"],
       "name": "CreativeWorkshop",
       "url": "https://imagine-art.github.io/CreativeWorkshop-for-Agents/",
       "codeRepository": "https://github.com/imagine-art/CreativeWorkshop-for-Agents",
@@ -62,7 +66,7 @@
         <img loading="lazy" class="photos" src="assets/photos.webp" alt="" width="205" height="256">
         <img loading="lazy" class="clapper" src="assets/clapper.webp" alt="" width="230" height="256">
         <h1>Creative tools for AI agents</h1>
-        <p class="lead"><span class="intro">Explore </span><span id="total">Free</span> open-source tools that run <span class="device">on your computer.</span><span class="local">locally.</span></p>
+        <p class="lead"><span id="total">Free</span> open-source tools that run <span class="device">on your computer.</span><span class="local">locally.</span></p>
 
         <form class="search" role="search" action="./">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.75" cy="10.75" r="7.75"/><path d="m16.5 16.5 5 5"/></svg>
@@ -129,7 +133,7 @@
               <img src="assets/portrait.webp" alt="" width="720" height="357">
             </div>
             <h3>Remove background</h3>
-            <p>Cut out a subject as a transparent PNG.</p>
+            <p>Save the cutout as a transparent PNG.</p>
           </a>
           <a href="jobs/convert-video-to-gif.html">
             <div class="preview motion" aria-hidden="true">
@@ -137,14 +141,14 @@
               <span>GIF</span>
             </div>
             <h3>Video to GIF</h3>
-            <p>Turn a clip into a looping animation.</p>
+            <p>Turn a clip into a looping GIF.</p>
           </a>
           <a href="jobs/remove-background-noise-from-audio.html">
             <div class="preview sound" aria-hidden="true">
               <img src="assets/headphones.webp" alt="" width="720" height="357">
             </div>
             <h3>Remove audio noise</h3>
-            <p>Reduce background hiss and room noise.</p>
+            <p>Reduce hiss in a recording.</p>
           </a>
           <a href="jobs/get-color-palette-from-image.html">
             <div class="preview palette" aria-hidden="true">
@@ -152,7 +156,7 @@
               <span></span>
             </div>
             <h3>Extract color palette</h3>
-            <p>Find the hex codes of colors in a photo.</p>
+            <p>Get hex codes from a photo.</p>
           </a>
         </div>
       </section>
@@ -165,6 +169,28 @@
         <div class="task-grid" id="task-grid"></div>
       </section>
 
+      <section class="about" id="creativeworkshop" aria-labelledby="about-title">
+        <div>
+          <h2 id="about-title">What is CreativeWorkshop?</h2>
+          <p>CreativeWorkshop is a free, open-source toolkit that lets AI agents edit files on your computer.
+            Ask Claude Code or Codex to <a href="jobs/add-subtitles-to-video.html">add subtitles to a video</a>
+            or <a href="jobs/compress-pdf.html">shrink a PDF</a> for email.</p>
+          <a class="view-all" href="jobs/">Browse all guides</a>
+        </div>
+        <div class="answers">
+          <h3>How do I get started?</h3>
+          <p>Choose <strong>Get started</strong> and paste the prompt into an agent that can run local commands.
+            For Claude Desktop, follow the <a href="https://github.com/imagine-art/CreativeWorkshop-for-Agents/blob/main/interfaces/interface-mcp/README.md">MCP setup guide</a>.</p>
+          <h3>Where do my files go?</h3>
+          <p>The tools process files on your computer. You’ll need internet access for setup and the first time you use each tool.
+            If you use a cloud assistant, check what it shares before you attach a file.</p>
+          <h3>Do I need an AI agent?</h3>
+          <p>No. You can run the tools directly on macOS, Windows or Linux.
+            Follow the <a href="https://github.com/imagine-art/CreativeWorkshop-for-Agents#from-the-command-line">command line instructions</a>,
+            then pick a tool in the <a href="reference.html">reference</a> to see its settings.</p>
+        </div>
+      </section>
+
       <section id="results-wrap" tabindex="-1" aria-label="Search results" hidden>
         <div class="count-row">
           <p id="count" aria-live="polite"></p>
@@ -175,6 +201,23 @@
       </section>
     </div>
   </main>
+
+  <template id="result-card">
+    <li>
+      <details class="result">
+        <summary>
+          <span class="row">
+            <span class="title"></span>
+            <span class="badge"></span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </span>
+          <span class="summary"></span>
+          <span class="meta"><code></code><span class="io"></span><span class="pill-tag" hidden>recipe</span></span>
+        </summary>
+        <div class="detail"></div>
+      </details>
+    </li>
+  </template>
 
   <div id="media-picker" popover role="dialog" aria-labelledby="media-heading">
     <div class="section-heading">
@@ -201,12 +244,12 @@
       <button aria-label="Close setup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
     </form>
     <h2 id="setup-title">Get started</h2>
-    <p>Paste this into Codex, Claude Code or another assistant that can run commands on your computer.</p>
+    <p>Copy this prompt into Claude Code, Codex or another assistant that can run commands on your computer.</p>
     <div class="setup-prompt">
-      <p>Set up https://github.com/imagine-art/CreativeWorkshop-for-Agents using its AGENTS.md. Use the included landscape.png example to make a square profile picture. Save it as a new file and show me the result.</p>
+      <p>Set up https://github.com/imagine-art/CreativeWorkshop-for-Agents using its AGENTS.md. Turn the sample photo at examples/landscape.png into a square profile picture. Save a copy and show me how it looks.</p>
       <button class="copy" type="button" aria-live="polite">Copy prompt</button>
     </div>
-    <p>You’ll need an internet connection for setup and the first time you use each tool.</p>
+    <p>Stay online during setup and the first time you use each tool.</p>
     <nav aria-label="Other setup options">
       <a href="https://github.com/imagine-art/CreativeWorkshop-for-Agents/blob/main/interfaces/interface-mcp/README.md">MCP setup</a>
       <a href="https://github.com/imagine-art/CreativeWorkshop-for-Agents#from-the-command-line">Command line setup</a>

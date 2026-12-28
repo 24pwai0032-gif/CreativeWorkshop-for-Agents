@@ -20,8 +20,8 @@
 </head>
 <body>
   {{ header }}
-  <main class="reference job">
-    <h1>{{ heading }}</h1>
+  <main class="reference job" itemscope itemtype="https://schema.org/{{ type }}" itemid="{{ url }}">
+    <h1 itemprop="headline">{{ heading }}</h1>
     {{ body }}
   </main>
   {{ footer }}
