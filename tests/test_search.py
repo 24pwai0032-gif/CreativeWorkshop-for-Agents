@@ -66,11 +66,14 @@ FIRST = {
     "turntable video": "3d.render.turntable",
     "fix stl for printing": ("3d.print.ready-mesh", "3d.mesh.repair"),
     "crop image": "image.geometry.crop",
+    "upscale image": "image.enhance.upscale",
+    "upscale a photo": "image.enhance.upscale",
+    "increase image resolution": "image.enhance.upscale",
     "black and white photo": ("image.adjust.grayscale", "image.adjust.threshold"),
     "image.filter.blur": "image.filter.blur",
     "seamless background pattern": "color.generate.pattern",
 }
-NOT_BUILT = ("upscale image", "separate vocals", "translate a pdf", "convert docx to pdf")
+NOT_BUILT = ("separate vocals", "translate a pdf", "convert docx to pdf")
 
 
 class Search(unittest.TestCase):
