@@ -193,16 +193,27 @@ class WithGradient(DirectDraw):
         canvas.restoreState()
 
 
-def _separate_gradients(group):
-    """What lets something shine through is drawn on its own, so that it does not affect anything else."""
+def _separate_paints(group):
+    """Draw the outline of text, and whatever lets something shine through, on its own."""
     for i, item in enumerate(group.contents):
         if isinstance(item, Group):
-            _separate_gradients(item)
+            _separate_paints(item)
         elif isinstance(item, String):
+            parts = []
             if isinstance(item.fillColor, GradientColor):
                 text = copy.copy(item)
                 text.fillColor = Color(0, 0, 0, item.fillColor.alpha)
-                group.contents[i] = WithGradient(text, item.fillColor)
+                parts.append(WithGradient(text, item.fillColor))
+            elif item.fillColor:
+                parts.append(item)
+            outline = getattr(item, "_outline", None)
+            if outline and outline.strokeColor and outline.strokeWidth:
+                text = copy.copy(item)
+                # A String takes these from its dictionary only. 1: draw the outline of the letters
+                text.__dict__.update({name: value for name, value in outline.__dict__.items() if name.startswith("stroke")},
+                                     fillColor=None, textRenderMode=1)
+                parts.append(text)
+            group.contents[i] = Group(*parts)
         elif isinstance(getattr(item, "strokeColor", None), GradientColor) and _fades(item.strokeColor.gradient):
             parts = [WithGradient(item, item.strokeColor)]
             if getattr(item, "fillColor", None):
@@ -243,7 +254,7 @@ def _shows_nothing(effect):
 
 
 class Renderer(SvgRenderer):
-    """svglib leaves out the gradients of outlines and text, and shadows and other effects, without a warning.
+    """svglib leaves out the outlines of text, gradients in outlines and text, and shadows and other effects, without a warning.
 
     It also forgets a shape's own transform when it fills it, and fills the clip path of a shape that has one.
     """
@@ -280,7 +291,7 @@ class Renderer(SvgRenderer):
         # a gradient without any length is its last colour, or nothing
         return stand_in.fillColor if painted is stand_in else GradientColor(painted.contents[0])
 
-    def _color_text(self, node, item):
+    def _style_text(self, node, item):
         """Every piece of text is turned upright on its own. The gradient runs through all of them."""
         own = Group()
         self.shape_converter.applyTransformOnGroup(self.attrConverter.getTransform(node), own)
@@ -290,6 +301,10 @@ class Renderer(SvgRenderer):
         bounds = getRectsBounds([Group(piece, transform=matrix).getBounds() for piece, matrix in pieces]) if pieces else None
         for piece, matrix in pieces:
             _, styled = self._text_nodes.get(id(piece), (piece, node))
+            piece._outline = Rect(0, 0, 1, 1)
+            self.shape_converter.applyStyleOnShape(piece._outline, styled)
+            if self._resolve_gradient(_reference(self.attrConverter.findAttr(styled, "stroke"))) and piece._outline.strokeWidth:
+                raise ValueError("not every PDF viewer can show a gradient in the outline of text. Run vector.text.to-path first")
             gradient = self._resolve_gradient(_reference(self.attrConverter.findAttr(styled, "fill")))
             if gradient and gradient["stops"]:
                 piece.fillColor = self._gradient_color(bounds, gradient)
@@ -303,7 +318,7 @@ class Renderer(SvgRenderer):
         super()._apply_solid_stroke(node, item)
         shapes = [shape for _, _, shape, _ in _leaves(Group(item))]
         if any(isinstance(shape, String) for shape in shapes):
-            return self._color_text(node, item)
+            return self._style_text(node, item)
         gradient = self._resolve_gradient(_reference(self.attrConverter.findAttr(node, "stroke")))
         if gradient and len(gradient["stops"]) > 1:
             if len(shapes) == 2:    # svglib draws the inside of an open line as a closed copy without an outline
@@ -424,7 +439,7 @@ def convert_pdf(inp, s, out_dir):
     drawing = Renderer(inp).render(root)
     if not (drawing.width and drawing.height):
         _size_to_content(drawing)
-    _separate_gradients(drawing)
+    _separate_paints(drawing)
     out = os.path.join(out_dir, "vector.pdf")
     missing = set()
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:

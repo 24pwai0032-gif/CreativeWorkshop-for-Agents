@@ -146,6 +146,26 @@ class SvglibTests(unittest.TestCase):
         _, pdf = self.drawn('<text y="50" fill="url(#g)">a<tspan fill-opacity=".2">b</tspan></text>')
         self.assertRegex(pdf, r"/ca \.2\b")
 
+    def test_text_has_its_outline(self):
+        outline = r"0 \.501961 0 RG"
+        for artwork, filled, outlined in (
+            ('<text y="50" fill="none" stroke="green">a</text>', [], ["a"]),
+            ('<text y="50" fill="red" stroke="green" stroke-width="3">a<tspan stroke="none">b</tspan></text>', ["a", "b"], ["a"]),
+            ('<g stroke="green"><text y="50" transform="rotate(9)">a</text></g>', ["a"], ["a"]),
+            ('<text y="50" stroke="green" stroke-width="0">a</text>', ["a"], []),
+            ('<text y="50" stroke="green" fill="url(#g)">a</text>', [], ["a"]),
+        ):
+            page, _ = self.drawn(artwork + '<text y="90">z</text>')
+            self.assertEqual(re.findall(r"Tm \((.)\)", page), filled + ["z"], artwork)
+            self.assertEqual(re.findall(r" 1 Tr \((.)\)", page), outlined, artwork)
+            self.assertEqual(bool(re.search(outline, page)), bool(outlined), artwork)
+        page, pdf = self.drawn('<text y="50" stroke="green" stroke-width="3" stroke-opacity=".3" stroke-dasharray="4 2">a</text>')
+        self.assertIn("[4 2] 0 d", page)
+        self.assertRegex(page, r"\b3 w\b")
+        self.assertRegex(pdf, r"/CA \.3\b")
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">{self.GRADIENT}<text y="50" stroke="url(#g)">a</text></svg>'
+        self.assertIn("vector.text.to-path", self.convert_text(svg)["error"]["message"])
+
     def test_sizes_unsized_svg_to_an_outline_that_fades_out(self):
         for gradient in ("g", "fade"):
             props = self.convert_text(f'<svg xmlns="http://www.w3.org/2000/svg">{self.GRADIENT}<rect x="10" y="10" width="50" height="50" fill="none" '
