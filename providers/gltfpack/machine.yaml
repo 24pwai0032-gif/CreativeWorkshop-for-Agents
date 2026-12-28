@@ -8,8 +8,8 @@ upstream:
   package: github:zeux/meshoptimizer
   version: "1.3"
   license: MIT
-  forms: [library]
-integration: library
+  forms: [cli]
+integration: cli
 
 runtime:
   type: venv

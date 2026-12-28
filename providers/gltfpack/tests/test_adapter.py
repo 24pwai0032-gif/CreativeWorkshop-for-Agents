@@ -1,6 +1,8 @@
+import base64
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,53 @@ class GltfpackTests(Base):
         plain = self.size("3d.format.optimize", source)
         self.assertLess(self.size("3d.format.compress", source), plain)
         self.assertLess(self.size("3d.format.compress", source, {"level": "high"}), plain)
+
+    def test_embedded_gltf_and_glb_keep_names_and_geometry(self):
+        data = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+        uri = "data:application/octet-stream;base64," + base64.b64encode(data).decode("ascii")
+        doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Button", "mesh": 0}], "materials": [{"name": "Brass"}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                           "min": [0, 0, 0], "max": [1, 1, 0]}],
+            "bufferViews": [{"buffer": 0, "byteLength": len(data)}],
+            "buffers": [{"uri": uri, "byteLength": len(data)}],
+        }
+        source = self.path("brass button.gltf", json.dumps(doc))
+        for level in (None, "normal", "high"):
+            with self.subTest(level=level):
+                cap = "3d.format.compress" if level else "3d.format.optimize"
+                reply = self.invoke(cap, {"mesh": source}, {"level": level} if level else {})
+                self.assertIn("result", reply, reply)
+                out = reply["result"]["outputs"]["mesh"]["path"]
+                with open(out, "rb") as f:
+                    magic, version, size, length, kind = struct.unpack("<4sIII4s", f.read(20))
+                    model = json.loads(f.read(length))
+                self.assertEqual((magic, version, size, kind), (b"glTF", 2, os.path.getsize(out), b"JSON"))
+                self.assertIn("Button", [node.get("name") for node in model["nodes"]])
+                self.assertEqual(model["materials"][0]["name"], "Brass")
+                primitive = model["meshes"][0]["primitives"][0]
+                self.assertEqual(model["accessors"][primitive["attributes"]["POSITION"]]["count"], 3)
+                self.assertEqual("EXT_meshopt_compression" in model.get("extensionsRequired", []), bool(level))
+                if not level:
+                    source = out
+
+    def test_external_files_are_not_silently_dropped(self):
+        for name, data in [("part.gltf", '{"asset":{"version":"2.0"},"buffers":[{"uri":"part.bin"}]}'),
+                           ("part.obj", "mtllib part.mtl\nv 0 0 0\n")]:
+            reply = self.invoke("3d.format.optimize", {"mesh": self.path(name, data)})
+            self.assertIn("self-contained", reply["error"]["message"])
+
+    def test_bad_requests_do_not_end_the_session(self):
+        requests = ['[]', '{', '{"method":"invoke","params":{"capability":"3d.format.optimize","inputs":{}}}',
+                    '{"method":"describe","id":4}']
+        proc = subprocess.run([sys.executable, "-I", ADAPTER], input="\n".join(requests)+"\n",
+                              capture_output=True, text=True, check=True)
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(len(replies), len(requests))
+        self.assertEqual(replies[2]["error"]["data"]["code"], "provider.failed")
+        self.assertEqual(replies[-1]["result"]["provider"], "gltfpack")
 
     def test_other_formats_get_a_hint(self):
         response = self.invoke("3d.format.compress", {"mesh": self.path("a.ply", "ply")})
