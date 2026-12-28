@@ -22,7 +22,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
 Layers are numbered from the bottom. The number sits in the widest part of a
 layer, becomes smaller in thin parts, and is left out where it would not be
-readable.
+readable. If an outline is open or branches, the export stops before writing the sheet.
 
 Each layer shows the model at half of its thickness, so the outside is as close
 as steps allow. Thinner material gives smaller steps. A layer can consist of

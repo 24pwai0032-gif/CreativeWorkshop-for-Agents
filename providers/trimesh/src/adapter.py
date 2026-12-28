@@ -140,7 +140,7 @@ def _write_obj(model, parts, out):
             f.write(line + "\n")
 
 
-def _export_mesh(mesh, out_dir, fmt):
+def _export_mesh(mesh, out_dir, fmt, *, stable_plate=False):
     out = os.path.join(out_dir, f"mesh.{fmt}")
     options = {"embed_buffers": True} if fmt == "gltf" else {}
     if fmt == "ply" and mesh.visual.kind == "texture":      # PLY holds no picture: give each corner its colour
@@ -149,6 +149,8 @@ def _export_mesh(mesh, out_dir, fmt):
         if mesh.visual.kind == "texture" and not _has_picture(mesh):
             _color_corners_by_material(mesh)
         _write_obj(mesh, [mesh], out)
+    elif fmt == "3mf" and stable_plate:
+        relief.write_3mf(mesh, out)
     else:
         mesh.export(out, file_type=fmt, **options)
     return {"mesh": {"path": out, "format": fmt,
@@ -498,7 +500,7 @@ def mesh_boolean(inp, s, out_dir, tool):
 
 def image_convert_relief(inp, s, out_dir):
     mesh, props = relief.build(inp, s)
-    made = _export_mesh(mesh, out_dir, str(s.get("format", "stl")))
+    made = _export_mesh(mesh, out_dir, str(s.get("format", "stl")), stable_plate=True)
     made["mesh"]["props"].update(props)
     return made
 

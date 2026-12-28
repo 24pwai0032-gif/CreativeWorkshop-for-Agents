@@ -619,6 +619,7 @@ class SlicesTests(unittest.TestCase):
         if "error" in reply:
             return reply["error"]["message"], None, None
         made, name = reply["result"]["outputs"]["vector"], "{http://www.w3.org/2000/svg}"
+        self.svg = made["path"]
         cut, engrave = ET.parse(made["path"]).getroot().findall(name + "g")
         layers = {path.get("id"): [np.array([[float(n) for n in point.split()] for point in part.split("L")])
                                    for part in re.findall("M([^MZ]+)Z", path.get("d"))] for path in cut}
@@ -691,15 +692,24 @@ class SlicesTests(unittest.TestCase):
         self.assertIn("does not fit", self.slices(path, sheet_width=30)[0])
         self.assertIn("would need", self.slices(path, height=5000, thickness=1)[0])
 
+    def test_open_contours_and_holes_inside_the_number_band(self):
+        import runpy
+        helpers = runpy.run_path(os.path.join(os.path.dirname(ADAPTER), "slices.py"))
+        outside = np.array([[0., 0.], [40., 0.], [40., 40.], [0., 40.]])
+        with self.assertRaisesRegex(ValueError, "open"):
+            helpers["_loops"](np.stack([outside[:-1], outside[1:]], axis=1), 1e-6)
+        hole = np.array([[18., 5.], [22., 5.], [22., 6.], [18., 6.]])
+        x, y, room = helpers["_roomiest"]([outside, hole], 5)
+        self.assertGreater(room, 5)
+        self.assertFalse(18 <= x <= 22 and 5 - 2.5 <= y <= 6 + 2.5)
+
     def test_numbers_can_be_left_out_and_runs_repeat(self):
         path = self.saved(trimesh.creation.icosphere(subdivisions=2, radius=20))
         self.assertEqual(self.slices(path, numbers=False)[2], [])
         files = []
         for _ in range(2):
             self.slices(path)
-            newest = max((os.path.join(self.tmp, d, "layers.svg") for d in os.listdir(self.tmp)
-                          if os.path.exists(os.path.join(self.tmp, d, "layers.svg"))), key=os.path.getmtime)
-            with open(newest, "rb") as f:
+            with open(self.svg, "rb") as f:
                 files.append(f.read())
         self.assertEqual(*files)
 
@@ -723,6 +733,7 @@ class ReliefTests(unittest.TestCase):
         if "error" in reply:
             return reply["error"]["message"], None
         made = reply["result"]["outputs"]["mesh"]
+        self.mesh_path = made["path"]
         return made["props"], trimesh.load_mesh(made["path"])
 
     @staticmethod
@@ -775,6 +786,27 @@ class ReliefTests(unittest.TestCase):
         _, mesh = self.relief(self.saved(Image.fromarray(slope), "depth.png"), depth=10, detail=200, smooth=0.5)
         steps = {round(z, 2) for z in mesh.vertices[:, 2]}
         self.assertGreater(len(steps), 150)         # 8 bits would leave only four
+
+    def test_cutout_silhouette_and_keyed_depth_keep_the_base_flat(self):
+        image = Image.new("RGBA", (12, 8), (255, 255, 255, 0))
+        image.paste((255, 255, 255, 255), (3, 2, 9, 6))
+        values = np.full((8, 12), 65535, np.uint16)
+        values[2:6, 3:9] = 32768
+        for path, high in [(self.saved(image), 3), (self.saved(Image.fromarray(values), "deep.png", transparency=65535), 2)]:
+            props, mesh = self.relief(path, width=60, depth=2, base=1, smooth=0)
+            self.assertAlmostEqual(props["height"], 40)
+            self.assertAlmostEqual(self.height(mesh, 0.05, 0.5), 1, places=3)
+            self.assertAlmostEqual(self.height(mesh, 0.5, 0.5), high, places=3)
+
+    def test_separate_3mf_exports_are_identical_closed_solids(self):
+        path = self.saved(self.corners())
+        results = []
+        for _ in range(2):
+            _, mesh = self.relief(path, format="3mf")
+            self.assertTrue(mesh.is_volume)
+            with open(self.mesh_path, "rb") as f:
+                results.append(f.read())
+        self.assertTrue(results[0] == results[1])
 
     def test_invert_formats_and_refusals(self):
         path = self.saved(self.corners())

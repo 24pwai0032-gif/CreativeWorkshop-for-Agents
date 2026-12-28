@@ -4,7 +4,7 @@ import math
 import numpy as np
 import trimesh
 
-MOST = 400          # layers; more than that is a wrong unit, not a model to glue together
+MAX_LAYERS = 400          # layers; more than that is a wrong unit, not a model to glue together
 # Seen from above, with nothing mirrored: which way each axis runs on the sheet, whose y points down.
 ACROSS = {0: ((1, 1), (2, -1)), 1: ((0, 1), (2, 1)), 2: ((0, 1), (1, -1))}
 # The seven strokes of a digit in a box 1 wide and 2 high. Cutters often lack fonts, but every one draws lines.
@@ -25,6 +25,8 @@ def _loops(segments, grain):
         points.setdefault(two, segments[n, 1])
         ends.setdefault(one, []).append((n, two))
         ends.setdefault(two, []).append((n, one))
+    if any(len(edges) != 2 for edges in ends.values()):
+        raise ValueError("a cut has an open or branching outline. Repair the model or change the layer thickness")
     used, loops = set(), []
     for start in ends:
         while True:
@@ -38,8 +40,10 @@ def _loops(segments, grain):
                 if at == start:
                     break
                 loop.append(at)
-            if at != start or len(loop) < 3:
+            if len(loop) == 1 and at == start:
                 break
+            if at != start or len(loop) < 3:
+                raise ValueError("a cut has an incomplete outline. Change the layer thickness")
             loops.append(_straightened(np.array([points[key] for key in loop]), grain))
     return [loop for loop in loops if len(loop) >= 3]
 
@@ -65,9 +69,9 @@ def _layers(mesh, axis, thickness, grain):
     """The outlines in the middle of every layer, from the bottom up."""
     low, high = mesh.bounds[:, axis]
     count = max(1, math.ceil((high - low) / thickness - 1e-6))
-    if count > MOST:
+    if count > MAX_LAYERS:
         raise ValueError(f"the model is {high - low:g} mm high and would need {count} layers of {thickness:g} mm. "
-                         f"Give its real height with 'height', or use thicker material (at most {MOST} layers)")
+                         f"Give its real height with 'height', or use thicker material (at most {MAX_LAYERS} layers)")
     normal = np.eye(3)[axis]
     for n in range(count):
         bottom = low + n * thickness
@@ -84,25 +88,30 @@ def _roomiest(loops, height):
     top, bottom = points[:, 1].min(), points[:, 1].max()
     best = (0.0, 0.0, 0.0)
 
-    def solid(y):
-        crossings = []
-        for loop in loops:
-            after = np.roll(loop, -1, axis=0)
-            hit = (loop[:, 1] <= y) != (after[:, 1] <= y)
-            a, b = loop[hit], after[hit]
-            crossings += (a[:, 0] + (y - a[:, 1]) / (b[:, 1] - a[:, 1]) * (b[:, 0] - a[:, 0])).tolist()
-        crossings.sort()
-        return list(zip(crossings[::2], crossings[1::2]))
-
-    for share in np.linspace(0.1, 0.9, 17):
-        y = top + (bottom - top) * share
-        rows = [solid(y + height * part) for part in (-0.7, 0, 0.7)]
-        for left, right in rows[1]:
-            for near in (rows[0], rows[2]):         # the number needs room above and below its middle too
-                left, right = max(((max(left, a), min(right, b)) for a, b in near), key=lambda r: r[1] - r[0],
-                                  default=(left, left))
-            if right - left > best[2]:
-                best = ((left + right) / 2, y, right - left)
+    # Clip every boundary edge to the full engraving band. A narrow hole between
+    # sample rows must still keep a number off the cut line.
+    ends = np.vstack([np.roll(loop, -1, axis=0) for loop in loops])
+    start = np.where((points[:, 1] <= ends[:, 1])[:, None], points, ends)
+    finish = np.where((points[:, 1] <= ends[:, 1])[:, None], ends, points)
+    for y in np.linspace(top, bottom, 21)[2:-2]:
+        low, high = y - height * 0.7, y + height * 0.7
+        hit = (start[:, 1] <= high) & (finish[:, 1] >= low)
+        a, b = start[hit], finish[hit]
+        dx, dy = (b - a).T
+        slope = np.divide(dx, dy, out=np.zeros_like(dx), where=dy > 0)
+        left = a[:, 0] + np.maximum(0, low - a[:, 1]) * slope
+        right = b[:, 0] - np.maximum(0, b[:, 1] - high) * slope
+        # At the middle line an odd number of crossings means solid material.
+        crosses = (a[:, 1] <= y) & (b[:, 1] > y)
+        middle = np.sort((a[:, 0] + (y - a[:, 1]) * slope)[crosses])
+        spans = np.sort(np.column_stack((left, right)), axis=1)
+        edge = -math.inf
+        for x1, x2 in spans[np.argsort(spans[:, 0])]:
+            if math.isfinite(edge) and x1 - edge > best[2]:
+                centre = (edge + x1) / 2
+                if np.searchsorted(middle, centre) % 2:
+                    best = (centre, y, x1 - edge)
+            edge = max(edge, x2)
     return best
 
 
