@@ -2176,6 +2176,66 @@ def _check(rule, want, v):
     return None
 
 
+def video_analyze_review_flags(inp, s, out_dir):
+    """Find intervals worth reviewing, not an automatic judgement of creative intent."""
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "The review needs a video stream", "Choose a file with a moving picture")
+    black_min = float(s.get("minimum_black_seconds", 0.25))
+    frozen_min = float(s.get("minimum_frozen_seconds", 0.8))
+    tolerance = float(s.get("freeze_tolerance", 0.001))
+    if not (0.05 <= black_min <= 60 and 0.05 <= frozen_min <= 60 and 0 <= tolerance <= 0.1):
+        raise Stop("video.review-settings", "Invalid review thresholds", "Use durations of 0.05 to 60 seconds and tolerance of 0 to 0.1")
+    # Apply the duration thresholds after decoding. The last frame still
+    # occupies time even if no subsequent timestamp triggers the detector.
+    vf = ("settb=AVTB,setpts=PTS-STARTPTS,blackdetect=d=0:pix_th=0.1:pic_th=0.98,"
+          f"freezedetect=n={tolerance}:d=0,metadata=mode=print:file=intervals.txt")
+
+    keys = {"black_start": ("black", True), "black_end": ("black", False),
+            "freezedetect.freeze_start": ("frozen", True), "freezedetect.freeze_end": ("frozen", False)}
+    minimum = {"black": black_min, "frozen": frozen_min}
+    starts, intervals = {}, []
+
+    def record(kind, start, end):
+        length = (observed if end is None else end) - start
+        if length + 1e-6 >= minimum[kind]:
+            intervals.append({"kind": kind, "start_seconds": round(start, 6),
+                              "end_seconds": None if end is None else round(end, 6),
+                              "observed_seconds": round(length, 6)})
+
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        stderr = _run(["-loglevel", "warning", "-xerror", "-i", os.path.abspath(inp), "-map", "0:V:0",
+                       "-vf", vf, "-an", "-enc_time_base", "filter", "-fps_mode", "passthrough",
+                       "-progress", "pipe:2", "-f", "null", "-"], cwd=work)
+        times = re.findall(r"^out_time_us=(\d+)$", stderr, re.MULTILINE)
+        frames = re.findall(r"^frame=\s*(\d+)$", stderr, re.MULTILINE)
+        if not times or not frames or not int(frames[-1]):
+            raise Stop("video.no-frames", "No picture frames could be reviewed", "Choose a video with decodable frames")
+        observed = int(times[-1]) / 1_000_000
+
+        with open(os.path.join(work, "intervals.txt"), encoding="utf-8") as events:
+            for event in events:
+                if not event.startswith("lavfi."):
+                    continue
+                key, _, value = event[6:].strip().partition("=")
+                if key in keys:
+                    kind, is_start = keys[key]
+                    timestamp = float(value)
+                    if is_start:
+                        starts[kind] = timestamp
+                    elif kind in starts:
+                        record(kind, starts.pop(kind), timestamp)
+    for kind, start in starts.items():
+        record(kind, start, None)
+
+    intervals.sort(key=lambda item: (item["start_seconds"], item["kind"]))
+    report = {"count": len(intervals), "observed_until_seconds": round(observed, 6), "intervals": intervals}
+    out = os.path.join(out_dir, "review-flags.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    return {"report": {"path": out, "format": "json", "props": {"count": len(intervals)}}}
+
+
 def video_analyze_color_scopes(inp, s, out_dir):
     at = float(s.get("time", 0))
     info = _probe(inp, exclude_cover_art=True)
@@ -2538,6 +2598,7 @@ HANDLERS = {
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
