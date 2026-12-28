@@ -965,6 +965,111 @@ class FFmpegAdapterTests(unittest.TestCase):
         for got, want in zip(pixel, wanted):
             self.assertAlmostEqual(got, want, delta=30, msg=f"{pixel} is not {wanted}")
 
+    def ramp(self, name, seconds=2, sound=True):
+        """A grey picture that grows brighter with every frame, so each moment can be told apart."""
+        path = os.path.join(self.tmp, name)
+        audio = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=16000:duration={seconds}",
+                 "-c:a", "aac"] if sound else []
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=black:size=64x48:rate=15:duration={seconds},format=gray,geq=lum='16+N*6'",
+                        *audio, "-c:v", "libx264", "-crf", "1", "-pix_fmt", "yuv420p", path],
+                       check=True, capture_output=True)
+        return path
+
+    def loop_levels(self, path):
+        data = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo",
+                                        "-pix_fmt", "gray", "-"])
+        return [data[i] for i in range(0, len(data), 64 * 48)]
+
+    def loop(self, path, **settings):
+        res = self.invoke("video.timeline.loop@1", "video", path, settings)
+        self.assertIn("result", res, res)
+        return res["result"]["outputs"]["video"]
+
+    def test_loop_blends_the_end_into_the_beginning(self):
+        source = self.ramp("loop-source.mp4")
+        before = self.loop_levels(source)
+        self.assertGreater(before[-1] - before[0], 150)
+        video = self.loop(source, overlap=0.4)
+        after = self.loop_levels(video["path"])
+        self.assertEqual(len(after), 30 - 6)
+        # the jump from the last picture back to the first is now about one step of the original
+        self.assertLess(abs(after[-1] - after[0]), 20)
+        self.assertLess(max(abs(a - b) for a, b in zip(after[-7:], after[-6:])), 40)
+        self.assertTrue(video["props"]["has_audio"])
+        self.assertAlmostEqual(video["props"]["duration"], 1.6, delta=0.1)
+
+    def test_loop_one_frame_blend_combines_both_ends(self):
+        source = os.path.join(self.tmp, "single-frame-blend.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=64x48:rate=10:duration=1,geq=lum='16+20*N':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", source],
+                       check=True, capture_output=True)
+        before = self.loop_levels(source)
+        after = self.loop_levels(self.loop(source, overlap=0.1)["path"])
+        self.assertEqual(len(after), len(before) - 1)
+        self.assertAlmostEqual(after[-1], (before[-1] + before[0]) / 2, delta=3)
+
+    def test_loop_boomerang_plays_back_without_repeating_the_ends(self):
+        video = self.loop(self.ramp("boomerang-source.mp4"), style="boomerang")
+        after = self.loop_levels(video["path"])
+        self.assertEqual(len(after), 30 + 28)
+        self.assertAlmostEqual(after[28], after[30], delta=3)
+        self.assertAlmostEqual(after[1], after[-1], delta=3)
+        self.assertGreater(abs(after[-1] - after[0]), 2)
+        self.assertFalse(video["props"]["has_audio"])
+
+    def test_loop_works_on_a_silent_video(self):
+        video = self.loop(self.ramp("silent-loop.mp4", sound=False))
+        self.assertFalse(video["props"]["has_audio"])
+        self.assertEqual(len(self.loop_levels(video["path"])), 30 - 8)
+
+    def test_loop_match_cuts_where_the_movement_comes_back(self):
+        # brightness swings every 20 pictures; half way through it has the same level but moves the other way
+        swing = os.path.join(self.tmp, "swing.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y",
+                        "-f", "lavfi", "-i", "color=black:size=64x48:rate=15:duration=4,format=gray,"
+                        "trim=end_frame=50,geq=lum='128+80*sin(2*PI*N/20)'",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=3.34",
+                        "-c:v", "libx264", "-crf", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", swing],
+                       check=True, capture_output=True)
+        video = self.loop(swing, style="match")
+        after = self.loop_levels(video["path"])
+        self.assertEqual(len(after), 40)
+        self.assertAlmostEqual(after[20], after[0], delta=3)
+        self.assertTrue(video["props"]["has_audio"])
+        self.assertAlmostEqual(video["props"]["duration"], 40 / 15, delta=0.1)
+
+    def test_loop_match_rejects_a_ramp_that_resets_abruptly(self):
+        ramp = os.path.join(self.tmp, "reset.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=64x48:rate=10:duration=3,geq=lum='16+11*mod(N,20)':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", ramp], check=True)
+        reply = self.invoke("video.timeline.loop@1", "video", ramp, {"style": "match"})
+        self.assertEqual(reply["error"]["data"]["code"], "video.no-loop-point")
+        self.assertIn("blend", reply["error"]["data"]["fix"])
+
+    def test_loop_match_rejects_small_motion_that_never_returns(self):
+        slide = os.path.join(self.tmp, "sliding-marker.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "nullsrc=s=160x90:r=30:d=3,geq=lum='if(between(X,5+N,12+N)*between(Y,38,45),235,16)':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", slide],
+                       check=True, capture_output=True)
+        reply = self.invoke("video.timeline.loop@1", "video", slide, {"style": "match"})
+        self.assertEqual(reply["error"]["data"]["code"], "video.no-loop-point")
+
+    def test_loop_says_why_a_clip_cannot_loop(self):
+        short = self.ramp("short-loop.mp4", seconds=1)
+        long = self.ramp("long-loop.mp4", seconds=16, sound=False)
+        for path, settings, code in ((short, {"overlap": 0.5}, "video.too-short"),
+                                     (long, {"style": "boomerang"}, "video.too-long"),
+                                     (short, {"style": "match"}, "video.too-short"),
+                                     (self.ramp("one-way.mp4"), {"style": "match"}, "video.no-loop-point"),
+                                     (self.audio, {}, "video.no-picture")):
+            with self.subTest(code=code):
+                error = self.invoke("video.timeline.loop@1", "video", path, settings)["error"]
+                self.assertEqual(error["data"]["code"], code)
+
     def test_video_crossfade_rejects_an_audio_only_clip(self):
         res = self.invoke("video.transition.crossfade@1", "video", self.video,
                           {"extra_videos": self.audio, "duration": 0.5})

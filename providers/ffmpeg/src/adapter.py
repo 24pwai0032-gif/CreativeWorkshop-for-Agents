@@ -1329,6 +1329,125 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
     return {"video": _video_out(out, fmt)}
 
 
+def _small_pictures(path, fps, *, color=False):
+    """A tiny copy of every picture at this rate, for counting and matching."""
+    pix_fmt = "rgb24" if color else "gray"
+    frame_size = 64 * 36 * (3 if color else 1)
+    run = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:V:0", "-vf",
+                          f"fps={fps:g}:start_time=0,scale=64:36:flags=area,format={pix_fmt}", "-f", "rawvideo", "-"],
+                         capture_output=True)
+    if run.returncode or not run.stdout:
+        raise RuntimeError("could not read the picture: " + run.stderr.decode("utf-8", "replace")[-500:])
+    return [run.stdout[n:n + frame_size] for n in range(0, len(run.stdout), frame_size)]
+
+
+def _loop_frame_distance(first, other, *, matching=True):
+    """Measure RMS color change, stopping early for clearly different match candidates."""
+    squared = 0
+    maximum = len(first) * 6 ** 2
+    for a, b in zip(first, other):
+        delta = abs(a - b)
+        squared += delta ** 2
+        if matching and (delta > 64 or squared > maximum):
+            return math.inf
+    return math.sqrt(squared / len(first))
+
+
+def _loop_point(pictures, shortest, lookahead):
+    """Keep pictures through the point that best matches the opening movement."""
+    scores = {}
+    opening = _loop_frame_distance(pictures[0], pictures[1], matching=False)
+    for end in range(shortest, len(pictures) - lookahead):
+        start = _loop_frame_distance(pictures[0], pictures[end])
+        if not math.isfinite(start):
+            continue
+        movement = _loop_frame_distance(pictures[lookahead], pictures[end + lookahead])
+        if not math.isfinite(movement):
+            continue
+        # A hard reset also repeats the opening exactly. Compare the actual cut
+        # to one step of motion on either side, allowing a little encoding noise.
+        closing = _loop_frame_distance(pictures[end - 2], pictures[end - 1], matching=False) if end > 1 else 0
+        cut = _loop_frame_distance(pictures[end - 1], pictures[0], matching=False)
+        if cut <= 2 * max(opening, closing) + 3:
+            scores[end] = (start + movement) / 2
+    if not scores:
+        raise Stop("video.no-loop-point", "no smooth cut back to the opening was found",
+                   "use the blend or boomerang style")
+    best = min(scores.values())
+    # Several cycles match about equally well, so keep the longest of them.
+    return max(end for end, score in scores.items() if score <= best * 1.1 + 0.1)
+
+
+def video_timeline_loop(inp, s, out_dir):
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "the file has no picture", "choose a file with a video track")
+    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    style = str(s.get("style", "blend"))
+    pictures = _small_pictures(inp, fps, color=style == "match")
+    frames = len(pictures)
+    picture = (f"[0:V:0]{_sdr(info)}{_square(info)}scale=trunc(iw/2)*2:trunc(ih/2)*2,"
+               f"fps={fps:g}:start_time=0,format=yuv420p")
+    # Every part restarts its clock, and xfade and concat need a constant rate.
+    clock = f"setpts=PTS-STARTPTS,fps={fps:g}"
+    boomerang = style == "boomerang"
+    if boomerang:
+        # reversing holds every picture in memory
+        if frames > 15 * fps:
+            raise Stop("video.too-long", f"a boomerang takes up to 15 s and this lasts {frames / fps:.2f} s",
+                       "trim the video first, or use the blend style")
+        if frames < 3:
+            raise Stop("video.too-short", "a boomerang needs at least 3 frames", "use a longer clip")
+        # the turning points are not repeated, so neither end pauses
+        graph = [f"{picture},split[forward][spare]",
+                 f"[spare]trim=start_frame=1:end_frame={frames - 1},reverse,{clock}[back]",
+                 "[forward][back]concat=n=2:v=1:a=0[vout]"]
+    elif style == "match":
+        shortest = round(fps)
+        lookahead = max(1, round(fps * 0.1))
+        if frames <= shortest + lookahead:
+            raise Stop("video.too-short", "finding a loop point needs more than a second of video",
+                       "use the blend style or a longer clip")
+        keep = _loop_point(pictures, shortest, lookahead)
+        graph = [f"{picture},trim=end_frame={keep},setpts=PTS-STARTPTS[vout]"]
+    else:
+        overlap = max(1, round(float(s.get("overlap", 0.5)) * fps))
+        if frames <= overlap * 2:
+            raise Stop("video.too-short",
+                       f"the video lasts {frames / fps:.2f} s and must be longer than twice the overlap",
+                       "use a shorter overlap or a longer clip")
+        # Play from the end of the overlap, then fade the last pictures into the first ones.
+        # With only one transition frame, both ends contribute equally to that frame.
+        transition = ("blend=all_mode=average:shortest=1" if overlap == 1
+                      else f"xfade=transition=fade:duration={overlap / fps:.6f}:offset=0")
+        graph = [f"{picture},split=3[a][b][c]",
+                 f"[a]trim=start_frame={overlap}:end_frame={frames - overlap},{clock}[body]",
+                 f"[b]trim=start_frame={frames - overlap},{clock}[tail]",
+                 f"[c]trim=end_frame={overlap},{clock}[head]",
+                 f"[tail][head]{transition}[mix]",
+                 "[body][mix]concat=n=2:v=1:a=0[vout]"]
+    sound = info["has_audio"] and not boomerang
+    if sound and style == "match":
+        length = keep / fps
+        # a very short fade at both ends so the sound does not click where it repeats
+        graph.append(f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f},"
+                     f"afade=t=in:d=0.01,afade=t=out:st={length - 0.01:.6f}:d=0.01[aout]")
+    elif sound:
+        length, fade = frames / fps, overlap / fps
+        reset = "asetpts=PTS-STARTPTS"
+        graph += [f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f},asplit=3[d][e][f]",
+                  f"[d]atrim=start={fade:.6f}:end={length - fade:.6f},{reset}[middle]",
+                  f"[e]atrim=start={length - fade:.6f},{reset},afade=t=out:d={fade:.6f}[out]",
+                  f"[f]atrim=end={fade:.6f},{reset},afade=t=in:d={fade:.6f}[in]",
+                  "[out][in]amix=inputs=2:normalize=0[joined]",
+                  "[middle][joined]concat=n=2:v=0:a=1[aout]"]
+    out = os.path.join(out_dir, "loop.mp4")
+    args = ["-i", inp, "-filter_complex", ";".join(graph), "-map", "[vout]"]
+    args += ["-map", "[aout]"] if sound else ["-an"]
+    _run(args + _video_encode_args("mp4") + [out])
+    return {"video": _video_out(out, "mp4")}
+
+
 def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
@@ -2677,6 +2796,7 @@ HANDLERS = {
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.concat": ("video", video_timeline_concat),
+    "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.split": ("video", video_timeline_split),
