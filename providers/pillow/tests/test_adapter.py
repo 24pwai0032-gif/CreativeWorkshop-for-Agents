@@ -1242,5 +1242,157 @@ class Adapter(unittest.TestCase):
             self.assertGreater(b, r)
 
 
+    def _make_brand_logo(self, name="brand_logo.png", dark_bg=False):
+        path = os.path.join(self.dir, name)
+        bg = (14, 18, 28) if dark_bg else (250, 250, 252)
+        im = Image.new("RGB", (240, 160), bg)
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(im)
+        draw.rounded_rectangle([24, 24, 116, 136], radius=18, fill=(22, 119, 86))
+        draw.ellipse([132, 30, 212, 110], fill=(234, 88, 12))
+        draw.rectangle([132, 118, 212, 136], fill=(29, 78, 216))
+        im.save(path, "PNG")
+        return path
+
+    def test_brand_extract_kit_outputs_structured_archive_and_wcag_tokens(self):
+        logo = self._make_brand_logo("acme_logo.png", dark_bg=False)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"brand_name": "Acme Labs", "mode": "auto"},
+            "inputs": {"image": {"path": logo}},
+            "output_dir": self.dir,
+        }})[0]
+        kit_out = reply["result"]["outputs"]["kit"]
+        self.assertEqual(kit_out["format"], "zip")
+        self.assertEqual(kit_out["props"]["brand_name"], "Acme Labs")
+        self.assertEqual(kit_out["props"]["default_theme"], "light")
+
+        with zipfile.ZipFile(kit_out["path"], "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(names, ["brand-kit.json", "brand-sheet.png", "tokens.css", "tokens.json"])
+            for info in zf.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+            kit_data = json.loads(zf.read("brand-kit.json").decode("utf-8"))
+            self.assertEqual(kit_data["brand_name"], "Acme Labs")
+            self.assertTrue(kit_data["contrast"]["ink_on_light_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["muted_on_light_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["ink_on_dark_bg"]["aa_normal"])
+            self.assertTrue(kit_data["contrast"]["muted_on_dark_bg"]["aa_normal"])
+
+            css = zf.read("tokens.css").decode("utf-8")
+            self.assertIn("--brand-primary:", css)
+            self.assertIn('[data-theme="dark"]', css)
+
+            dtcg = json.loads(zf.read("tokens.json").decode("utf-8"))
+            self.assertEqual(dtcg["color"]["brand"]["primary"]["$type"], "color")
+            self.assertTrue(dtcg["color"]["brand"]["primary"]["$value"].startswith("#"))
+
+            with Image.open(io.BytesIO(zf.read("brand-sheet.png"))) as sheet:
+                self.assertEqual(sheet.size, (1200, 800))
+
+        # Dark background logo auto-detects dark default theme
+        dark_logo = self._make_brand_logo("dark_logo.png", dark_bg=True)
+        dark_dir = os.path.join(self.dir, "dark_out")
+        os.makedirs(dark_dir, exist_ok=True)
+        dark_reply = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"mode": "auto"},
+            "inputs": {"image": {"path": dark_logo}},
+            "output_dir": dark_dir,
+        }})[0]
+        self.assertEqual(dark_reply["result"]["outputs"]["kit"]["props"]["default_theme"], "dark")
+
+    def test_brand_apply_kit_renders_all_layouts_from_brief_and_image(self):
+        logo = self._make_brand_logo("brand_src.png", dark_bg=False)
+        kit_dir = os.path.join(self.dir, "kit_out")
+        os.makedirs(kit_dir, exist_ok=True)
+        kit_zip = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.extract-kit",
+            "settings": {"brand_name": "Sonic Studio"},
+            "inputs": {"image": {"path": logo}},
+            "output_dir": kit_dir,
+        }})[0]["result"]["outputs"]["kit"]["path"]
+
+        brief_path = os.path.join(self.dir, "brief.json")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "eyebrow": "RELEASE 2.0",
+                "headline": "Ship Brand Systems in Seconds",
+                "subhead": "Extract WCAG-verified tokens and restyle social cards, posters, and slides deterministically.",
+                "cta": "Explore the Kit",
+                "stats": [
+                    {"value": "4.5:1+", "label": "WCAG AA Contrast"},
+                    {"value": "4 Formats", "label": "Ready Layouts"},
+                    {"value": "100%", "label": "Deterministic"},
+                ],
+            }, f)
+
+        expected = {
+            "social-card": (1200, 1200),
+            "og-banner": (1200, 630),
+            "poster": (1080, 1350),
+            "slide": (1600, 900),
+        }
+        for layout, size in expected.items():
+            out_dir = os.path.join(self.dir, f"layout_{layout}")
+            os.makedirs(out_dir, exist_ok=True)
+            res = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.apply-kit",
+                "settings": {"layout": layout, "theme": "dark" if layout == "poster" else "auto"},
+                "inputs": {"source": {"path": brief_path}, "kit": {"path": kit_zip}},
+                "output_dir": out_dir,
+            }})[0]["result"]["outputs"]["image"]
+            self.assertEqual(res["format"], "png")
+            with Image.open(res["path"]) as im:
+                self.assertEqual(im.size, size, layout)
+
+        # Also works when source is a featured Image AND kit is a raw reference Image
+        raw_dir = os.path.join(self.dir, "raw_img_apply")
+        os.makedirs(raw_dir, exist_ok=True)
+        raw_res = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit",
+            "settings": {"layout": "og-banner", "headline": "Direct Reference Styling"},
+            "inputs": {"source": {"path": logo}, "kit": {"path": logo}},
+            "output_dir": raw_dir,
+        }})[0]["result"]["outputs"]["image"]
+        with Image.open(raw_res["path"]) as im:
+            self.assertEqual(im.size, (1200, 630))
+
+    def test_brand_kit_capabilities_are_byte_for_byte_deterministic(self):
+        import hashlib
+        logo = self._make_brand_logo("det_logo.png", dark_bg=False)
+        brief_path = os.path.join(self.dir, "det_brief.json")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            json.dump({"headline": "Deterministic Output", "subhead": "Identical bytes every run.", "cta": "Verify"}, f)
+
+        kit_hashes = []
+        card_hashes = []
+        for idx in (1, 2):
+            kdir = os.path.join(self.dir, f"det_kit_{idx}")
+            adir = os.path.join(self.dir, f"det_apply_{idx}")
+            os.makedirs(kdir, exist_ok=True)
+            os.makedirs(adir, exist_ok=True)
+            kpath = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.extract-kit",
+                "settings": {"brand_name": "Determinism Co", "mode": "light"},
+                "inputs": {"image": {"path": logo}},
+                "output_dir": kdir,
+            }})[0]["result"]["outputs"]["kit"]["path"]
+            with open(kpath, "rb") as f:
+                kit_hashes.append(hashlib.sha256(f.read()).hexdigest())
+
+            apath = self.call({"method": "invoke", "params": {
+                "capability": "design.brand.apply-kit",
+                "settings": {"layout": "social-card", "theme": "auto"},
+                "inputs": {"source": {"path": brief_path}, "kit": {"path": kpath}},
+                "output_dir": adir,
+            }})[0]["result"]["outputs"]["image"]["path"]
+            with open(apath, "rb") as f:
+                card_hashes.append(hashlib.sha256(f.read()).hexdigest())
+
+        self.assertEqual(kit_hashes[0], kit_hashes[1])
+        self.assertEqual(card_hashes[0], card_hashes[1])
+
+
 if __name__ == "__main__":
     unittest.main()

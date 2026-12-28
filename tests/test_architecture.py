@@ -345,6 +345,34 @@ class Graphs(unittest.TestCase):
                          "wire.type-mismatch")
         self.assertFalse(error_code(lambda: pipeline.plan("video.subtitle.burn-in", [self.CLIP], {"subtitle": self.SRT})))
 
+    def test_brand_extract_kit_can_feed_apply_kit(self):
+        pipeline = self.s["pipeline"]
+        steps = pipeline.compile({
+            "name": "brand-chain",
+            "inputs": {"logo": "Image"},
+            "outputs": {"card": {"type": "Image", "from": "$card"}},
+            "steps": {
+                "kit": {"use": "design.brand.extract-kit", "in": "$inputs.logo"},
+                "card": {"use": "design.brand.apply-kit", "in": {"source": "$inputs.logo", "kit": "$kit"}},
+            },
+        })
+        self.assertEqual([s["block_id"] for s in steps], ["design.brand.extract-kit", "design.brand.apply-kit"])
+        self.assertEqual(steps[1]["wires"], {"source": ("input",), "kit": ("step", 0, "kit")})
+
+        # Also accepts a raw Image reference directly on kit without wire.type-mismatch
+        raw_steps = pipeline.compile({
+            "name": "brand-raw",
+            "inputs": {"logo": "Image"},
+            "outputs": {"card": {"type": "Image", "from": "$card"}},
+            "steps": {
+                "card": {"use": "design.brand.apply-kit", "in": {"source": "$inputs.logo", "kit": "$inputs.logo"}},
+            },
+        })
+        self.assertEqual(len(raw_steps), 1)
+
+        plan = pipeline.plan("design.brand.restyle", [FIXTURE])
+        self.assertEqual(plan["outputs"], {"kit": "Archive", "card": "Image"})
+
 
 class Errors(unittest.TestCase):
     def setUp(self):
