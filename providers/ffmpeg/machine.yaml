@@ -68,7 +68,9 @@ bindings:
   - video.analyze.review-flags@1
   - video.analyze.shot-overlap@1
   - video.analyze.social-ready@1
+  - video.analyze.sound-blueprint@1
   - video.audio.extract@1
+  - video.audio.match-mix@1
   - video.audio.mix-in@1
   - video.audio.mute@1
   - video.audio.replace@1
