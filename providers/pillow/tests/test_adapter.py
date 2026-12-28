@@ -857,6 +857,29 @@ class Adapter(unittest.TestCase):
                     self.assertIn("single-frame", result["error"]["data"]["message"])
                     self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
 
+    def test_picture_edits_reject_animations_before_writing(self):
+        frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue")]
+        for ext in ("gif", "webp"):
+            path = os.path.join(self.dir, f"moving.{ext}")
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100)
+            for capability, settings in (("image.adjust.grayscale", {}), ("image.filter.blur", {"radius": 2}),
+                                         ("image.composite.border", {})):
+                with self.subTest(ext=ext, capability=capability):
+                    result = self.invoke(capability, settings, path)
+                    self.assertNotIn("result", result)
+                    self.assertIn("single-frame", result["error"]["data"]["message"])
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
+
+    def test_picture_edits_accept_phone_photos_with_a_preview(self):
+        path = os.path.join(self.dir, "phone.jpg")
+        Image.new("RGB", (32, 16), "red").save(path, "MPO", save_all=True, append_images=[Image.new("RGB", (8, 4), "blue")])
+        with Image.open(path) as photo:
+            self.assertEqual((photo.format, photo.n_frames), ("MPO", 2))
+        for capability, settings in (("image.adjust.invert", {}), ("image.geometry.flip", {})):
+            with self.subTest(capability=capability):
+                out = self.invoke(capability, settings, path)["result"]["outputs"]["image"]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), (32, 16))
+
     def test_format_conversion_rejects_multipage_tiff_before_writing(self):
         path = os.path.join(self.dir, "pages.tiff")
         pages = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]
