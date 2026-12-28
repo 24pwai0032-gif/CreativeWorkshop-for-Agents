@@ -28,6 +28,7 @@ import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
+import speed_ramp as ramps  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2935,6 +2936,104 @@ def video_frames_to_sprite_sheet(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(names), "bytes": os.path.getsize(archive)}}}
 
 
+def video_timeline_speed_ramp(inp, s, out_dir):
+    preset = s.get("preset", "impact")
+    easing = s.get("easing")
+    strength = s.get("strength", 0.5)
+    focus = s.get("focus", 0.5)
+    fps = s.get("fps")
+    preserve_audio = s.get("preserve_audio", True)
+
+    if not os.path.isfile(inp):
+        raise Stop("video.missing-picture", "No such file", "Choose a video")
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"] or not info["width"] or not info["height"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
+
+    still = info["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff", "gif") and info["duration"] < 0.1
+    if still:
+        raise Stop("video.not-a-video", "A still picture has no timeline to ramp", "Choose a video")
+    timing = _edit_video_info(inp)
+    duration = timing["duration"]
+    if duration < 0.1:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long",
+                   "Use a longer video")
+
+    given = s.get("keyframes", [])
+    keyframes = None
+    if preset == "custom":
+        try:
+            keyframes = ramps.read_keyframes(given, duration)
+        except ValueError as exc:
+            raise Stop("video.speed-ramp-keyframes", str(exc),
+                       "Give 2 to 32 points with increasing t inside the clip, such as "
+                       "[{\"t\":0,\"speed\":1},{\"t\":1,\"speed\":0.25}]") from None
+    elif given not in ([], "", None):
+        raise Stop("video.speed-ramp-keyframes", "keyframes are only used with preset custom",
+                   "Set preset to custom, or remove keyframes")
+
+    points, chosen = ramps.curve(preset, strength, focus, duration, easing, keyframes)
+    count = min(48, max(16, int(round(duration * 12))))
+    pieces = ramps.segments(points, chosen, duration, count)
+    if not pieces:
+        raise Stop("video.too-short", "The video must be at least 0.1 seconds long", "Use a longer video")
+
+    if fps is None:
+        rate = info["fps"] if info["fps"] and info["fps"] > 0 else 30.0
+        rate = min(120.0, max(1.0, rate))
+    else:
+        rate = fps
+
+    # Piecewise map from source time T to output time. Commas are escaped for the filter graph.
+    out_len = 0.0
+    mapped = []
+    for a, b, speed, olen in pieces:
+        mapped.append((a, b, out_len, speed))
+        out_len += olen
+    expr = f"{out_len:.6f}"
+    for a, b, ostart, speed in reversed(mapped):
+        expr = f"if(lt(T\\,{b:.6f})\\,{ostart:.6f}+(T-{a:.6f})/{speed:.6f}\\,{expr})"
+
+    keep_audio = preserve_audio and info["has_audio"]
+    parts = [f"[0:V:0]setpts=PTS-STARTPTS,setpts=({expr})/TB,fps={rate:.6f}:eof_action=pass,format=yuv420p[vout]"]
+    if keep_audio:
+        # Give each tempo filter enough source on both sides to fill its processing windows.
+        # Keep only the intended interval after retiming, so filter delay cannot shrink the joins.
+        context = min(0.16, duration)
+        audio_pieces = ramps.join_constant_pieces(pieces)
+        n = len(audio_pieces)
+        align = _edit_audio_clock(timing, info["sample_rate"])
+        split = "".join(f"[as{i}]" for i in range(n))
+        # Reflect a little of the track past its end for the last tempo window.
+        # A silent tail stays silent. The extra material is only filter context.
+        parts.append(f"[0:a:0]{align},apad=whole_dur={duration:.6f},atrim=duration={duration:.6f},asplit[body][tail]")
+        parts.append(f"[tail]atrim=start={duration - context:.6f},areverse,asetpts=N/SR/TB[reflected]")
+        parts.append(f"[body][reflected]concat=n=2:v=0:a=1,asplit={n}{split}")
+        labels = []
+        for i, (a, b, speed, length) in enumerate(audio_pieces):
+            start = max(0.0, a - context)
+            offset = (a - start) / speed
+            parts.append(
+                f"[as{i}]atrim=start={start:.6f}:end={b + context:.6f},asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},apad,atrim=start={offset:.6f},atrim=duration={length:.6f},"
+                f"asetpts=N/SR/TB[a{i}]"
+            )
+            labels.append(f"[a{i}]")
+        parts.append(f"{''.join(labels)}concat=n={n}:v=0:a=1[aout]")
+
+    out = os.path.join(out_dir, "speed-ramp.mp4")
+    args = ["-copyts", "-start_at_zero", "-i", inp, "-filter_complex", ";".join(parts), "-map", "[vout]"]
+    if keep_audio:
+        args += ["-map", "[aout]"]
+    else:
+        args += ["-an"]
+    args += _video_encode_args() + ["-ar", str(info["sample_rate"] or 44100), out] if keep_audio else _video_encode_args() + [out]
+    if keep_audio and info["sample_rate"] and info["sample_rate"] < 32000:
+        args = [a if a != "128k" else "48k" for a in args]
+    _run(args)
+    return {"video": _video_out(out, "mp4")}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3002,6 +3101,7 @@ HANDLERS = {
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
+    "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
