@@ -277,6 +277,26 @@ class FFmpegAdapterTests(unittest.TestCase):
         pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", video, "-vf", "crop=2:2", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
         return [round(value, -1) for value in pixels[::4]]
 
+    def test_fade_out_reaches_the_end_of_both_tracks(self):
+        for picture, sound in ((1, 2.5), (2.5, 1), (1, 1)):
+            with self.subTest(picture=picture, sound=sound):
+                clip = os.path.join(self.tmp, "uneven.mp4")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=white:s=64x64:r=24:d={picture}",
+                                "-f", "lavfi", "-i", f"sine=440:r=48000:d={sound},volume=6", "-pix_fmt", "yuv420p",
+                                "-c:a", "aac", clip], check=True)
+                res = self.invoke("video.effects.fade@1", "video", clip, {"fade_in": 0, "fade_out": 0.5})
+                out = res["result"]["outputs"]["video"]["path"]
+                levels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-vf", "scale=1:1", "-f", "rawvideo",
+                                                  "-pix_fmt", "gray", "-"])
+                self.assertGreater(levels[int((picture - 0.6) * 24)], 225)
+                self.assertLess(levels[-1], 40)
+
+                def loudest(start, end):
+                    heard = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-af", f"atrim={start}:{end}",
+                                                     "-ac", "1", "-f", "s16le", "-"])
+                    return max(map(abs, array.array("h", heard)))
+                self.assertLess(loudest(sound - 0.05, sound), loudest(sound - 0.8, sound - 0.6) / 5)
+
     def test_every_split_clip_has_the_length_asked_for(self):
         for rate in ("24", "30", "30000/1001"):
             with self.subTest(rate=rate):
