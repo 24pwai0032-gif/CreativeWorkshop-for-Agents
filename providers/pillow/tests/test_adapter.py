@@ -113,6 +113,42 @@ class Adapter(unittest.TestCase):
         grid = _open_copy(out["path"]).convert("RGB")
         self.assertEqual([grid.getpixel((x, 10)) for x in (60, 100)], [(0, 0, 255), (0, 255, 0)])
 
+    def test_grid_leaves_no_image_out(self):
+        paths = [self.png(f"{i}.png", Image.new("RGB", (40, 40), (0, 0, 40 * i))) for i in range(1, 6)]
+
+        def grid(count, **settings):
+            return self.invoke("image.composite.grid@1", {"extra_images": ",".join(paths[:count]), "gap": 0,
+                                                          "tile_width": 40, **settings})
+
+        self.assertIn("6 images do not fit a grid of 2 columns and 2 rows. Use rows 3", grid(5)["error"]["message"])
+        self.assertIn("2 images do not fit a grid of 1 columns and 1 rows. Use rows 2", grid(1, columns=1, rows=1)["error"]["message"])
+        whole = _open_copy(grid(5, rows=3)["result"]["outputs"]["image"]["path"]).convert("RGB")
+        self.assertEqual([whole.getpixel((20 + 40 * (i % 2), 10 + 20 * (i // 2)))[2] for i in range(1, 6)], [40, 80, 120, 160, 200])
+        self.assertIn("result", grid(3))        # exactly full
+        self.assertIn("result", grid(1))        # fewer images repeat, as before
+
+    def test_grid_with_too_many_images_for_any_number_of_rows(self):
+        extra = ",".join([self.rgba] * 12)
+        error = self.invoke("image.composite.grid@1", {"extra_images": extra, "columns": 1, "rows": 12})["error"]["message"]
+        self.assertIn("13 images do not fit", error)
+        self.assertIn("Use more columns", error)
+
+    def test_rounded_corners_are_smooth_and_alike(self):
+        for size in ((120, 90), (121, 91)):
+            for radius in (3, 30, 500):
+                with self.subTest(size=size, radius=radius):
+                    path = self.png("flat.png", Image.new("RGB", size, "red"))
+                    out = self.invoke("image.composite.border@1", {"width": 0, "radius": radius}, path)["result"]["outputs"]["image"]
+                    alpha = _open_copy(out["path"]).getchannel("A")
+                    self.assertGreater(len(set(alpha.tobytes())), 3)        # soft steps, not only on and off
+                    self.assertLess(alpha.getpixel((0, 0)), 16)
+                    self.assertEqual(alpha.getpixel((size[0] // 2, size[1] // 2)), 255)
+                    for turn in (Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM):
+                        self.assertEqual(alpha.transpose(turn).tobytes(), alpha.tobytes())
+                    curve = min(radius, size[0] // 2, size[1] // 2)
+                    if curve * 2 + 2 < size[0]:       # the straight edge between the corners is untouched
+                        self.assertEqual(set(alpha.crop((curve + 1, 0, size[0] - curve - 1, 1)).tobytes()), {255})
+
     def test_webp_tiles_preserve_png_transparent_color(self):
         image = Image.new("RGB", (64, 48), "blue")
         image.paste("orange", (16, 12, 48, 36))

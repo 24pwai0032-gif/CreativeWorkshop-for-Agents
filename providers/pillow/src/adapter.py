@@ -605,8 +605,18 @@ def _undated_profile(profile):
 
 def _round_corners(image, radius):
     rgba = image.convert("RGBA")
-    mask = Image.new("L", rgba.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([(0, 0), (rgba.width - 1, rgba.height - 1)], radius=radius, fill=255)
+    mask = Image.new("L", rgba.size, 255)
+    across = min(2 * radius, *rgba.size)
+    side = (across + 1) // 2
+    # Pillow draws curves without smoothing. Draw one corner large and shrink it, so its edge has soft steps.
+    fine = 8
+    corner = Image.new("L", (side * fine, side * fine), 0)
+    ImageDraw.Draw(corner).ellipse([0, 0, across * fine - 1, across * fine - 1], fill=255)
+    corner = corner.reduce(fine)
+    right, bottom = rgba.width - side, rgba.height - side
+    for at, turned in (((0, 0), corner), ((right, 0), ImageOps.mirror(corner)),
+                       ((0, bottom), ImageOps.flip(corner)), ((right, bottom), ImageOps.flip(ImageOps.mirror(corner)))):
+        mask.paste(turned, at)
     rgba.putalpha(ImageChops.darker(rgba.getchannel("A"), mask))
     return rgba
 
@@ -905,6 +915,10 @@ def composite_grid(image, s):
     tile_w = max(32, int(s.get("tile_width", 240)))
     bg = _parse_color(s.get("background", "#ffffff"))
     extras = _split_paths(str(s.get("extra_images") or ""))
+    if len(extras) + 1 > cols * rows:
+        needed = -(-(len(extras) + 1) // cols)
+        room = f"rows {needed}" if needed <= 12 else "more columns, or make several grids"
+        raise ValueError(f"{len(extras) + 1} images do not fit a grid of {cols} columns and {rows} rows. Use {room}")
     sources = [image] + [_to_8bit(ImageOps.exif_transpose(_open({"path": p}))) for p in extras]
     ratio = image.height / max(1, image.width)
     tile_h = max(16, round(tile_w * ratio))
