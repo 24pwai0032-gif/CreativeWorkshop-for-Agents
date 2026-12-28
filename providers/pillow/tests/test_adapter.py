@@ -1241,6 +1241,28 @@ class Adapter(unittest.TestCase):
             self.assertEqual(a, 255)
             self.assertGreater(b, r)
 
+    def test_text_image_from_files_saved_by_windows_programs(self):
+        def typeset(encoding, words="Hello\nWorld\n"):
+            path = os.path.join(self.dir, "words.txt")
+            with open(path, "w", encoding=encoding) as f:
+                f.write(words)
+            return self.call({"method": "invoke", "params": {
+                "capability": "design.typeset.text-image@1", "settings": {"size": 24},
+                "inputs": {"text": {"path": path, "format": "txt"}}, "output_dir": self.dir}})[0]
+
+        def picture(encoding):
+            response = typeset(encoding)
+            self.assertIn("result", response, response)
+            image = _open_copy(response["result"]["outputs"]["image"]["path"])
+            return image.size, image.tobytes()
+
+        expected = picture("utf-8")
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(picture(encoding), expected)
+        # The built-in font has no accents. The message names the letters as they were typed.
+        self.assertIn("cannot draw these characters: '\u00e9'", typeset("cp1252", "Caf\u00e9")["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

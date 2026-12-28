@@ -395,6 +395,18 @@ class Adapter(unittest.TestCase):
                                         path, "palette", "palette"))
         self.assertEqual([c["hex"] for c in payload["colors"]], ["#ff6600", "#0066ff"])
 
+    def test_palettes_saved_by_windows_programs(self):
+        gimp = "GIMP Palette\nName: Marque\n255 102   0\tOrang\u00e9\n"
+        for encoding in ("utf-16", "cp1252"):
+            for name, text in (("brand.gpl", gimp), ("brand.json", '{"colors": [{"hex": "#ff6600", "name": "Orang\u00e9"}]}')):
+                with self.subTest(encoding=encoding, name=name):
+                    path = os.path.join(self.dir, name)
+                    with open(path, "w", encoding=encoding) as f:
+                        f.write(text)
+                    tokens = self.read(self.output("color.palette.export-tokens@1", {"prefix": "color"}, path, "palette", "tokens"))
+                    self.assertEqual(tokens["color-1"]["$description"], "Orang\u00e9")
+                    self.assertEqual(tokens["color-1"]["$value"]["hex"], "#ff6600")
+
     def test_contrast_needs_a_solid_background(self):
         for background in ("transparent", "#ffffff80"):
             error = self.invoke("color.accessibility.contrast@1", {},

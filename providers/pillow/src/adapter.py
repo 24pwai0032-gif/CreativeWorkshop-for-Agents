@@ -3,6 +3,7 @@
 This file is the whole adapter. It knows Pillow and the protocol; it knows nothing about
 the rest of CreativeWorkshop.
 """
+import codecs
 import io
 import json
 import math
@@ -753,9 +754,20 @@ def watermark(image, s):
     return out if _has_alpha(image) else out.convert("RGB")
 
 
+def _read_text(path):
+    """The text of a file. PowerShell and Notepad also save UTF-16, and older programs Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
 def typeset_text_image(text_path, s, output_dir):
-    with open(text_path, encoding="utf-8") as f:
-        text = _plain_text(f.read()).strip() or " "
+    text = _plain_text(_read_text(text_path)).strip() or " "
     size = int(s.get("size", 36))
     fg = _parse_color(s.get("color", "#111111"))
     bg = _parse_color(s.get("background", "#ffffff"))
