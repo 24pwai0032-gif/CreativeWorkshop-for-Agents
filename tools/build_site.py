@@ -228,6 +228,22 @@ def utility(item, contract, command=None):
     return "\n".join([*html, "</article>"])
 
 
+def page_template(name, current, prefix=""):
+    """Use the same navigation on the catalog, reference and static job pages."""
+    site = Path(ROOT, "site")
+    template = (site / f"{name}.template").read_text(encoding="utf-8")
+    home = (site / "index.html").read_text(encoding="utf-8")
+    for part in ("header", "footer"):
+        html = re.search(rf"<{part}[ >].*?</{part}>", home, re.S)[0]
+        if part == "header":
+            html = html.replace(' aria-current="page"', '')
+            html = html.replace(f'href="{current}"', f'href="{current}" aria-current="page"', 1)
+        if prefix:
+            html = re.sub(r'(href|src)="(?!https?:)(\./)?', rf'\1="{prefix}', html)
+        template = template.replace("{{ %s }}" % part, html)
+    return template
+
+
 def write_reference(items, contracts):
     groups = {}
     for item in items:
@@ -242,7 +258,7 @@ def write_reference(items, contracts):
     links = " ".join(f'<a href="#{escape(d)}">{escape(entries[0]["domainLabel"])}</a>'
                      for d, entries in groups.items())
     site = Path(ROOT, "site")
-    template = (site / "reference.template").read_text(encoding="utf-8")
+    template = page_template("reference", "reference.html")
     page = template.replace("{{ domains }}", links).replace("{{ utilities }}", "\n".join(sections))
     (site / "reference.html").write_text(page, encoding="utf-8")
 
@@ -309,11 +325,7 @@ def write_jobs(jobs, items, contracts):
     folder.mkdir(exist_ok=True)
     for old in folder.glob("*.html"):
         old.unlink()
-    home = (site / "index.html").read_text(encoding="utf-8")
-    template = (site / "job.template").read_text(encoding="utf-8")
-    for part in ("header", "footer"):       # the home page's own, with its links pointing one folder up
-        html = re.search(rf"<{part}[ >].*?</{part}>", home, re.S)[0]
-        template = template.replace("{{ %s }}" % part, re.sub(r'(href|src)="(?!https?:)(\./)?', r'\1="../', html))
+    template = page_template("job", "jobs/", "../")
 
     def write(name, title, description, body):
         values = {"title": escape(f"{title} · CreativeWorkshop"), "description": escape(description),

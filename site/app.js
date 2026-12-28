@@ -2,10 +2,23 @@
   "use strict";
 
   const REPO = "https://github.com/imagine-art/CreativeWorkshop-for-Agents";
-  const EXAMPLES = [
-    "resize a photo", "make my podcast louder", "turn a video into a GIF",
-    "extract text from a PDF", "PNG to JPG", "trace a logo",
-  ];
+  const MEDIA = {
+    all: ["All tools", "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
+    image: ["Images", "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 17l5-5 4 4 4-5 5 6M14 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"],
+    video: ["Video", "M5 5h8q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM15 10l6-4v12l-6-4"],
+    audio: ["Audio", "M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"],
+    document: ["Documents", "M14 2H6q-2 0-2 2v16q0 2 2 2h12q2 0 2-2V8ZM14 2v6h6M8 12h8m-8 4h6"],
+    vector: ["Vector", "m3 21 4-14 8-4 6 6-4 8Zm0 0 8-8M8 7l9 10M15 3l2-2 6 6-2 2"],
+    "3d": ["3D", "m12 2 9 5v10l-9 5-9-5V7Zm0 20V12l9-5m-9 5L3 7"],
+  };
+  const MORE_ICONS = {
+    animation: "M4 9v11h11M4 16H2M8 20v2M4 12H2M12 20v2M8 3h13v13H8zM13 7l4 2.5-4 2.5Z",
+    color: "M13 22a10 10 0 1 1 9-11c0 6-8 1-8 5 0 2 3 6-1 6ZM7 12h.2M9 7h.2M14 6h.2M18 10h.2",
+    design: "M3 3h7v7H3zM21 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M6.5 14l4 7h-8ZM14 14h7v7h-7z",
+    font: "M4 8V4h16v4M12 4v16M8 20h8",
+    material: "m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5",
+    media: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z",
+  };
   const TASKS = [
     { id: "edit",     label: "Edit",            hint: "crop, resize, blur, flip" },
     { id: "convert",  label: "Convert",         hint: "formats, PDF, SVG, GIF" },
@@ -32,7 +45,7 @@
     "image.animated.extract-frames": "animation.gif",
     "image.layers.to-psd": "character.ai",
   };
-  const MODES = { first: "Mac / Linux", windows: "Windows", ai: "Give to AI", local: "Local repo" };
+  const MODES = { first: "Mac / Linux", windows: "Windows", ai: "AI prompt", local: "Local repo" };
   const STATUS = { working: "Works now", mapped: "Coming", gap: "No tool yet" };
   const $ = id => document.getElementById(id);
   const input = $("q"), results = $("results"), wrap = $("results-wrap");
@@ -85,7 +98,7 @@
           ' Check the settings with cw describe ' +
           id + ' and show me the plan before running it. Save the result as a new file.' +
           (password ? ' Stop before entering credentials. The default passwords are public.' : ''),
-        note: 'Paste this into Claude, Cursor, ChatGPT, or any AI assistant. <a href="' + REPO + '/blob/main/interfaces/interface-mcp/README.md">MCP setup</a>',
+        note: 'Paste this into an AI assistant that can run local commands, such as Claude Code or Codex. <a href="' + REPO + '/blob/main/interfaces/interface-mcp/README.md">MCP setup</a>',
       };
     }
     if (mode === "local") return { code: (windows ? "bin\\cw.cmd " : "bin/cw ") + command, note };
@@ -153,6 +166,29 @@
     ).join("");
   }
 
+  function renderDomains(choices) {
+    const main = choices.filter(([id]) => Object.hasOwn(MEDIA, id));
+    const extra = choices.filter(([id]) => !Object.hasOwn(MEDIA, id));
+    const bar = $("domains");
+    const focused = bar.contains(document.activeElement);
+    bar.innerHTML = main.map(([id]) => {
+      const [label, path] = MEDIA[id];
+      return `<button type="button" data-domain="${id}" aria-pressed="${state.domain === id}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>${label}</button>`;
+    }).join("");
+    if (extra.length) {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "More media types");
+      select.add(new Option("More", ""));
+      select.options[0].disabled = true;
+      for (const [id, label] of extra) select.add(new Option(label, id));
+      if (extra.some(([id]) => id === state.domain)) select.value = state.domain;
+      select.onchange = () => filter("domain", select.value);
+      bar.appendChild(select);
+    }
+    if (focused) (bar.querySelector('[aria-pressed="true"]') || bar.querySelector("select")).focus({ preventScroll: true });
+  }
+
   function renderFilter(key, rows, labels, all) {
     const counts = new Map();
     for (const { item } of rows) counts.set(item[key], (counts.get(item[key]) || 0) + 1);
@@ -160,15 +196,31 @@
     for (const [id, label] of labels) {
       if (counts.has(id) || id === state[key]) choices.push([id, label, counts.get(id) ?? 0]);
     }
-    const chips = $(key + "s"), select = $(key);
+    const select = $(key);
+    select.replaceChildren(...choices.map(([id, label]) => new Option(label, id)));
+    select.value = state[key];
+    if (key === "domain") return renderDomains(choices);
+    const chips = $("tasks");
     const focused = chips.contains(document.activeElement);
     chips.innerHTML = choices.map(([id, label, n]) =>
       `<button type="button" data-${key}="${esc(id)}" aria-pressed="${state[key] === id}">
         ${id === "all" ? "All" : esc(label)} <span class="chip-n">${n}</span></button>`).join("");
-    select.replaceChildren(...choices.map(([id, label]) => new Option(label, id)));
-    select.value = state[key];
     if (focused) chips.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
-    return counts.size;
+  }
+
+  function showFilters(visible) {
+    $("filter-toggle").setAttribute("aria-expanded", visible);
+  }
+
+  function filter(key, value) {
+    const fromHome = wrap.hidden;
+    state[key] = value;
+    document.body.classList.add("browsing");
+    run();
+    if (fromHome) {
+      if (!document.activeElement?.getClientRects().length) wrap.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
   }
 
   function syncStatusButtons() {
@@ -184,7 +236,9 @@
     if (state.domain !== "all") params.set("domain", state.domain);
     if (state.status !== "all") params.set("status", state.status);
     if (!params.size && document.body.classList.contains("browsing")) params.set("browse", "all");
-    history.replaceState(null, "", location.pathname + (params.toString() ? "?" + params : ""));
+    const url = location.pathname + (params.size ? "?" + params : "");
+    if (params.size && !location.search) history.pushState(null, "", url);
+    else history.replaceState(null, "", url);
   }
 
   let shown = [], rendered = 0, matches, openIds, timer;
@@ -204,27 +258,25 @@
 
     const activeFilter = state.task !== "all" || state.domain !== "all" || state.status !== "all";
     const browsing = document.body.classList.contains("browsing") || activeFilter;
-    if (!query && !browsing) {
-      document.body.classList.remove("searching");
-      syncUrl("");
-      wrap.hidden = true;
-      results.replaceChildren();
-      return;
-    }
-    document.body.classList.add("searching");
-    wrap.hidden = false;
-
-    openIds = new Set([...results.querySelectorAll("details[open]")].map(el => el.dataset.id));
-    if (query) openIds.add(query.toLowerCase());
     const base = query
       ? window.CWSearch.search(state.index, query, matchesStatus)
       : state.all.filter(matchesStatus).map((item) => ({ item: item }));
 
     renderFilter("task", base, Object.entries(TASK_LABEL), "All tasks");
     const afterTask = state.task === "all" ? base : base.filter((r) => r.item.task === state.task);
-    const types = renderFilter("domain", afterTask, state.labels, "All media");
-    $("domain-row").hidden = types <= 1 && state.domain === "all";
+    renderFilter("domain", afterTask, state.labels, "All media");
     syncUrl(query);
+    const searching = Boolean(query || browsing);
+    if (searching !== document.body.classList.contains("searching")) showFilters(searching);
+    document.body.classList.toggle("searching", searching);
+    wrap.hidden = !searching;
+    $("featured").hidden = $("task-browse").hidden = $("examples").hidden = searching;
+    if (!searching) {
+      results.replaceChildren();
+      return;
+    }
+    openIds = new Set([...results.querySelectorAll("details[open]")].map(el => el.dataset.id));
+    if (query) openIds.add(query.toLowerCase());
     shown = state.domain === "all" ? afterTask : afterTask.filter((r) => r.item.domain === state.domain);
 
     matches = query ? CWSearch.matchesQuery(query) : null;
@@ -256,6 +308,7 @@
     state.domain = "all";
     state.status = "all";
     document.body.classList.remove("browsing");
+    showFilters(false);
     run();
   }
 
@@ -278,64 +331,89 @@
     }, 1800);
   }
 
+  const setupDialog = $("setup");
+  if (setupDialog.showModal) {
+    const trigger = document.querySelector(".start");
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.onclick = event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      setupDialog.showModal();
+    };
+    setupDialog.querySelector(".copy").onclick = event => copy(event.currentTarget);
+  }
+
   function setup(data) {
-    const params = new URLSearchParams(location.search);
-    state.all = data.utilities;
-    state.labels = [...new Map(state.all.map(u => [u.domain, u.domainLabel]))].sort();
+    // Keep the complete roadmap searchable, but show runnable tools first when browsing.
+    state.all = data.utilities.slice().sort((a, b) => (b.status === "working") - (a.status === "working"));
+    const order = Object.keys(MEDIA);
+    const rank = key => order.includes(key) ? order.indexOf(key) : order.length;
+    state.labels = [...new Map(state.all.map(u => [u.domain, u.domainLabel]))]
+      .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
     const byId = new Map(state.all.map((u) => [u.id, u]));
-    state.index = window.CWSearch.build(state.all);
+    state.index = window.CWSearch.build(data.utilities);
     const workingCount = state.all.filter((u) => u.status === "working").length;
-    const domains = state.labels.length;
-    if (params.get("browse") === "all" || params.has("task") || params.has("domain") || params.has("status")) {
-      document.body.classList.add("browsing");
-    }
-    $("stats").innerHTML = "<b>" + state.all.length + "</b> utilities · " +
-      "<a href=\"#\" id=\"browse-working\"><b>" + workingCount + "</b> work today</a> · " +
-      "<b>" + domains + "</b> domains · <a href=\"#\" id=\"browse\">browse all</a>";
-    $("examples").innerHTML = EXAMPLES.map((e) => "<button type=\"button\">" + esc(e) + "</button>").join("");
+    $("total").textContent = workingCount + " free,";
+    $("browse-working").textContent = workingCount + " available now";
+    $("browse").href = "?browse=all";
+    $("toolbar").hidden = false;
+    $("filters").hidden = false;
+    $("filter-toggle").onclick = event => showFilters(event.currentTarget.getAttribute("aria-expanded") !== "true");
+    $("media-list").innerHTML = state.labels.map(([id, label]) => {
+      const path = MEDIA[id]?.[1] || MORE_ICONS[id] || MORE_ICONS.media;
+      return `<button type="button" data-domain="${esc(id)}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
+        ${esc(MEDIA[id]?.[0] || label)}</button>`;
+    }).join("");
+    $("media-list").onclick = event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      $("media-picker").hidePopover();
+      filter("domain", button.dataset.domain);
+    };
     renderTaskBrowse();
 
     $("home-link").addEventListener("click", function (e) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       resetAll();
       input.focus();
     });
-    $("examples").addEventListener("click", function (e) {
-      if (e.target.tagName !== "BUTTON") return;
-      input.value = e.target.textContent;
-      state.task = "all";
-      state.domain = "all";
-      run();
-      wrap.focus({ preventScroll: true });
-      window.scrollTo(0, 0);
-    });
-    function browse(task, status) {
+    function browse(task, status, query = "") {
       state.task = task;
       state.status = status;
       state.domain = "all";
-      input.value = "";
-      document.body.classList.add("browsing");
+      input.value = query;
+      document.body.classList.toggle("browsing", !query);
       run();
       wrap.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     }
+    $("examples").addEventListener("click", function (e) {
+      if (e.target.tagName === "BUTTON") browse("all", "all", e.target.textContent);
+    });
     $("task-grid").addEventListener("click", function (e) {
       const btn = e.target.closest("button[data-task]");
       if (!btn) return;
       browse(btn.dataset.task, "all");
     });
-    $("browse").onclick = event => { event.preventDefault(); browse("all", "all"); };
-    $("browse-working").onclick = event => { event.preventDefault(); browse("all", "working"); };
+    for (const link of [$("browse"), $("browse-working")]) {
+      link.onclick = event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        browse("all", link.id === "browse" ? "all" : "working");
+      };
+    }
     for (const key of ["task", "domain"]) {
       $(key + "s").onclick = event => {
         const button = event.target.closest("button");
-        if (button) { state[key] = button.dataset[key]; run(); }
+        if (button) filter(key, button.dataset[key]);
       };
-      $(key).onchange = event => { state[key] = event.target.value; run(); };
+      $(key).onchange = event => filter(key, event.target.value);
     }
     $("status").onclick = event => {
       const button = event.target.closest("button");
-      if (button) { state.status = button.dataset.status; run(); }
+      if (button) filter("status", button.dataset.status);
     };
     $("clear-filters").onclick = () => { resetAll(); input.focus(); };
     $("more").onclick = () => {
@@ -359,22 +437,36 @@
       }
       current.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
     };
-    input.form.onsubmit = event => { event.preventDefault(); run(); };
+    input.form.onsubmit = event => {
+      event.preventDefault();
+      if (!input.value.trim()) document.body.classList.add("browsing");
+      run();
+      wrap.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    };
     input.oninput = () => {
       if (input.value.trim()) document.body.classList.remove("browsing");
       clearTimeout(timer);
       timer = setTimeout(run, 80);
     };
     document.addEventListener("keydown", event => {
-      if (event.ctrlKey || event.altKey || event.metaKey || event.target.tagName === "SELECT") return;
+      if (setupDialog.open || event.ctrlKey || event.altKey || event.metaKey || event.target.tagName === "SELECT") return;
+      // Let Escape close the menu or media picker without clearing the search.
+      if (event.target.closest("[popover], [popovertarget]")) return;
       if (event.key === "/" && event.target !== input) { event.preventDefault(); input.focus(); }
       if (event.key === "Escape") { resetAll(); input.focus(); }
     });
-    input.value = (params.get("q") || input.value).slice(0, input.maxLength);
-    if (Object.hasOwn(TASK_LABEL, params.get("task"))) state.task = params.get("task");
-    if (state.labels.some(([id]) => id === params.get("domain"))) state.domain = params.get("domain");
-    if (["working", "coming"].includes(params.get("status"))) state.status = params.get("status");
-    run();
+    function restore(fallback) {
+      const params = new URLSearchParams(location.search);
+      input.value = (params.get("q") || fallback).slice(0, input.maxLength);
+      state.task = Object.hasOwn(TASK_LABEL, params.get("task")) ? params.get("task") : "all";
+      state.domain = state.labels.some(([id]) => id === params.get("domain")) ? params.get("domain") : "all";
+      state.status = ["working", "coming"].includes(params.get("status")) ? params.get("status") : "all";
+      document.body.classList.toggle("browsing", params.get("browse") === "all");
+      run();
+    }
+    window.addEventListener("popstate", () => restore(""));
+    restore(input.value);
   }
 
   fetch("data/utilities.json")

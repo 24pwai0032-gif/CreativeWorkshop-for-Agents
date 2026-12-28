@@ -11,6 +11,55 @@ async function check() {
     page.on("pageerror", error => errors.push(error));
     await page.route("https://**/*", route => route.abort());
     await page.goto("http://127.0.0.1:8765/");
+    await page.waitForSelector("#toolbar");
+    assert.equal(await page.locator(".features a").count(), 4);
+    await page.locator("main img").evaluateAll(images => Promise.all(images.map(image => image.decode())));
+    assert.equal(parseInt(await page.textContent("#total")), utilities.filter(u => u.status === "working").length);
+
+    await page.click('[data-domain="image"]');
+    await page.waitForSelector('details[data-id^="image."]');
+    assert.equal(await page.locator('details:not([data-id^="image."])').count(), 0);
+    await page.click(".start");
+    await page.getByRole("dialog").waitFor();
+    assert.match(await page.textContent(".setup-prompt"), /AGENTS\.md/);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.isVisible("#setup"), false);
+    assert.equal(new URL(page.url()).searchParams.get("domain"), "image");
+    await page.goBack();
+    await page.waitForSelector("#featured");
+    await page.selectOption("#domains select", "font");
+    await page.waitForSelector('details[data-id^="font."]');
+    assert.equal(await page.inputValue("#domains select"), "font");
+    await page.click("#clear-filters");
+    await page.click("#filter-toggle");
+    await page.click('#tasks [data-task="convert"]');
+    assert.equal(await page.inputValue("#task"), "convert");
+    await page.click("#filter-toggle");
+    assert.equal(await page.isVisible("#filters"), false);
+    await page.setViewportSize({ width: 375, height: 800 });
+    assert.equal(await page.isVisible("#task"), true);
+    await page.click("#clear-filters");
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 360, 390, 430, 540, 740]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.equal(await page.locator(".hero img:visible").count(), 0);
+      assert.ok(await page.locator("h1").evaluate(el =>
+        el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))), "heading wraps at " + width);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click(".menu");
+    assert.ok(await page.isVisible('#navigation a[href="jobs/"]'));
+    await page.keyboard.press("Escape");
+    await page.click(".more-media");
+    assert.equal(await page.locator("#media-list button").count(), new Set(utilities.map(u => u.domain)).size);
+    await page.click('#media-list [data-domain="document"]');
+    assert.equal(await page.inputValue("#domain"), "document");
+    assert.equal(await page.isVisible("#media-picker"), false);
+    await page.goBack();
+    await page.waitForSelector("#featured");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await page.locator(".hero img:visible").count(), 2);
     await page.click("#browse");
     await page.waitForSelector("summary");
     while (await page.isVisible("#more")) await page.click("#more");
@@ -201,7 +250,8 @@ async function check() {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto("http://127.0.0.1:8765/jobs/add-subtitles-to-video.html");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(11, 11, 12)");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
+    assert.equal(await page.textContent(".top [aria-current]"), "Guides");
     assert.ok(await page.locator(".brand img").evaluate(image => image.naturalWidth > 0));
     await page.locator("main").getByRole("link", { name: "All common jobs" }).click();
     await page.getByRole("heading", { level: 1, name: "Common jobs" }).waitFor();
