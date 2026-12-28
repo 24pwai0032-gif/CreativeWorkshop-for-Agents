@@ -158,6 +158,9 @@ def _probe(path, *, exclude_cover_art=False):
         ticks = re.search(r"([\d.]+)(k?) tbr", line)       # the rate frames are timed at, even when most were skipped
         info["tick_rate"] = float(ticks.group(1)) * (1000 if ticks.group(2) else 1) if ticks else 0.0
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
+        colours = re.search(r"([\w-]+)/([\w-]+)/(?:arib-std-b67|smpte2084)", line)
+        info["hdr_missing"] = [name for name, value in zip(("colorspace=bt2020nc", "color_primaries=bt2020"),
+                                                          colours.groups() if colours else ()) if value in ("unknown", "bt2020c")]       # zscale lacks bt2020c
         info["alpha"] = bool(re.search(r"alpha_mode\s*:\s*1", text[vm.start():]))
         shape = re.search(r"\bSAR (\d+):(\d+)", line)
         if shape and int(shape[1]) and int(shape[2]):
@@ -181,7 +184,11 @@ def _probe(path, *, exclude_cover_art=False):
 
 def _sdr(info):
     """The filter that brings an HDR picture to ordinary colours, or nothing for any other picture."""
-    return HDR_TO_SDR if info["hdr"] else ""
+    if not info["hdr"]:
+        return ""
+    # Some files only say that they are HDR. The conversion then needs the colours that HDR video has as a rule.
+    named = "".join(f"setparams={name}," for name in info["hdr_missing"])
+    return named + HDR_TO_SDR
 
 
 def _stretched(info):
@@ -3021,7 +3028,7 @@ def video_encode_package_stream(inp, s, out_dir):
     try:
         n = len(renditions)
         splits = "".join(f"[s{i}]" for i in range(n))
-        graph = [f"[0:V:0]split={n}{splits}"]
+        graph = [f"[0:V:0]{_sdr(info)}split={n}{splits}"]       # H.264 streams cannot show HDR
         # DASH representations in one adaptation set must have exactly the same display shape.
         # A rounded raster width can require slightly non-square pixels to keep that shape.
         aspect = f"setdar={width}/{height}:max=2147483647" if fmt == "dash" else "setsar=1"

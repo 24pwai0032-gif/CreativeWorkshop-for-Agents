@@ -1711,12 +1711,25 @@ class FFmpegAdapterTests(unittest.TestCase):
         with zipfile.ZipFile(output("video.frames.extract@1", hdr)) as archive:
             frame = archive.extract("frame_0001.png", tempfile.mkdtemp(dir=self.tmp))
         self.assertColour(self.pixel(frame, 80, 60), want)
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        with zipfile.ZipFile(output("video.encode.package-stream@1", hdr)) as archive:
+            archive.extractall(folder)
+        self.assertColour(self.pixel(os.path.join(folder, "master.m3u8"), 80, 60), want)
         self.assertColour(self.pixel(output("video.timeline.concat@1", hdr, {"extra_videos": plain}), 80, 60), want)
         self.assertColour(self.pixel(output("video.composite.stack@1", plain, {"second_video": hdr}), 240, 60), want)
         overlaid = output("video.composite.overlay@1", plain, {"overlay_path": hdr, "position": "center"})
         self.assertColour(self.pixel(overlaid, 80, 60), want)
         under = output("video.composite.overlay@1", hdr, {"overlay_path": plain, "position": "center"})
         self.assertColour(self.pixel(under, 10, 10), want)
+
+    def test_hdr_clips_that_do_not_name_all_their_colours_look_the_same(self):
+        seen = []
+        for primaries, matrix in (("bt2020", "bt2020nc"), ("unknown", "bt2020nc"), ("bt2020", "unknown"), ("unknown", "unknown")):
+            clip = self.make(f"hdr-{primaries}-{matrix}.mp4", "color=0xD07D4D:s=160x120:r=15:d=1,format=yuv420p10le,setparams="
+                             f"color_primaries={primaries}:color_trc=smpte2084:colorspace={matrix}", "-c:v", "libx264")
+            still = self.run_with("video.frames.thumbnail@1", {"video": clip}, {"time": 0})
+            seen.append(self.pixel(still["result"]["outputs"]["image"]["path"], 80, 60))
+            self.assertColour(seen[-1], seen[0])
 
     def test_transparent_webm_stays_transparent(self):
         plain = self.make("blue.mp4", "color=blue:s=160x120:r=15:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p")
