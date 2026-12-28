@@ -1,10 +1,12 @@
 """ImageHash provider: speaks provider-protocol@1 for perceptual image hashing."""
+import hashlib
 import json
 import os
 import sys
+import zipfile
 
 import imagehash
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 PROVIDER = "imagehash"
 
@@ -52,8 +54,87 @@ def perceptual_hash(inp, s, out_dir):
     return {"hashes": {"path": out, "format": "json", "props": data}}
 
 
+def _photo_signature(archive, entry):
+    with archive.open(entry) as stream, Image.open(stream) as source:
+        if getattr(source, "n_frames", 1) != 1 or source.width * source.height > 50_000_000:
+            raise ValueError("expected a single still photo up to 50 megapixels")
+        image = _visible_image(source).convert("RGB")
+        size = image.size
+        image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        fingerprint = int(str(imagehash.phash(image)), 16)
+        preview = image.resize((16, 16), Image.Resampling.BOX)
+    with archive.open(entry) as stream:
+        digest = hashlib.file_digest(stream, "sha256").digest()
+    return {"name": entry.filename, "size": size, "hash": fingerprint, "preview": preview, "digest": digest}
+
+
+def _photo_match(reference, other, distance):
+    if reference["digest"] == other["digest"]:
+        return "identical"
+    if (reference["hash"] ^ other["hash"]).bit_count() > distance:
+        return None
+    w, h = reference["size"]
+    x, y = other["size"]
+    if abs(w * y - x * h) > 0.03 * max(w * y, x * h):
+        return None
+    # Grayscale hashes alone can match unrelated colors, especially on plain backgrounds.
+    difference = ImageChops.difference(reference["preview"], other["preview"])
+    if max(ImageStat.Stat(difference).rms) <= 20:
+        return "similar"
+    return None
+
+
+def duplicates(inp, s, out_dir):
+    distance = s.get("distance", 6)
+    if type(distance) is not int or not 0 <= distance <= 16:
+        raise ValueError("distance must be a whole number between 0 and 16")
+    photos, skipped = [], []
+    with zipfile.ZipFile(inp) as archive:
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+        if len(entries) > 2000 or sum(e.file_size for e in entries) > 2 * 1024 ** 3:
+            raise ValueError("split the collection into ZIPs of at most 2,000 files and 2 GiB uncompressed")
+        if len({e.filename for e in entries}) != len(entries):
+            raise ValueError("give each photo a unique path inside the ZIP")
+        for entry in entries:
+            if entry.flag_bits & 1 or entry.file_size > 100 * 1024 ** 2:
+                skipped.append(entry.filename)
+                continue
+            try:
+                photos.append(_photo_signature(archive, entry))
+            except (OSError, ValueError, Image.DecompressionBombError, zipfile.BadZipFile):
+                skipped.append(entry.filename)
+    if not photos:
+        raise ValueError("no readable still photos found in the ZIP")
+
+    # Compare each candidate directly with the largest reference, avoiding chains of weak matches.
+    photos.sort(key=lambda p: (-p["size"][0] * p["size"][1], p["name"]))
+    groups, unique, assigned = [], [], set()
+    for index, reference in enumerate(photos):
+        if reference["name"] in assigned:
+            continue
+        matches = []
+        for other in photos[index + 1:]:
+            if other["name"] in assigned:
+                continue
+            match = _photo_match(reference, other, distance)
+            if match:
+                assigned.add(other["name"])
+                matches.append({"file": other["name"], "match": match, "size": other["size"]})
+        if matches:
+            groups.append({"reference": reference["name"], "size": reference["size"], "matches": matches})
+        else:
+            unique.append(reference["name"])
+    report = {"images": len(photos), "groups": groups, "unique": sorted(unique), "skipped": sorted(skipped)}
+    path = os.path.join(out_dir, "duplicates.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2, ensure_ascii=False)
+    return {"report": {"path": path, "format": "json", "props": {"images": len(photos), "groups": len(groups)}}}
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap == "image.analyze.duplicates":
+        return {"outputs": duplicates(params["inputs"]["archive"]["path"], params.get("settings") or {}, params["output_dir"])}
     if cap != "image.analyze.perceptual-hash":
         raise LookupError(cap)
     return {"outputs": perceptual_hash(params["inputs"]["image"]["path"],
@@ -62,7 +143,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": getattr(imagehash, "__version__", "5.0.3"),
-            "bindings": ["image.analyze.perceptual-hash@1"]}
+            "bindings": ["image.analyze.perceptual-hash@1", "image.analyze.duplicates@1"]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
