@@ -205,6 +205,9 @@ class CLI:
             raise _error("output.write-failed", str(exc), "choose a writable output path with -o")
         for path in written:
             print(f"{c['g']}→{c['r']} {path}")
+        for result in results:
+            for warning in result.get("warnings", []):
+                print(f"{c['y']}!{c['r']} {os.path.basename(result['input'])}: {warning}")
         print(f"{c['d']}done in {time.monotonic() - started:.2f}s · {_plural(counts['steps'], 'step')} · {counts['cached']} cached{c['r']}")
 
     def cmd_inspect(self, words, options):
