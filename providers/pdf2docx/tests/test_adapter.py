@@ -109,6 +109,25 @@ class Pdf2DocxTests(unittest.TestCase):
                     pdf.xref_set_key(xref, "Encoding", encoding[:-1] + "V")
         self.assertEqual(self.words(self.convert(draw)), "\u65e5\u672c\u8a9e \u4e8c\u884c\u76ee")
 
+    def test_keeps_a_space_in_another_font_than_the_words_around_it(self):
+        def draw(pdf):
+            text = fitz.TextWriter(pdf.new_page().rect)
+            end = fitz.Point(72, 100)
+            for word, font in (("Call", "hebo"), (" ", "helv"), ("Monday", "hebo"), ("  ", "tiro"), ("only", "helv")):
+                _, end = text.append(end, word, font=fitz.Font(font), fontsize=12)
+            text.write_text(pdf[0])
+        self.assertEqual(self.words(self.convert(draw)), "Call Monday only")
+
+    def test_a_large_space_does_not_cost_a_line(self):
+        def draw(pdf):
+            page = pdf.new_page()
+            for i in range(6):
+                page.insert_text((72, 100 + 14 * i), f"Line {i} of the")
+                if i == 2:
+                    page.insert_text((139, 100 + 14 * i), " ", fontname="tiro", fontsize=30)
+                page.insert_text((147, 100 + 14 * i), "report")
+        self.assertEqual(self.words(self.convert(draw)), " ".join(f"Line {i} of the report" for i in range(6)))
+
     def test_slanted_label_stays_and_watermark_does_not_break_the_text(self):
         def draw(pdf):
             page = pdf.new_page()
