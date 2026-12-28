@@ -17,8 +17,9 @@ The archive contains `sprite-001.png`, and `sprite-002.png` when the frames need
 - `max_rows` is the most rows on one sheet, from 1 to 12, default 8. Extra frames continue on the next sheet.
 - A silent video works the same way, because sound is not used. Odd picture sizes are fine.
 
+## Unpack a single sheet
 
-To use `animation.sprite.unpack`, extract the ZIP and make an atlas for the one PNG you want to unpack. The bundled `atlas.json` describes the entire set. This example writes a frame list for `sprite-001.png` after you extract the archive into `sheets/`.
+`animation.sprite.unpack` takes one PNG and a JSON list of frames. The bundled `atlas.json` covers all sheets, and each sheet starts its coordinates at its own top left. Select the entries in `frames` whose `sheet` matches the PNG and pass that list as `--atlas`. For example, after extracting the archive into `sheets/`, unpack the first sheet with these commands.
 
 ```sh
 python -c 'import json,sys; data=json.load(sys.stdin); json.dump([frame for frame in data["frames"] if frame["sheet"] == "sprite-001.png"], sys.stdout)' < sheets/atlas.json > unpack-atlas.json

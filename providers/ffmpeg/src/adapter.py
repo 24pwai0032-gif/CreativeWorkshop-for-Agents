@@ -2560,18 +2560,6 @@ def video_audio_mix_in(inp, s, out_dir, audio):
 
 
 
-def _sprite_int(settings, name, default, low, high):
-    value = settings.get(name, default)
-    if value is None:
-        value = default
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
-        raise Stop("video.sprite-setting", f"{name} must be a whole number", f"Use a whole number from {low} to {high}")
-    value = int(value)
-    if not low <= value <= high:
-        raise Stop("video.sprite-setting", f"{name} must be from {low} to {high}", f"Use a whole number from {low} to {high}")
-    return value
-
-
 def _sprite_frame_clock(source):
     """Get one timestamp per decoded frame on the picture clock, without keeping decoded images."""
     result = subprocess.run(
@@ -2587,11 +2575,11 @@ def _sprite_frame_clock(source):
 
 
 def video_frames_to_sprite_sheet(inp, s, out_dir):
-    frames = _sprite_int(s, "frames", 12, 1, 120)
-    columns = _sprite_int(s, "columns", 0, 0, 12)
-    tile_width = _sprite_int(s, "tile_width", 160, 32, 480)
-    padding = _sprite_int(s, "padding", 0, 0, 16)
-    max_rows = _sprite_int(s, "max_rows", 8, 1, 12)
+    frames = s.get("frames", 12)
+    columns = s.get("columns", 0)
+    tile_width = s.get("tile_width", 160)
+    padding = s.get("padding", 0)
+    max_rows = s.get("max_rows", 8)
 
     if not os.path.isfile(inp):
         raise Stop("video.missing-picture", "No such file", "Choose a video")

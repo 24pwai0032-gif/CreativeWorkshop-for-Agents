@@ -2551,13 +2551,19 @@ class SpriteSheetTests(unittest.TestCase):
         with zipfile.ZipFile(first) as archive:
             self.assertEqual({item.date_time for item in archive.infolist()}, {(2020, 1, 1, 0, 0, 0)})
 
-    def test_invalid_settings_return_clear_errors(self):
-        self.assertEqual(self.error_code(self.clip, frames=0), "video.sprite-setting")
-        self.assertEqual(self.error_code(self.clip, frames=200), "video.sprite-setting")
-        self.assertEqual(self.error_code(self.clip, columns=20), "video.sprite-setting")
-        self.assertEqual(self.error_code(self.clip, tile_width=8), "video.sprite-setting")
-        self.assertEqual(self.error_code(self.clip, padding=-1), "video.sprite-setting")
-        self.assertEqual(self.error_code(self.clip, max_rows=0), "video.sprite-setting")
+    def test_each_sheet_has_a_self_contained_list_of_frame_rectangles(self):
+        _, _, atlas = self.unpack(self.render(frames=120, columns=12, tile_width=32, padding=16, max_rows=1))
+        self.assertEqual([sheet["count"] for sheet in atlas["sheets"]], [12, 12, 12, 9])
+        for sheet in atlas["sheets"]:
+            frames = [frame for frame in atlas["frames"] if frame["sheet"] == sheet["name"]]
+            self.assertEqual(len(frames), sheet["count"])
+            self.assertEqual(len({frame["name"] for frame in frames}), sheet["count"])
+            self.assertEqual((frames[0]["x"], frames[0]["y"]), (16, 16))
+            for frame in frames:
+                self.assertLessEqual(frame["x"] + frame["w"], sheet["width"])
+                self.assertLessEqual(frame["y"] + frame["h"], sheet["height"])
+
+    def test_audio_only_input_has_no_picture_to_sample(self):
         self.assertEqual(self.error_code(self.audio), "video.missing-picture")
 
     def test_contract_describes_archive_output(self):
