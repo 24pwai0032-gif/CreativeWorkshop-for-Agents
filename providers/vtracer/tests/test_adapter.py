@@ -88,6 +88,19 @@ class Adapter(unittest.TestCase):
         self.assertEqual(props["paths"], svg.count("<path"))
         ElementTree.fromstring(svg)
 
+    def test_isolated_translucent_strokes_keep_their_opacity(self):
+        for height in (1, 2):
+            for solid in (False, True):
+                with self.subTest(height=height, solid=solid):
+                    picture = Image.new("RGBA", (100, 100))
+                    picture.paste((200, 0, 0, 128), (10, 20, 90, 20 + height))
+                    if solid:
+                        picture.paste((0, 0, 200, 255), (30, 40, 80, 80))
+                    svg, _ = self.trace_color(picture)
+                    self.assertRegex(svg, r'<g opacity="0\.502">\s*<path [^>]*fill="#C80000"')
+                    if solid:
+                        self.assertIn('fill="#0000C8"', svg.split("</g>")[-1])
+
     def test_a_fade_becomes_steps_that_add_up(self):
         picture = Image.new("RGBA", (256, 40), (0, 120, 0, 255))
         picture.putalpha(Image.linear_gradient("L").rotate(90).resize((256, 40)))

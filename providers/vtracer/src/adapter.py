@@ -70,8 +70,18 @@ def _layers(cutout):
     partial = alpha.point(lambda a: 255 if 0 < a < 255 else 0)
     inside = partial.filter(ImageFilter.MinFilter(3))       # an edge is too thin for this
     counts = alpha.histogram(inside)
+    thin = None
     if not any(counts):
-        return []
+        if not partial.getbbox():
+            return []
+        # A one- or two-pixel stroke has no interior. Keep its opacity
+        # unless all translucent pixels belong to the edge of solid ink.
+        solid = alpha.point(lambda a: 255 if a == 255 else 0)
+        # Lanczos resampling can leave a faint halo four pixels wide.
+        thin = ImageChops.subtract(partial, solid.filter(ImageFilter.MaxFilter(9)))
+        counts = alpha.histogram(thin)
+        if not any(counts):
+            return []
     # A fade becomes steps. An even area keeps its value.
     step, even = 256 / LEVELS, {a for a, count in enumerate(counts) if count > sum(counts) / 10}
 
@@ -83,8 +93,9 @@ def _layers(cutout):
     owners = Image.new("L", alpha.size, 0)
     owners.paste(grouped, mask=sure)
     # Thin lines and small text have no inside and no broad area next to them: they are as strong as their strongest part.
-    alone = owners.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(7)).point(lambda a: 0 if a else 255)
-    thin = ImageChops.multiply(partial, alone)
+    if thin is None:
+        alone = owners.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(7)).point(lambda a: 0 if a else 255)
+        thin = ImageChops.multiply(partial, alone)
     owners.paste(alpha.filter(ImageFilter.MaxFilter(3)).point(group), mask=thin)
     sure = ImageChops.lighter(sure, thin)
     levels = [a for a, count in enumerate(owners.histogram(sure)) if count]
