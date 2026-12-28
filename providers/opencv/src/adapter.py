@@ -163,10 +163,29 @@ def replace_surface(path, settings, out_dir, artwork):
                             "take a still with video.frames.thumbnail and read the four corners from it") from exc
 
 
+def remove_object(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import removal
+    import surface
+    try:
+        return {"video": removal.remove(path, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except (surface.Lost, removal.Unsuitable) as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "trim the video to a part where it keeps moving and stays clear of other moving things, or "
+                            "mark it in another frame with 'at'") from exc
+    except ValueError as exc:
+        raise ProviderError("input.invalid", str(exc),
+                            "take a still with video.frames.thumbnail and read two corners of the box from it") from exc
+
+
 HANDLERS = {"video.analyze.global-motion": ("video", global_motion_report),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
-            "video.generate.blocking": ("plan", preview)}
+            "video.generate.blocking": ("plan", preview),
+            "video.restore.remove-object": ("video", remove_object)}
 
 
 def describe(_params):

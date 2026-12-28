@@ -80,11 +80,17 @@ class Clip:
         x, y = int(video.get(cv2.CAP_PROP_SAR_NUM)), int(video.get(cv2.CAP_PROP_SAR_DEN))
         if video.get(cv2.CAP_PROP_ORIENTATION_META) % 180 == 90:
             x, y = y, x
-        self.sar = f"{x}/{y}" if min(x, y) > 0 else "1/1"
+        if min(x, y) <= 0:
+            x, y = 1, 1
+        self.sar = f"{x}/{y}"
         video.release()
         if not ok:
             raise DecodeError("no picture could be read from this file")
         self.path, self.size = path, (first.shape[1], first.shape[0])
+        # Full-size thumbnails use square pixels, ignoring differences below 1% as rounding.
+        aspect = x / y
+        shown = round(self.size[0] * aspect)
+        self.display_width = shown if shown and abs(aspect - 1) >= 0.01 else self.size[0]
         about = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True,
                                encoding="utf-8", errors="replace").stderr
         if "Input #0, mov," in about:
@@ -95,13 +101,15 @@ class Clip:
         width, height = self.size
         args = [ffmpeg(), "-v", "error", "-xerror", "-abort_on", "empty_output", "-i", self.path,
                 "-map", "0:v:0", "-r", f"{self.fps:.6f}", *EXACT, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        with tempfile.TemporaryFile() as log, subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log) as process:
             try:
                 while raw := process.stdout.read(width * height * 3):
                     if len(raw) != width * height * 3:
                         raise DecodeError("the video ended in the middle of a frame")
                     yield np.frombuffer(raw, np.uint8).reshape(height, width, 3)
-                if process.wait():
+                failed = process.wait()
+                log.seek(0)
+                if failed or b"ended prematurely" in log.read():     # a cut MKV or WebM still ends with success
                     raise DecodeError("the video is damaged or incomplete")
             finally:
                 if process.poll() is None:      # the consumer stopped early
@@ -300,7 +308,6 @@ def replace(path, art_path, settings, out_dir):
     art = artwork(art_path)
     scale = min(1.0, TRACK_SIDE / max(clip.size))
     small = tuple(max(1, round(side * scale)) for side in clip.size)
-    out = os.path.join(out_dir, "video.mp4")
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
         grays = os.path.join(tmp, "frames")
         count = 0
@@ -333,33 +340,40 @@ def replace(path, art_path, settings, out_dir):
         every = max(1, count // 40)
         surface = Surface([straighten(picture, quads[min(i, count - 1)]) for i, picture in enumerate(clip) if i % every == 0])
 
-        finished = os.path.join(tmp, "video.mp4")
-        filters, colour = [], []
-        if clip.bt709:
-            filters.append("scale=out_color_matrix=bt709:out_range=tv")
-            colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-        if any(side % 2 for side in clip.size):
-            filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
-        filters.append(f"setsar={clip.sar}:max=65535")
-        with open(os.path.join(tmp, "log"), "w+b") as log:
-            args = [ffmpeg(), "-y", "-v", "error", "-xerror", "-f", "rawvideo", "-pix_fmt", "bgr24",
-                    "-s", "%dx%d" % clip.size, "-r", f"{clip.fps:.6f}", "-i", "-", "-i", path,
-                    "-map", "0:v:0", "-map", "1:a:0?", "-vf", ",".join(filters), *colour, *EXACT,
-                    "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", finished]
-            try:
-                # Close the input pipe before waiting, even if painting a frame fails.
-                with subprocess.Popen(args, stdin=subprocess.PIPE, stderr=log) as writer, closing(iter(clip)) as frames:
-                    for picture, quad in zip(frames, quads, strict=True):
-                        writer.stdin.write(paint(picture, quad, art, surface, straighten, square, settings).tobytes())
-            except BrokenPipeError as exc:
-                raise RuntimeError("the video encoder stopped before the last frame") from exc
-            if writer.returncode:
-                log.seek(0)
-                raise RuntimeError(log.read().decode("utf-8", "replace")[-300:])
-        has_audio = "Audio:" in subprocess.run([ffmpeg(), "-hide_banner", "-i", finished], capture_output=True, text=True,
-                                               encoding="utf-8", errors="replace").stderr
-        os.replace(finished, out)
+        painted = (paint(picture, quad, art, surface, straighten, square, settings)
+                   for picture, quad in zip(clip, quads, strict=True))
+        return encode(clip, path, painted, count, tmp, out_dir)
+
+
+def encode(clip, path, pictures, count, tmp, out_dir):
+    """Write the finished pictures with the colours, pixel shape and sound of the original."""
+    out, finished = os.path.join(out_dir, "video.mp4"), os.path.join(tmp, "video.mp4")
+    filters, colour = [], []
+    if clip.bt709:
+        filters.append("scale=out_color_matrix=bt709:out_range=tv")
+        colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+    if any(side % 2 for side in clip.size):
+        filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+    filters.append(f"setsar={clip.sar}:max=65535")
+    with open(os.path.join(tmp, "log"), "w+b") as log:
+        args = [ffmpeg(), "-y", "-v", "error", "-xerror", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                "-s", "%dx%d" % clip.size, "-r", f"{clip.fps:.6f}", "-i", "-", "-i", path,
+                "-map", "0:v:0", "-map", "1:a:0?", "-vf", ",".join(filters), *colour, *EXACT,
+                "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", finished]
+        try:
+            # Close the input pipe before waiting, even if painting a frame fails.
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stderr=log) as writer, closing(pictures) as frames:
+                for picture in frames:
+                    writer.stdin.write(picture.tobytes())
+        except BrokenPipeError as exc:
+            raise RuntimeError("the video encoder stopped before the last frame") from exc
+        if writer.returncode:
+            log.seek(0)
+            raise RuntimeError(log.read().decode("utf-8", "replace")[-300:])
+    has_audio = "Audio:" in subprocess.run([ffmpeg(), "-hide_banner", "-i", finished], capture_output=True, text=True,
+                                           encoding="utf-8", errors="replace").stderr
+    os.replace(finished, out)
     return {"path": out, "format": "mp4", "props": {
         "width": clip.size[0] + clip.size[0] % 2, "height": clip.size[1] + clip.size[1] % 2,
         "duration": round(count / clip.fps, 3), "has_audio": has_audio, "fps": round(clip.fps, 3)}}

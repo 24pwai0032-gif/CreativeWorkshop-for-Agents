@@ -291,6 +291,188 @@ class ReplaceSurface(unittest.TestCase):
         self.assertIn("0.67 s", problem["message"])
 
 
+class RemoveObject(unittest.TestCase):
+    """A walker in front of a detailed wall with lettering, seen by a moving camera, next to the same shot without them."""
+    SIZE, COUNT, FPS = (480, 270), 36, 15
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir = tmp.name
+        random = np.random.default_rng(7)
+        wall = cv2.resize(random.integers(60, 190, (34, 57, 3), np.uint8), (900, 540), interpolation=cv2.INTER_CUBIC)
+        cv2.rectangle(wall, (230, 150), (670, 330), (205, 215, 220), -1)
+        for row, text in enumerate(("OPEN DAILY", "FRESH BREAD")):
+            cv2.putText(wall, text, (250, 220 + 70 * row), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (40, 30, 30), 4, cv2.LINE_AA)
+        cls.wall = wall
+
+    def shot(self, name, path=lambda u: 60 + 360 * u, other=None, codec="FFV1", shape=None):
+        """Writes the shot; returns its path, the frames without anyone, where they are, and a box at the start."""
+        width, height = self.SIZE
+        file = os.path.join(self.dir, name)
+        writer = cv2.VideoWriter(file, cv2.VideoWriter_fourcc(*codec), self.FPS, self.SIZE)
+        empty, where = [], []
+        for i in range(self.COUNT):
+            u = i / (self.COUNT - 1)
+            seen = np.float32([[120 + 60 * u, 60 + 10 * u], [760 + 40 * u, 60 + 10 * u],
+                               [760 + 40 * u, 420 + 10 * u], [120 + 60 * u, 420 + 10 * u]])
+            camera = cv2.getPerspectiveTransform(seen, np.float32([[0, 0], [width, 0], [width, height], [0, height]]))
+            frame = cv2.warpPerspective(self.wall, camera, self.SIZE, flags=cv2.INTER_AREA)
+            frame = np.clip(frame * (1 - 0.2 * u), 0, 255).astype(np.uint8)          # the light fades
+            empty.append(frame.copy())
+            person = np.zeros((height, width), np.uint8)
+            x = int(path(u))
+            cv2.circle(person, (x, 90), 13, 1, -1)
+            cv2.rectangle(person, (x - 17, 100), (x + 17, 190), 1, -1)
+            for side in (-1, 1):
+                foot = x + int(side * 16 * np.sin(i * 0.8))
+                cv2.line(person, (x, 185), (foot, 245), 1, 11)
+            frame[person > 0] = (110, 60, 25)
+            if other:
+                x = int(other(u))
+                cv2.rectangle(frame, (x - 16, 80), (x + 16, 245), (30, 30, 170), -1)
+            writer.write(frame)
+            where.append(person > 0)
+        writer.release()
+        x = path(0)
+        return file, empty, where, f"{x - 30},70 {x + 30},255"
+
+    def run_on(self, video, **settings):
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "video.restore.remove-object@1", "settings": {"at": 0, "margin": 0, **settings},
+            "output_dir": out.name, "inputs": {"video": {"path": video}}}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, check=True).stdout)
+        if "error" in reply:
+            self.assertEqual(os.listdir(out.name), [])
+            return reply["error"]["data"], []
+        self.assertEqual(os.listdir(out.name), ["video.mp4"])
+        result = reply["result"]["outputs"]["video"]
+        capture, frames = cv2.VideoCapture(result["path"]), []
+        while (read := capture.read())[0]:
+            frames.append(read[1])
+        capture.release()
+        return result, frames
+
+    def test_the_real_background_comes_back(self):
+        video, empty, where, box = self.shot("walk.avi")
+        result, frames = self.run_on(video, box=box)
+        self.assertNotIn("code", result)
+        self.assertEqual(len(frames), self.COUNT)
+        self.assertFalse(result["props"]["has_audio"])
+        source = cv2.VideoCapture(video)
+        for i, frame in enumerate(frames):
+            before = source.read()[1].astype(float)
+            with self.subTest(frame=i):
+                hole = where[i]
+                wrong = np.abs(frame.astype(float) - empty[i])[hole].mean()
+                self.assertLess(wrong, 9)
+                self.assertLess(wrong, 0.15 * np.abs(before - empty[i])[hole].mean())
+                rest = cv2.dilate(hole.astype(np.uint8), np.ones((61, 61))) == 0
+                self.assertLess(np.abs(frame.astype(float) - before)[rest].mean(), 4)
+        source.release()
+
+    def test_remove_uses_the_box_on_a_full_size_thumbnail(self):
+        import surface
+        source, empty, where, _ = self.shot("squeezed.avi")
+        video = os.path.join(self.dir, "wide.mkv")
+        still = os.path.join(self.dir, "still.png")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", source, "-vf", "setsar=2/1",
+                        "-c:v", "ffv1", video], check=True)
+        # Read the walker's box from a still rendered at the video's displayed width.
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", video, "-vf", "scale=iw*sar:ih,setsar=1",
+                        "-frames:v", "1", still], check=True)
+        image = cv2.imread(still)
+        self.assertEqual(image.shape[:2], (270, 960))
+        y, x = np.nonzero(np.all(image == (110, 60, 25), axis=2))
+        box = f"{x.min() - 6},{y.min() - 5} {x.max() + 7},{y.max() + 6}"
+        result, frames = self.run_on(video, box=box)
+        self.assertNotIn("code", result)
+        self.assertEqual(len(frames), self.COUNT)
+        self.assertEqual(surface.Clip(result["path"]).sar, "2/1")
+        for i in (0, 18, 35):
+            self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 9)
+
+    def test_it_can_be_marked_in_any_frame_and_keeps_the_sound(self):
+        import surface
+        silent, empty, where, _ = self.shot("middle.avi")
+        video = os.path.join(self.dir, "middle.mkv")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", silent, "-f", "lavfi", "-i", "sine=440:d=2.4",
+                        "-c:v", "copy", "-c:a", "aac", video], check=True)
+        y, x = np.nonzero(where[18])
+        shares = f"{(x.min() - 5) / 480:.4f},{(y.min() - 5) / 270:.4f} {(x.max() + 5) / 480:.4f},{(y.max() + 5) / 270:.4f}"
+        result, frames = self.run_on(video, box=shares, at=18 / self.FPS)
+        self.assertNotIn("code", result)
+        self.assertTrue(result["props"]["has_audio"])
+        for i in (0, 18, 35):
+            self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 9)
+
+    def test_someone_else_in_the_shot_stays(self):
+        video, _, _, box = self.shot("two.avi", path=lambda u: 60 + 130 * u, other=lambda u: 300 + 130 * u)
+        _, frames = self.run_on(video, box=box)
+        for i, frame in enumerate(frames):
+            x = int(300 + 130 * i / (self.COUNT - 1))
+            blue, _, red = frame[100:230, x - 10:x + 10].reshape(-1, 3).mean(0)
+            self.assertGreater(red - blue, 90)
+
+    def test_a_lone_walker_can_enter_and_leave_the_frame(self):
+        video, empty, where, _ = self.shot("across-frame.avi", path=lambda u: -26 + 550 * u)
+        y, x = np.nonzero(where[18])
+        box = f"{x.min() - 10},{y.min() - 7} {x.max() + 11},{y.max() + 8}"
+        result, frames = self.run_on(video, box=box, at=18 / self.FPS)
+        self.assertNotIn("code", result)
+        self.assertEqual(len(frames), self.COUNT)
+        for i in (3, 9, 18, 29, 32):
+            with self.subTest(frame=i):
+                self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 12)
+
+    def test_crossing_someone_else_is_refused(self):
+        video, _, _, box = self.shot("cross.avi", other=lambda u: 420 - 360 * u)
+        problem, _ = self.run_on(video, box=box)
+        self.assertEqual(problem.get("code"), "input.unsuitable")
+        self.assertIn("something else that moves", problem["message"])
+
+    def test_standing_still_is_refused_instead_of_guessed(self):
+        # with the camera, so that the wall behind is never seen
+        video, _, _, box = self.shot("still.avi", path=lambda u: 240 - 45 * u)
+        problem, _ = self.run_on(video, box=box)
+        self.assertEqual(problem.get("code"), "input.unsuitable")
+
+    def test_an_empty_box_and_bad_requests_are_explained(self):
+        video, _, _, box = self.shot("bad.avi")
+        self.assertEqual(self.run_on(video, box="400,20 470,120")[0]["code"], "input.unsuitable")
+        for settings in ({"box": "0.1,0.1"}, {"box": "5000,5000 6000,6000"}, {"box": box, "at": 9}):
+            with self.subTest(settings=settings):
+                self.assertEqual(self.run_on(video, **settings)[0]["code"], "input.invalid")
+
+    def test_a_shot_that_is_cut_short_is_never_published(self):
+        import surface
+        video, _, _, box = self.shot("whole.avi")
+        for ending, options in ((".mkv", []), (".mp4", ["-movflags", "+faststart"])):
+            with self.subTest(ending=ending):
+                path = os.path.join(self.dir, "short" + ending)
+                subprocess.run([surface.ffmpeg(), "-v", "error", "-i", video, "-g", "1", *options, path], check=True)
+                os.truncate(path, os.path.getsize(path) // 2)
+                self.assertEqual(self.run_on(path, box=box)[0]["code"], "input.unreadable")
+
+    def test_a_cut_is_reported_with_its_time(self):
+        source, _, _, box = self.shot("before-cut.avi")
+        path = os.path.join(self.dir, "cut.avi")
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"FFV1"), self.FPS, self.SIZE)
+        capture = cv2.VideoCapture(source)
+        for i in range(20):
+            frame = capture.read()[1]
+            writer.write(frame if i < 10 else np.full_like(frame, 90))
+        capture.release()
+        writer.release()
+        problem, _ = self.run_on(path, box=box)
+        self.assertEqual(problem["code"], "input.unsuitable")
+        self.assertIn("0.67 s", problem["message"])
+
+
 class Blocking(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
