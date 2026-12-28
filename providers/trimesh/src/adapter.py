@@ -164,6 +164,9 @@ def mesh_repair(inp, s, out_dir):
     # Each body needs its own outward check, or an inside-out part stays that way.
     trimesh.repair.fix_normals(shape, multibody=True)
     kept, added = shape.faces[:len(before)], shape.faces[len(before):]
+    if len(added):
+        # Notes that a file has for each face, such as the two spare bytes in an STL, do not cover the new ones.
+        mesh.face_attributes.clear()
     order = (kept[:, :, None] == before[:, None, :]).argmax(axis=2)      # a flipped face lists its corners in reverse
     mesh.faces = np.vstack((np.take_along_axis(np.asarray(mesh.faces), order, axis=1), seamed[added]))
     return _export_mesh(mesh, out_dir, fmt)
