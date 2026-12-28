@@ -1,11 +1,14 @@
 """scikit-image provider: speaks provider-protocol@1 for classical vision filters & metrics."""
+import io as memory
 import json
+import math
 import os
+import re
 import sys
 
 import numpy as np
 import skimage
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageCms
 from scipy import ndimage
 from skimage import color, feature, filters, io, measure, metrics, restoration, transform, util
 
@@ -29,7 +32,8 @@ def _read(path):
             if im.mode in ("P", "PA") or "transparency" in im.info:
                 im = im.convert("RGBA" if im.has_transparency_data else "RGB")
             return np.asarray(im), True
-    return io.imread(path), False
+    arr = io.imread(path)
+    return (arr[0] if arr.ndim == 4 else arr), False     # every GIF comes as a stack of frames, even with one
 
 
 def _load_rgb(path):
@@ -184,6 +188,140 @@ def geometry_perspective(inp, s, out_dir):
     return _save_png(warped, None, out_dir, icc=_profile(inp))
 
 
+def _marked(text, size):
+    """The four corners clockwise from the top left, and the middles of the top and bottom edge if six points are given."""
+    decimal = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    pair = rf"{decimal}\s*,\s*{decimal}"
+    if not re.fullmatch(rf"{pair}(?:(?:\s+|\s*;\s*){pair})*", text.strip()):
+        raise ValueError("corners must be x,y pairs separated by spaces or semicolons")
+    numbers = re.findall(decimal, text)
+    if len(numbers) not in (8, 12):
+        raise ValueError(f"corners must be 4 points, or 6 for a round product, as x,y pairs. Got {len(numbers)} numbers")
+    points = np.array(numbers, dtype=float).reshape(-1, 2)
+    if not np.isfinite(points).all():
+        raise ValueError("corners must contain finite coordinates")
+    if np.abs(points).max() <= 1:
+        points *= size
+    quad, middles = (points[[0, 2, 3, 5]], points[[1, 4]]) if len(points) == 6 else (points, None)
+    side = np.roll(quad, -1, 0) - quad
+    after = np.roll(side, -1, 0)
+    if (side[:, 0] * after[:, 1] - side[:, 1] * after[:, 0]).min() <= 0:
+        raise ValueError("corners must go clockwise from the top left around the area")
+    x, y = quad.T
+    area = abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
+    if area < 0.0002 * size[0] * size[1]:
+        raise ValueError("the marked area is too small")
+    if quad.max(0).min() <= 0 or (quad.min(0) >= size).any():
+        raise ValueError("the marked area is outside the photo")
+    return quad, middles
+
+
+def _place(quad, middles, wrap):
+    """A function from places in the photo to places in the design, where 0 to 1 is inside."""
+    flat = transform.ProjectiveTransform()
+    if not flat.estimate(quad, np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)):
+        raise ValueError("corners do not describe a surface")
+    if middles is None:
+        return lambda points: flat(points).T
+    top, bottom = flat(middles)[:, 1] - (0, 1)
+    if max(abs(top), abs(bottom)) > 0.6 or 1 + bottom - top < 0.2:
+        raise ValueError("the middle points are too far from the edges between the corners; check the order of the six points")
+    half = math.radians(wrap / 2)
+
+    def around(points):
+        """Seen from the side a cylinder squeezes the design towards its edges and bends straight lines into arcs."""
+        u, v = flat(points).T
+        across = np.clip(2 * u - 1, -1, 1) * math.sin(half)
+        arc = (np.sqrt(1 - across ** 2) - math.cos(half)) / (1 - math.cos(half))
+        bent = (np.arcsin(across) / half + 1) / 2
+        return np.where(np.abs(2 * u - 1) <= 1, bent, u), (v - top * arc) / (1 + (bottom - top) * arc)
+    return around
+
+
+def _in_colours_of(rgb, path, icc):
+    """The design in the colour space of the photo, so that the photo can keep its profile."""
+    own, icc = _profile(path) or SRGB, icc or SRGB
+    if own == icc:
+        return rgb
+    picture = Image.fromarray(util.img_as_ubyte(np.clip(rgb, 0, 1)))
+    source, target = (ImageCms.ImageCmsProfile(memory.BytesIO(data)) for data in (own, icc))
+    return util.img_as_float(np.asarray(ImageCms.profileToProfile(picture, source, target)))
+
+
+def _light(linear, seen, region, inside):
+    """The light on the product as colours to multiply the design with. The lightest part of the area counts as lit."""
+    luma = linear @ LUMA
+    part = ndimage.gaussian_filter(luma[region], 0.7)
+    lit = np.percentile(part[inside], 90)
+    # a dark product does not make the ink dark: then the lightest things in the photo show how bright white is
+    white = max(lit, 0.7 * np.percentile(luma[seen], 98))
+    if lit < 1e-4:
+        # With no measurable light on the product, use neutral light from the rest of the photo.
+        return white / 0.85 if white >= 1e-4 else 1.0
+    bright = inside & (part >= lit)
+    tint = linear[region][bright].mean(0) / max(luma[region][bright].mean(), 1e-4)
+    paper = (lit / white) ** 2 * np.clip((0.6 - np.abs(tint - 1).max()) / 0.3, 0, 1)     # a red box is not in red light
+    return np.minimum(part / lit, 1.6)[..., None] * white / 0.85 * (1 + (tint - 1) * paper)
+
+
+def composite_mockup(inp, s, out_dir, artwork):
+    photo, photo_alpha = _load_rgb(inp)
+    height, width = photo.shape[:2]
+    quad, middles = _marked(s.get("corners") or "0.3,0.3 0.7,0.3 0.7,0.7 0.3,0.7", (width, height))
+    place = _place(quad, middles, int(s.get("wrap", 100)))
+    icc = _profile(inp)
+    design, alpha = _load_rgb(artwork)
+    design = _in_colours_of(_spread(design, alpha), artwork, icc) ** GAMMA
+    alpha = np.ones(design.shape[:2]) if alpha is None else alpha
+    # weight colours by opacity while pixels are mixed, or hidden colours show along every edge
+    design = np.dstack([design * alpha[..., None], alpha])
+
+    points = quad if middles is None else np.vstack([quad, middles])
+    room = 2 if middles is None else 2 + 0.1 * np.ptp(points, axis=0).max()       # an arc can pass its middle point
+    left, top = np.maximum(np.floor(points.min(0) - room), 0).astype(int)
+    right, bottom = np.minimum(np.ceil(points.max(0) + room), (width, height)).astype(int)
+    region = np.s_[top:bottom, left:right]
+    tall, wide = bottom - top, right - left
+
+    # A design larger than the area is softened first, and every pixel looks at several places, so thin lines stay whole.
+    looks = max(1, min(4, int(math.sqrt(MOST_LOOKS / (tall * wide)))))
+    sides = np.linalg.norm(np.roll(quad, -1, 0) - quad, axis=1).reshape(2, 2).max(0)[::-1]
+    shrink = np.array(design.shape[:2]) / (sides * looks)
+    soften = 0.5 * np.sqrt(np.maximum(shrink ** 2 - 1, 0))
+    if soften.any():
+        design = ndimage.gaussian_filter(design, (*soften, 0), mode="nearest")
+    layer = np.zeros((tall, wide, 4))
+    ys, xs = np.mgrid[top:bottom, left:right]
+    # pixel centres are half a pixel in, and one transparent pixel around the design makes its edge smooth
+    design = np.pad(design, ((1, 1), (1, 1), (0, 0)))
+    for n in range(looks * looks):
+        shift = (np.array(divmod(n, looks)) + 0.5) / looks
+        u, v = place(np.column_stack([(xs + shift[0]).ravel(), (ys + shift[1]).ravel()]))
+        spots = np.array([v * (design.shape[0] - 2) + 0.5, u * (design.shape[1] - 2) + 0.5])
+        for channel in range(4):
+            layer[..., channel] += ndimage.map_coordinates(design[..., channel], spots, order=1).reshape(tall, wide)
+    layer /= looks * looks
+
+    linear = photo ** GAMMA
+    under, ink, cover = linear[region], layer[..., :3], layer[..., 3:]
+    if s.get("match_light", True):
+        seen = np.ones((height, width), bool) if photo_alpha is None else photo_alpha > 0.5
+        inside = measure.grid_points_in_poly((tall, wide), (quad - (left, top))[:, ::-1]) & seen[region]
+        if not inside.any():
+            raise ValueError("the marked area holds nothing but transparency")
+        ink = ink * _light(linear, seen, region, inside) * float(s.get("brightness", 1))
+    result = photo.copy()
+    changed = cover[..., 0] > 0
+    result[region][changed] = (np.clip(under * (1 - cover) + ink, 0, 1) ** (1 / GAMMA))[changed]
+    return _save_png(result, photo_alpha, out_dir, name="mockup", icc=icc)
+
+
+GAMMA = 2.2
+LUMA = np.array([0.2126, 0.7152, 0.0722])
+MOST_LOOKS = 24_000_000
+SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
 def analyze_compare(inp, s, out_dir):
     rgb1, alpha1 = _load_rgb(inp)
     ref_path = str(s.get("reference") or "").strip()
@@ -220,6 +358,7 @@ def analyze_compare(inp, s, out_dir):
 HANDLERS = {
     "image.analyze.compare": analyze_compare,
     "image.analyze.sharpness": analyze_sharpness,
+    "image.composite.mockup": composite_mockup,
     "image.filter.denoise": filter_denoise,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
@@ -230,8 +369,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != "image"}
     return {"outputs": HANDLERS[cap](params["inputs"]["image"]["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+                                     params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):

@@ -117,7 +117,8 @@ class Registry:
         exact = self.block(text.strip().lower())
         if exact:
             return [exact] if exact in fits else []
-        wanted = _request(text)
+        # Score both spellings against the same words used in titles and summaries.
+        wanted = _request(re.sub(r"\bmd\b", "markdown", text, flags=re.IGNORECASE))
         index = self._index()
         scores, on_topic = {}, set()
         for words, is_kind in wanted:
@@ -325,7 +326,7 @@ def _request(text):
     return groups
 
 
-ALIASES = {"jpg": "jpeg", "tif": "tiff", "word": "docx"}
+ALIASES = {"jpg": "jpeg", "tif": "tiff", "word": "docx", "markdown": "md"}
 
 
 def _conversion(text):
