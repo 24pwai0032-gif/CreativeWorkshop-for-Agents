@@ -33,7 +33,7 @@ bindings:
   - document.scan.cleanup@1
   - vector.convert.to-svg@1
 
-version: 0.8.1
+version: 0.8.2
 status: experimental
 license: Apache-2.0
 maintainers: []

@@ -982,6 +982,41 @@ class BookmarkTests(AdapterTestCase):
                 self.assertEqual(before.get_pixmap().samples, after.get_pixmap().samples)
                 self.assertEqual(before.get_text(), after.get_text())
 
+    def test_a_long_heading_is_one_bookmark(self):
+        source = os.path.join(self.tmp, "long.pdf")
+        with fitz.open() as doc:
+            for number in (1, 2):
+                page = doc.new_page()
+                page.insert_text((40, 30), ["Workshop handbook for", "teachers and parents"], fontsize=20, lineheight=1.2)
+                page.insert_text((40, 160), [f"{number}. How to prepare the room,", "the tables and the well-", "known tools"],
+                                 fontsize=20, lineheight=1.2)
+                page.insert_text((40, 300), "1.2", fontsize=16)
+                page.insert_text((80, 300), "Materials", fontsize=16)
+                page.insert_text((40, 340), "Name", fontsize=16)
+                page.insert_text((110, 340), "Price", fontsize=16)
+                page.insert_text((40, 400), "Paper", fontsize=16)
+                page.insert_text((40, 500), ["Pack two sheets of paper and a pencil for all."] * 3)
+            doc.save(source)
+        with fitz.open(self.bookmarks(source)["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([entry[:2] for entry in doc.get_toc() if entry[2] == 2], [
+                [1, "2. How to prepare the room, the tables and the well-known tools"],
+                [2, "1.2 Materials"], [2, "Name"], [2, "Price"], [2, "Paper"]])
+
+    def test_short_headings_and_page_headers_are_not_joined(self):
+        source = os.path.join(self.tmp, "short.pdf")
+        with fitz.open() as doc:
+            for number in (1, 2):
+                page = doc.new_page()
+                page.insert_text((40, 40), str(number), fontsize=16)
+                page.insert_text((70, 40), "Workshop handbook", fontsize=16)
+                page.insert_text((40, 160), ["1. Introduction", "2. Materials", "3. Results", "Paper", "2024", "2025"],
+                                 fontsize=20, lineheight=1.2)
+                page.insert_text((40, 500), ["Pack two sheets of paper and a pencil for each participant."] * 3)
+            doc.save(source)
+        with fitz.open(self.bookmarks(source)["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([entry[1] for entry in doc.get_toc() if entry[2] == 2],
+                             ["1. Introduction", "2. Materials", "3. Results", "Paper"])
+
     def test_targets_follow_the_displayed_crop_at_every_rotation(self):
         source = os.path.join(self.tmp, "rotated.pdf")
         with fitz.open() as doc:
