@@ -43,7 +43,7 @@ If an object stays in place in two frames, replace one of those frames. Increasi
 
 Lock the camera and exposure. Every pixel must show the background in at least two of the three opaque stills. The tool does not align images. It converts the other frames to the first frame’s RGB profile and keeps its print resolution.
 
-At each pixel, the tool chooses the observed RGB sample with the smallest total distance to the other two. Ties favor the earlier frame. At zero tolerance only that sample is used. Otherwise the tool averages all samples within the tolerance of that color, measured as the mean absolute channel difference on a 0 to 1 scale.
+When two frames agree on a pixel, the result keeps that color exactly. Otherwise, the tool chooses the observed RGB sample with the smallest total distance to the other two. Ties favor the earlier frame. At zero tolerance only that sample is used. Otherwise the tool averages all samples within the tolerance of that color, measured as the mean absolute channel difference on a 0 to 1 scale.
 
 ## Regression tests
 

@@ -452,17 +452,20 @@ def _plate_strip(a, b, c, tolerance):
         close = distance(sample, center) <= tolerance
         np.add(total, sample, out=total, where=close[..., None])
         count += close
-    return total / count[..., None]
+    # Two identical readings establish the background even if the obstruction is a similar colour.
+    exact_pair = (opposite == 0).any(axis=0)
+    return np.where(exact_pair[..., None], center, total / count[..., None])
 
 
 def composite_clean_plate(inp, s, out_dir, middle, last):
     """Build a still plate where each background pixel is clear in at least two frames."""
     tolerance = s.get("tolerance", 0.035)
-    if not 0 <= tolerance <= 0.5:
-        raise ValueError("Use a tolerance between 0 and 0.5")
     icc = _profile(inp)
 
     def read(path, shape=None):
+        with Image.open(path) as frame:
+            if getattr(frame, "n_frames", 1) > 1:
+                raise ValueError("Choose one still image from each moment")
         rgb, alpha = _load_rgb(path)
         if alpha is not None and alpha.min() < 1:
             raise ValueError("Flatten all three frames before making a plate")

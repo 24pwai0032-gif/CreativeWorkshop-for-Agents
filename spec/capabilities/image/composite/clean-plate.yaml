@@ -21,5 +21,5 @@ settings:
     minimum: 0
     maximum: 0.5
     default: 0.035
-    description: Maximum mean absolute RGB difference from the chosen sample, from 0 to 0.5. Use 0 to keep an observed color exactly.
+    description: Two identical samples always win. Otherwise average colors within this mean RGB difference of the chosen sample. Use 0 to keep that sample exactly.
 deterministic: true

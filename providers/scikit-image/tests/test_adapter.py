@@ -365,6 +365,17 @@ class CleanPlateTests(AdapterTestCase):
         with Image.open(os.path.join(folder, "output.png")) as expected:
             self.assertIsNone(ImageChops.difference(actual, expected).getbbox())
 
+    def test_exact_pair_wins_over_nearby_obstruction(self):
+        paths = []
+        background = (100, 64, 28)
+        for i in range(3):
+            frame = Image.new("RGB", (3, 1), background)
+            frame.putpixel((i, 0), (106, 70, 34))
+            paths.append(os.path.join(self.tmp, f"frame{i}.png"))
+            frame.save(paths[-1])
+        for reply in self.call(self.request(paths), self.request(paths, tolerance=0.5)):
+            self.assertEqual(self.result(reply).tobytes(), bytes(background) * 3)
+
     def test_noise_and_ties(self):
         paths = []
         for i, channel in enumerate(("red", "lime", "blue")):
@@ -396,9 +407,10 @@ class CleanPlateTests(AdapterTestCase):
         Image.new("RGBA", (2, 4)).save(clear)
         small = os.path.join(self.tmp, "small.png")
         Image.new("RGB", (2, 4)).save(small)
+        animated = os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif")
         replies = self.call(self.request([IMG, IMG, clear]), self.request([IMG, small, IMG]),
-                            self.request([IMG] * 3, tolerance=-0.1), self.request([IMG] * 3, tolerance=0.6))
-        for reply, message in zip(replies, ("Flatten", "same dimensions", "tolerance", "tolerance")):
+                            self.request([animated, IMG, IMG]))
+        for reply, message in zip(replies, ("Flatten", "same dimensions", "one still image")):
             self.assertIn(message, reply["error"]["message"])
 
 
