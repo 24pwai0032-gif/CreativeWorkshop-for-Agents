@@ -744,6 +744,71 @@ def _edit_audio_profile(path, info):
     return edits.audio_profile(levels, window)
 
 
+def _quality_score(value):
+    score = float(value)
+    return None if score == math.inf else score
+
+
+def _quality_frame_scores(path, key):
+    field = re.compile(rf"\b{key}:(\S+)")
+    with open(path, encoding="utf-8") as stream:
+        return [_quality_score(field.search(line)[1]) for line in stream]
+
+
+def video_analyze_compare_quality(inp, s, out_dir):
+    video = os.path.abspath(inp)
+    reference = os.path.abspath(s.get("reference") or inp)
+    for label, path in (("Input", video), ("Reference", reference)):
+        info = _probe(path, exclude_cover_art=True) if os.path.isfile(path) else {}
+        if not info.get("has_video"):
+            raise Stop("video.no-video", f"{label} has no readable video stream",
+                       f"Choose a {label.lower()} file with a video stream")
+
+    width, height = info["width"], info["height"]
+    if min(width, height) < 32:
+        raise Stop("video.reference-too-small", "The reference must be at least 32 by 32 pixels",
+                   "Use a larger reference, or resize the input before comparing it with itself")
+    normalize = (f"settb=AVTB,setpts=PTS-STARTPTS,scale={width}:{height}:flags=bicubic,"
+                 "format=yuv420p,setsar=1,split=3")
+    sync = "shortest=1:repeatlast=0:ts_sync_mode=nearest"
+    per_frame = s.get("include_per_frame", False)
+    psnr_log = ":stats_file=psnr.log" if per_frame else ""
+    ssim_log = ":stats_file=ssim.log" if per_frame else ""
+    graph = (
+        f"[0:V:0]{normalize}[v0][v1][v2];[1:V:0]{normalize}[r0][r1][r2];"
+        f"[v0][r0]libvmaf={sync}:n_threads=1:log_fmt=json:log_path=vmaf.json[vmaf];"
+        f"[v1][r1]psnr={sync}{psnr_log}[psnr];[v2][r2]ssim={sync}{ssim_log}[ssim]"
+    )
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        log = _run(["-xerror", "-i", video, "-i", reference, "-filter_complex", graph,
+                    "-map", "[vmaf]", "-map", "[psnr]", "-map", "[ssim]",
+                    "-fps_mode", "passthrough", "-f", "null", "-"], cwd=work)
+        with open(os.path.join(work, "vmaf.json"), encoding="utf-8") as stream:
+            vmaf = json.load(stream)
+        frames = vmaf["frames"]
+        if not frames:
+            raise Stop("video.no-comparison-frames", "No video frames could be compared",
+                       "Choose clips with decodable video frames")
+        report = {
+            "vmaf": vmaf["pooled_metrics"]["vmaf"]["mean"],
+            "psnr": _quality_score(re.search(r"PSNR .*?average:(\S+)", log)[1]),
+            "ssim": _quality_score(re.search(r"SSIM .*?All:(\S+)", log)[1]),
+            "frame_count": len(frames),
+        }
+        if per_frame:
+            psnr = _quality_frame_scores(os.path.join(work, "psnr.log"), "psnr_avg")
+            ssim = _quality_frame_scores(os.path.join(work, "ssim.log"), "All")
+            report["per_frame"] = [
+                {"frame": frame["frameNum"], "vmaf": frame["metrics"]["vmaf"], "psnr": p, "ssim": q}
+                for frame, p, q in zip(frames, psnr, ssim, strict=True)
+            ]
+
+    path = os.path.join(out_dir, "compare-quality.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2, allow_nan=False)
+    return {"report": {"path": path, "format": "json", "props": {"frame_count": len(frames)}}}
+
+
 def video_analyze_edit_blueprint(inp, s, out_dir):
     info = _edit_video_info(inp)
     duration = info["duration"]
@@ -1180,11 +1245,27 @@ def video_frames_contact_sheet(inp, s, out_dir):
     rows = int(s.get("rows", 2))
     tw = int(s.get("tile_width", 160))
     total_tiles = max(1, cols * rows)
-    info = _probe(inp)
-    dur = max(0.2, info["duration"])
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "The contact sheet needs a video stream", "Choose a file with a moving picture")
+    # Read the picture's packet timestamps, without decoding the video or counting audio.
+    packets = subprocess.run([FFMPEG, "-hide_banner", "-v", "error", "-nostdin", "-i", inp,
+                              "-map", "0:V:0", "-c:v", "copy", "-f", "framecrc", "-"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+    tb = re.search(r"^#tb 0: (\d+/\d+)$", packets, re.MULTILINE)
+    timing = [(int(pts), int(length)) for pts, length in re.findall(
+        r"^0,[^,]+,\s*(-?\d+),\s*(\d+),", packets, re.MULTILINE)]
+    if not tb or not timing:
+        raise Stop("video.no-picture-timing", "The video has no usable picture timestamps", "Convert the video to MP4 and retry")
+    tick = Fraction(tb.group(1))
+    first = min(pts for pts, _ in timing)
+    last = max(pts + length for pts, length in timing)
+    dur = float((last - first) * tick)
+    if dur <= 0:
+        dur = 1 / (info["fps"] or 25)
     out = os.path.join(out_dir, "contact-sheet.png")
-    vf = f"fps={total_tiles}/{dur},{_sdr(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
-    _run(["-i", inp, "-vf", vf, "-frames:v", "1", out])
+    vf = f"setpts=PTS-STARTPTS,fps={total_tiles}/{dur},{_sdr(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
+    _run(["-i", inp, "-map", "0:V:0", "-vf", vf, "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
 
@@ -2093,6 +2174,66 @@ def _check(rule, want, v):
     return None
 
 
+def video_analyze_review_flags(inp, s, out_dir):
+    """Find intervals worth reviewing, not an automatic judgement of creative intent."""
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "The review needs a video stream", "Choose a file with a moving picture")
+    black_min = float(s.get("minimum_black_seconds", 0.25))
+    frozen_min = float(s.get("minimum_frozen_seconds", 0.8))
+    tolerance = float(s.get("freeze_tolerance", 0.001))
+    if not (0.05 <= black_min <= 60 and 0.05 <= frozen_min <= 60 and 0 <= tolerance <= 0.1):
+        raise Stop("video.review-settings", "Invalid review thresholds", "Use durations of 0.05 to 60 seconds and tolerance of 0 to 0.1")
+    # Apply the duration thresholds after decoding. The last frame still
+    # occupies time even if no subsequent timestamp triggers the detector.
+    vf = ("settb=AVTB,setpts=PTS-STARTPTS,blackdetect=d=0:pix_th=0.1:pic_th=0.98,"
+          f"freezedetect=n={tolerance}:d=0,metadata=mode=print:file=intervals.txt")
+
+    keys = {"black_start": ("black", True), "black_end": ("black", False),
+            "freezedetect.freeze_start": ("frozen", True), "freezedetect.freeze_end": ("frozen", False)}
+    minimum = {"black": black_min, "frozen": frozen_min}
+    starts, intervals = {}, []
+
+    def record(kind, start, end):
+        length = (observed if end is None else end) - start
+        if length + 1e-6 >= minimum[kind]:
+            intervals.append({"kind": kind, "start_seconds": round(start, 6),
+                              "end_seconds": None if end is None else round(end, 6),
+                              "observed_seconds": round(length, 6)})
+
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        stderr = _run(["-loglevel", "warning", "-xerror", "-i", os.path.abspath(inp), "-map", "0:V:0",
+                       "-vf", vf, "-an", "-enc_time_base", "filter", "-fps_mode", "passthrough",
+                       "-progress", "pipe:2", "-f", "null", "-"], cwd=work)
+        times = re.findall(r"^out_time_us=(\d+)$", stderr, re.MULTILINE)
+        frames = re.findall(r"^frame=\s*(\d+)$", stderr, re.MULTILINE)
+        if not times or not frames or not int(frames[-1]):
+            raise Stop("video.no-frames", "No picture frames could be reviewed", "Choose a video with decodable frames")
+        observed = int(times[-1]) / 1_000_000
+
+        with open(os.path.join(work, "intervals.txt"), encoding="utf-8") as events:
+            for event in events:
+                if not event.startswith("lavfi."):
+                    continue
+                key, _, value = event[6:].strip().partition("=")
+                if key in keys:
+                    kind, is_start = keys[key]
+                    timestamp = float(value)
+                    if is_start:
+                        starts[kind] = timestamp
+                    elif kind in starts:
+                        record(kind, starts.pop(kind), timestamp)
+    for kind, start in starts.items():
+        record(kind, start, None)
+
+    intervals.sort(key=lambda item: (item["start_seconds"], item["kind"]))
+    report = {"count": len(intervals), "observed_until_seconds": round(observed, 6), "intervals": intervals}
+    out = os.path.join(out_dir, "review-flags.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    return {"report": {"path": out, "format": "json", "props": {"count": len(intervals)}}}
+
+
 def video_analyze_color_scopes(inp, s, out_dir):
     at = float(s.get("time", 0))
     info = _probe(inp, exclude_cover_art=True)
@@ -2453,7 +2594,9 @@ HANDLERS = {
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
+    "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
