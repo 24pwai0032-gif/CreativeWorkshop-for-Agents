@@ -23,17 +23,22 @@ def _to_8bit(image):
     return image
 
 
+def _visible_image(im):
+    im.load()
+    im = _to_8bit(ImageOps.exif_transpose(im))      # hash a photo the way viewers show it
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+        # hashing drops alpha, so flatten onto grey to keep black and white artwork visible
+        rgba = im.convert("RGBA")
+        im = Image.alpha_composite(Image.new("RGBA", rgba.size, (128, 128, 128, 255)), rgba)
+    return im
+
+
 def perceptual_hash(inp, s, out_dir):
     size = int(s.get("hash_size", 8))
     if size not in (4, 8, 16, 32):
         raise ValueError("hash_size must be 4, 8, 16 or 32 for wavelet hashing")
     with Image.open(inp) as im:
-        im.load()
-        im = _to_8bit(ImageOps.exif_transpose(im))      # hash a photo the way viewers show it
-        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
-            # hashing drops alpha, so flatten onto grey to keep black and white artwork visible
-            rgba = im.convert("RGBA")
-            im = Image.alpha_composite(Image.new("RGBA", rgba.size, (128, 128, 128, 255)), rgba)
+        im = _visible_image(im)
         data = {
             "hash_size": size,
             "phash": str(imagehash.phash(im, hash_size=size)),
