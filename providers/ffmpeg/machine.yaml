@@ -64,6 +64,7 @@ bindings:
   - video.analyze.color-scopes@1
   - video.analyze.detect-scenes@1
   - video.analyze.edit-blueprint@1
+  - video.analyze.find-clips@1
   - video.analyze.review-flags@1
   - video.analyze.shot-overlap@1
   - video.analyze.social-ready@1
@@ -98,6 +99,7 @@ bindings:
   - video.subtitle.convert@1
   - video.subtitle.sync@1
   - video.timeline.apply-edit-blueprint@1
+  - video.timeline.auto-clip@1
   - video.timeline.change-speed@1
   - video.timeline.speed-ramp@1
   - video.timeline.concat@1

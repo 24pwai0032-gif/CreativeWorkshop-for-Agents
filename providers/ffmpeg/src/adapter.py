@@ -32,6 +32,7 @@ import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
 import camera_move as moves  # noqa: E402
+import auto_clip as clipping  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -3482,6 +3483,142 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+
+def _flag(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def video_analyze_find_clips(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video with a soundtrack")
+    if not info["has_audio"]:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so its speech and pauses cannot be found",
+                   "choose a video with a soundtrack, such as a podcast, interview or stream")
+    duration = float(info["duration"] or 0.0)
+    clips, summary = clipping.find_clips(FFMPEG, inp, duration, s)
+    if clips is None:
+        raise Stop("video.clip-silent", "the whole soundtrack is silent, so there is no speech to clip",
+                   "choose a video where someone is speaking, or lower silence_threshold_db")
+    report = {
+        "version": 1,
+        "kind": "clips",
+        "source_duration": round(duration, 3),
+        "speech": {
+            "speech_seconds": summary["speech_seconds"],
+            "speech_ratio": summary["speech_ratio"],
+        },
+        "silence": {
+            "pause_count": summary["pause_count"],
+            "silence_seconds": summary["silence_seconds"],
+            "silence_ratio": summary["silence_ratio"],
+            "pauses": summary["pauses"],
+        },
+        "clips": clips,
+    }
+    path = os.path.join(out_dir, "clips.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+    return {"clips": {"path": path, "format": "json", "props": {"count": len(clips),
+                                                                  "source_duration": round(duration, 3)}}}
+
+
+def video_timeline_auto_clip(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture", "choose a video to edit")
+    duration = float(info["duration"] or 0.0)
+    start = float(s.get("start", 0.0) or 0.0)
+    end_setting = float(s.get("end", 0.0) or 0.0)
+    end = duration if end_setting <= 0 else min(end_setting, duration)
+    if start < 0 or (end_setting > 0 and start >= end_setting) or start >= end:
+        raise Stop("video.invalid-range", "start must be earlier than end, and inside the video",
+                   "set start before end, or leave end at 0 to keep through the end")
+    remove_silence = _flag(s.get("remove_silence"), True)
+    punch_in = _flag(s.get("punch_in"), True)
+    normalize = _flag(s.get("normalize_audio"), True)
+    aspect = str(s.get("aspect_ratio", "keep"))
+    if not info["has_audio"] and remove_silence:
+        raise Stop("video.clip-no-audio", "this video has no audio stream, so pauses cannot be found and removed",
+                   "choose a video with a soundtrack, or set remove_silence to false")
+    window = end - start
+    segments = [(0.0, window)]
+    removed = 0.0
+    if info["has_audio"]:
+        levels, peak_db = clipping.envelope(FFMPEG, inp, start, window)
+        threshold = float(s.get("silence_threshold_db", -35.0))
+        if peak_db < threshold or not levels or max(levels) < threshold:
+            raise Stop("video.clip-silent", "the soundtrack of this window is silent, so there is no speech to edit",
+                       "choose a window where someone is speaking, or lower silence_threshold_db")
+        if remove_silence:
+            segments, _pauses, removed = clipping.kept_segments(
+                levels, threshold, float(s.get("min_silence", 0.5)), float(s.get("padding", 0.12)), window)
+            if not segments:
+                raise Stop("video.clip-silent", "removing pauses would leave nothing, because this window is silent",
+                           "choose a window where someone is speaking")
+    width, height = info["width"], info["height"]
+    filters = []
+    for index, (seg_start, seg_end) in enumerate(segments):
+        a, b = start + seg_start, start + seg_end
+        zoom = clipping.PUNCH_ZOOM if punch_in and index % 2 == 1 else 1.0
+        picture = f"[0:v]trim=start={a:.4f}:end={b:.4f},setpts=PTS-STARTPTS"
+        if zoom > 1.0:
+            picture += (f",scale=trunc(iw*{zoom}/2)*2:trunc(ih*{zoom}/2)*2:flags=lanczos,"
+                        f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2")
+        picture += ",setsar=1,format=yuv420p[v%d]" % index
+        filters.append(picture)
+        if info["has_audio"]:
+            filters.append(f"[0:a]atrim=start={a:.4f}:end={b:.4f},asetpts=PTS-STARTPTS[a%d]" % index)
+    count = len(segments)
+    if info["has_audio"]:
+        joined = "".join(f"[v{i}][a{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=1[vc][ac]")
+    else:
+        joined = "".join(f"[v{i}]" for i in range(count))
+        filters.append(f"{joined}concat=n={count}:v=1:a=0[vc]")
+    shape, _ow, _oh = clipping.aspect_filter(aspect, width, height)
+    filters.append(f"[vc]{shape}[vout]" if shape else "[vc]null[vout]")
+    out = os.path.join(out_dir, "auto-clip.mp4")
+    if info["has_audio"]:
+        filters.append("[ac]anull[aout]")
+    args = ["-i", inp, "-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if info["has_audio"]:
+        args += ["-map", "[aout]"]
+    staged = os.path.join(out_dir, "auto-clip-edit.mp4") if normalize and info["has_audio"] else out
+    args += _video_encode_args() + [staged]
+    _run(args)
+    if staged != out:
+        measured = clipping.loudness_measure(FFMPEG, staged) or {}
+        try:
+            current = float(measured.get("input_i"))
+        except (TypeError, ValueError):
+            current = None
+        if current is None or not math.isfinite(current) or current <= -70:
+            os.replace(staged, out)
+        else:
+            gain = clipping.TARGET_LUFS - current
+            ceiling = 10 ** (clipping.TARGET_PEAK_DB / 20)
+            level = (f"volume={gain:.2f}dB,aresample=192000,"
+                     f"alimiter=limit={ceiling:.4f}:level=false:attack=1:release=50,"
+                     f"aresample={info['sample_rate']}")
+            _run(["-i", staged, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", level,
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out], even_frame=False)
+            os.remove(staged)
+    result = _video_out(out, "mp4")
+    result["props"].update({
+        "segments": count,
+        "removed_seconds": round(removed, 3),
+        "window_start": round(start, 3),
+        "window_end": round(end, 3),
+        "aspect_ratio": aspect,
+    })
+    return {"video": result}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3519,6 +3656,7 @@ HANDLERS = {
     "video.analyze.color-look-blueprint": ("video", video_analyze_color_look_blueprint),
     "video.analyze.compare-quality": ("video", video_analyze_compare_quality),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.find-clips": ("video", video_analyze_find_clips),
     "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
@@ -3553,6 +3691,7 @@ HANDLERS = {
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
+    "video.timeline.auto-clip": ("video", video_timeline_auto_clip),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.speed-ramp": ("video", video_timeline_speed_ramp),
     "video.timeline.concat": ("video", video_timeline_concat),
