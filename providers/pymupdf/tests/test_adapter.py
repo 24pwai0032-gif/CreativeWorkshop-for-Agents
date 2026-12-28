@@ -1,4 +1,5 @@
 """Provider tests for PyMuPDF redaction adapter."""
+import hashlib
 import io
 import json
 import os
@@ -1575,6 +1576,84 @@ class FillFormTests(AdapterTestCase):
             doc.xref_set_key(doc[0].xref, "Annots", annots[:-1] + f" {xref} 0 R]")
             doc.saveIncr()
         self.assertIn("signed", self.fill({"name": "x"}, form=path)["error"]["message"])
+
+
+
+class ExtractAttachmentsTests(AdapterTestCase):
+    def attached(self, files, notes=()):
+        """A two-page PDF with (name, contents) files embedded in the document and (page, name, contents) page notes."""
+        path = os.path.join(self.tmp, f"attached-{len(os.listdir(self.tmp))}.pdf")
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.new_page()
+            entries = []
+            for i, (name, data) in enumerate(files):
+                stream = doc.get_new_xref()
+                doc.update_object(stream, "<</Type/EmbeddedFile>>")
+                doc.update_stream(stream, data, new=True)
+                spec = f"<FEFF{name.encode('utf-16-be').hex()}>"   # exactly these characters, controls included
+                entries.append(f"({i:03d})<</Type/Filespec/F{spec}/UF{spec}/Desc(file {i})/EF<</F {stream} 0 R>>>>")
+            if entries:
+                doc.xref_set_key(doc.pdf_catalog(), "Names", f"<</EmbeddedFiles<</Names[{''.join(entries)}]>>>>")
+            for page, name, data in notes:
+                doc[page - 1].add_file_annot((72, 72), data, name, ufilename=name, desc="note")
+            doc.save(path)
+        return path
+
+    def extract(self, source):
+        self.out = tempfile.mkdtemp(dir=self.tmp)
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.extract.attachments@1", "settings": {},
+            "inputs": {"document": {"path": source, "format": "pdf"}}, "output_dir": self.out,
+        }})[0]
+
+    def test_extracts_files_with_their_names_contents_and_a_manifest(self):
+        receipt, notes, photo = "رسید.csv".encode(), b"Ship on Monday.\n", bytes(range(256)) * 40
+        reply = self.extract(self.attached([("رسید.csv", receipt), ("notes.txt", notes)],
+                                           [(2, "photo.bin", photo)]))
+        archive = reply["result"]["outputs"]["archive"]
+        self.assertEqual(archive["props"]["count"], 3)
+        with zipfile.ZipFile(archive["path"]) as zf:
+            self.assertEqual(zf.namelist(), ["رسید.csv", "notes.txt", "photo.bin", "manifest.json"])
+            self.assertEqual([zf.read(n) for n in zf.namelist()[:3]], [receipt, notes, photo])
+            manifest = json.loads(zf.read("manifest.json"))
+        self.assertEqual([(f["name"], f["bytes"], f["description"], f["page"]) for f in manifest["files"]],
+                         [("رسید.csv", len(receipt), "file 0", None), ("notes.txt", len(notes), "file 1", None),
+                          ("photo.bin", len(photo), "note", 2)])
+        self.assertEqual(manifest["files"][2]["sha256"], hashlib.sha256(photo).hexdigest())
+
+    def test_gives_the_same_archive_every_time(self):
+        source = self.attached([("a.txt", b"alpha")], [(1, "b.txt", b"beta")])
+        first, second = (self.extract(source)["result"]["outputs"]["archive"]["path"] for _ in range(2))
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_says_when_a_pdf_has_no_embedded_files(self):
+        reply = self.extract(PDF)
+        self.assertIn("no embedded files", reply["error"]["message"])
+        self.assertIn("files attached", reply["error"]["data"]["fix"])
+
+    def test_refuses_names_that_could_leave_the_folder(self):
+        for name in ["../up.txt", "/etc/passwd", "C:\\boot.ini", "D:notes.txt", "sub/file.txt", "..", " . ", "bell\a.txt"]:
+            with self.subTest(name=name):
+                reply = self.extract(self.attached([("ok.txt", b"ok"), (name, b"x")]))
+                self.assertIn("outside the folder", reply["error"]["message"])
+                self.assertEqual(os.listdir(self.out), [])
+        reply = self.extract(self.attached([], [(1, "../note.txt", b"x")]))
+        self.assertIn("outside the folder", reply["error"]["message"])
+
+    def test_refuses_names_that_would_overwrite_each_other(self):
+        for first, second in [("Data.csv", "data.csv"), ("caf\u00e9.txt", "cafe\u0301.txt"),
+                              ("report.pdf", "report.pdf. "), ("manifest.json", "other.txt"), ("a.txt", "MANIFEST.JSON")]:
+            with self.subTest(names=(first, second)):
+                reply = self.extract(self.attached([(first, b"one")], [(2, second, b"two")]))
+                self.assertIn("would overwrite", reply["error"]["message"])
+                self.assertEqual(os.listdir(self.out), [])
+
+    def test_keeps_one_copy_of_a_file_attached_twice(self):
+        reply = self.extract(self.attached([("logo.svg", b"<svg/>")], [(1, "logo.svg", b"<svg/>")]))
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as zf:
+            self.assertEqual(zf.namelist(), ["logo.svg", "manifest.json"])
 
 
 if __name__ == "__main__":
