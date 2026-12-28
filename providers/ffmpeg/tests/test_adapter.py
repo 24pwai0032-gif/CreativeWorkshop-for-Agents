@@ -361,6 +361,50 @@ class FFmpegAdapterTests(unittest.TestCase):
                        check=True, capture_output=True)
         return path
 
+    def split_scenes(self, clip, **settings):
+        reply = self.invoke("video.timeline.split-scenes@1", "video", clip, settings)
+        self.assertIn("result", reply, reply)
+        archive = reply["result"]["outputs"]["archive"]
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        with zipfile.ZipFile(archive["path"]) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            self.assertEqual(archive["props"]["count"], len(manifest["files"]))
+            self.assertEqual(bundle.namelist(), manifest["files"] + ["manifest.json"])
+            return manifest, [bundle.extract(name, folder) for name in manifest["files"]]
+
+    def scene_pixels(self, clip):
+        return subprocess.check_output([FFMPEG, "-v", "error", "-i", clip, "-vf", "scale=1:1",
+                                        "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+
+    def test_split_scenes_keeps_every_frame_and_sound_in_its_scene(self):
+        clip = self.make_edit_clip("cuts", "color=black:s=96x64:r=10:d=3,"
+                                   "drawbox=color=white:t=fill:enable='between(n,7,20)'",
+                                   audio="aevalsrc='0.6*sin(2*PI*440*t)*between(t,1.1,1.4)':s=16000:d=4")
+        manifest, clips = self.split_scenes(clip)
+        self.assertEqual(manifest["cuts_seconds"], [0.7, 2.1])
+        self.assertEqual(manifest["files"], ["scene_0001.mp4", "scene_0002.mp4", "scene_0003.mp4"])
+        pixels = [self.scene_pixels(path) for path in clips]
+        self.assertEqual(list(map(len, pixels)), [7, 14, 9])
+        self.assertTrue(max(pixels[0] + pixels[2]) < 10 and min(pixels[1]) > 245)
+        self.assertLess(self.loudness(clips[1], 0, 0.3), 5)
+        self.assertGreater(self.loudness(clips[1], 0.45, 0.65), 30)
+        self.assertLess(self.loudness(clips[2], 0, 0.8), 5)
+
+    def test_split_scenes_merges_short_ends_and_accepts_video_without_audio(self):
+        clip = self.make_edit_clip("short", "color=black:s=96x64:r=10:d=2,"
+                                   "drawbox=color=white:t=fill:enable='between(n,2,17)'")
+        for settings in ({"min_seconds": 0.5}, {"threshold": 100}):
+            manifest, clips = self.split_scenes(clip, **settings)
+            self.assertEqual(manifest["cuts_seconds"], [])
+            self.assertEqual(len(clips), 1)
+            self.assertEqual(len(self.scene_pixels(clips[0])), 20)
+            self.assertFalse(adapter._probe(clips[0])["has_audio"])
+
+    def test_split_scenes_rejects_audio_and_invalid_settings(self):
+        for source, settings in [(self.audio, {}), (self.video, {"min_seconds": -1}),
+                                 (self.video, {"threshold": 101})]:
+            self.assertIn("error", self.invoke("video.timeline.split-scenes@1", "video", source, settings))
+
     def extract_edit(self, path, settings=None):
         reply = self.invoke("video.analyze.edit-blueprint@1", "video", path, settings)
         self.assertIn("result", reply, reply)
