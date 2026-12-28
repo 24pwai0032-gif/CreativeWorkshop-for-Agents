@@ -73,6 +73,20 @@ class ResvgTests(unittest.TestCase):
                     self.assertEqual(run(capability, path), expected)
         self.assertEqual([name for name in os.listdir(self.tmp) if name.startswith("tmp")], [])      # no copy is left behind
 
+    def test_shift_jis_link_warnings_use_the_original_folder(self):
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        source = os.path.join(folder, "label.svg")
+        with open(source, "w", encoding="shift_jis") as f:
+            f.write('<?xml version="1.0" encoding="Shift_JIS"?>'
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">'
+                    '<title>日本語</title><rect width="30" height="20"/>'
+                    '<image href="missing.png" width="10" height="8"/></svg>')
+        res = self.call({"method": "invoke", "params": {
+            "capability": "vector.render.raster@1", "settings": {},
+            "inputs": {"vector": {"path": source}}, "output_dir": self.tmp}})[0]
+        warnings = res["result"]["outputs"]["image"]["props"]["warnings"]
+        self.assertIn("missing.png", warnings[0])
+
     def test_svg_in_an_unknown_encoding_is_refused(self):
         path = os.path.join(self.tmp, "encoded.svg")
         for declaration in ('<?xml version="1.0"?>', '<?xml version="1.0" encoding="unicode_escape"?>', '<?xml version="1.0" encoding="nonsense"?>'):

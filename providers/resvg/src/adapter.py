@@ -93,12 +93,11 @@ def _check_size(inp, width, height, zoom, out_dir):
         raise ValueError(f"output of {w:.0f}x{h:.0f} pixels is too large to render; lower zoom, width or height")
 
 
-def _find_missing_linked_images(svg_path):
+def _find_missing_linked_images(svg_path, base_dir):
     try:
         tree = ET.parse(svg_path)
     except (ET.ParseError, OSError):
         return []
-    base_dir = Path(svg_path).parent.resolve()
     svg = "{http://www.w3.org/2000/svg}"
     xlink_href = "{http://www.w3.org/1999/xlink}href"
     missing = []
@@ -302,8 +301,9 @@ def _write_utf8(inp, out_dir):
 def _readable(inp, out_dir):
     """The SVG in a form that resvg reads in full: UTF-8, with the values of CSS variables."""
     text = _write_utf8(inp, out_dir)
-    path = _write_variables(text, out_dir)
+    path = text
     try:
+        path = _write_variables(text, out_dir)
         yield path
     finally:
         for copy in {text, path} - {inp}:
@@ -326,12 +326,12 @@ def render_raster(inp, s, out_dir):
     with _readable(inp, out_dir) as drawing:
         _check_size(drawing, width, height, zoom, out_dir)
         png_bytes = resvg_py.svg_to_bytes(svg_path=drawing, **kwargs)
+        missing = _find_missing_linked_images(drawing, Path(inp).parent.resolve())
     out = os.path.join(out_dir, "rendered.png")
     with open(out, "wb") as f:
         f.write(png_bytes)
     w, h = _png_size(png_bytes)
     props = {"width": w, "height": h, "format": "png"}
-    missing = _find_missing_linked_images(inp)
     if missing:
         props["warnings"] = [f"Missing linked SVG image: {link!r}" for link in missing]
     return {"image": {"path": out, "format": "png", "props": props}}

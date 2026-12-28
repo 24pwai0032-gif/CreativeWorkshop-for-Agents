@@ -200,12 +200,14 @@ def page_numbers(inp, s, out_dir):
         total = len(pdf.pages)
     sizes = _page_sizes(inp, out_dir)
     # 10 points suit a page as wide as A4. Large pages, such as slides, are looked at from further away.
-    narrow = sorted(min(size) for size in sizes)
-    points = max(6, round(10 * narrow[len(narrow) // 2] / 595))
+    # A single size must fit even the smallest page in a mixed document.
+    narrow = min(min(size) for size in sizes)
+    points = max(6, round(10 * narrow / 595))
     desc = "pos:{}, rot:0, scale:1 abs, points:{}, margins:12"
     longest = re.sub("%[pP]", str(total), fmt)
     boxes = _stamp_boxes(longest, desc.format(pos, points), sizes, out_dir)
-    share = max((box - 24) / max(size[0] - 24, 1) for (box, _), size in zip(boxes, sizes))      # 24 for the margins
+    share = max((length - 24) / max(limit - 24, 1) for box, size in zip(boxes, sizes)
+                for length, limit in zip(box, size))      # 24 for the margins
     if share > 1:       # a long text gets smaller, so that it stays on the page
         points = max(1, math.floor(points / share))
     desc = desc.format(pos, points)

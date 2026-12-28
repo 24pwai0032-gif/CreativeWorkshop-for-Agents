@@ -160,6 +160,12 @@ class PdfcpuTests(unittest.TestCase):
         self.assertGreater(slide[3] - slide[1], 40)      # larger on a large page, but still small beside it
         self.assertLess(slide[3] - slide[1], 70)
 
+    def test_mixed_pages_keep_numbers_small_enough_for_a4(self):
+        first, second = self.stamp_boxes("page-numbers", {}, (595, 842), (1920, 1080))
+        self.assertLess(first[3] - first[1], 40)
+        self.assertOnPage(first, (595, 842))
+        self.assertOnPage(second, (1920, 1080))
+
     def test_long_page_number_text_stays_on_the_page(self):
         size = (300, 400)
         self.assertOnPage(self.stamp_boxes("page-numbers", {"format": "A very long title of a report " * 4 + "%p of %P"}, size)[0], size)

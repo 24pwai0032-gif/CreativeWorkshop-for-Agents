@@ -69,6 +69,31 @@ def _flipped(textpage, characters, word, start, end):
     return sum(step > 0 for step in steps) > sum(step < 0 for step in steps)
 
 
+def _marked_word(textpage, indices, run):
+    # PDFium can reverse parts of a word independently. A leading vowel lost its base.
+    matrix = pdfium_c.FS_MATRIX()
+    if len(indices) != len(run) or not pdfium_c.FPDFText_GetMatrix(textpage, indices[0], matrix):
+        return run
+
+    def along(n):
+        x, y = ctypes.c_double(), ctypes.c_double()
+        pdfium_c.FPDFText_GetCharOrigin(textpage, indices[n], x, y)
+        return x.value * matrix.a + y.value * matrix.b
+
+    return _reverse_clusters("".join(run[n] for n in sorted(range(len(run)), key=along)))
+
+
+def _reverse_clusters(run):
+    """Keep each vowel mark with its base when reversing the letters."""
+    clusters = []
+    for char in run:
+        if clusters and unicodedata.bidirectional(char) == "NSM":
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    return "".join(reversed(clusters))
+
+
 def _turn_words(textpage, text, places, drawn):
     """Put the letters of flipped words in the order of reading. places and drawn have the index of every letter in text
     and on the whole page."""
@@ -76,13 +101,18 @@ def _turn_words(textpage, text, places, drawn):
     letters, start = list(text), 0
     while start < len(places):
         end = start + 1
-        if unicodedata.bidirectional(text[places[start]]) in RIGHT_TO_LEFT:
+        first = unicodedata.bidirectional(text[places[start]])
+        if first in RIGHT_TO_LEFT or first == "NSM":
             while end < len(places) and places[end] == places[end - 1] + 1 and drawn[end] == drawn[end - 1] + 1 and (
-                    unicodedata.bidirectional(text[places[end]]) in RIGHT_TO_LEFT):
+                    unicodedata.bidirectional(text[places[end]]) in (*RIGHT_TO_LEFT, "NSM")):
                 end += 1
             word = slice(places[start], places[end - 1] + 1)
-            if end - start > 1 and _flipped(textpage, characters, text[word], drawn[start], drawn[end - 1] + 1):
-                letters[word] = letters[word][::-1]
+            run = text[word]
+            lo, hi = drawn[start], drawn[end - 1] + 1
+            if first == "NSM" and any(unicodedata.bidirectional(c) in RIGHT_TO_LEFT for c in run):
+                letters[word] = _marked_word(textpage, characters[lo:hi], run)
+            elif first in RIGHT_TO_LEFT and end - start > 1 and _flipped(textpage, characters, run, lo, hi):
+                letters[word] = _reverse_clusters(run)
         start = end
     return "".join(letters)
 
