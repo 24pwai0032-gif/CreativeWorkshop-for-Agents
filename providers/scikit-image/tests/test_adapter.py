@@ -327,7 +327,7 @@ class MockupTests(AdapterTestCase):
         self.assertLess(self.made(photo, design, self.QUAD, brightness=0.5).getpixel((140, 150))[1], lit[1] - 40)
 
     def test_ink_stays_bright_and_neutral_on_a_dark_or_coloured_product(self):
-        for product in ((25, 25, 28), (190, 20, 25)):
+        for product in ((0, 0, 0), (25, 25, 28), (190, 20, 25)):
             photo = Image.new("RGB", (400, 300), (240, 240, 240))
             ImageDraw.Draw(photo).rectangle((60, 30, 340, 290), fill=product)
             seen = self.made(photo, Image.new("RGB", (40, 30), "white"), self.QUAD).getpixel((200, 160))

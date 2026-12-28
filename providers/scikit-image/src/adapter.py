@@ -245,9 +245,12 @@ def _light(linear, seen, region, inside):
     """The light on the product as colours to multiply the design with. The lightest part of the area counts as lit."""
     luma = linear @ LUMA
     part = ndimage.gaussian_filter(luma[region], 0.7)
-    lit = max(np.percentile(part[inside], 90), 1e-4)
+    lit = np.percentile(part[inside], 90)
     # a dark product does not make the ink dark: then the lightest things in the photo show how bright white is
     white = max(lit, 0.7 * np.percentile(luma[seen], 98))
+    if lit < 1e-4:
+        # With no measurable light on the product, use neutral light from the rest of the photo.
+        return white / 0.85 if white >= 1e-4 else 1.0
     bright = inside & (part >= lit)
     tint = linear[region][bright].mean(0) / max(luma[region][bright].mean(), 1e-4)
     paper = (lit / white) ** 2 * np.clip((0.6 - np.abs(tint - 1).max()) / 0.3, 0, 1)     # a red box is not in red light
