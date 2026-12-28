@@ -554,6 +554,14 @@ class TrimeshTests(unittest.TestCase):
                 self.assertTrue(made["props"]["watertight"] and made["props"]["models_touch"], (operation, fmt))
                 self.assertAlmostEqual(abs(trimesh.load(made["path"], force="mesh").volume), volume, places=3)
 
+    def test_plain_glb_reopens_as_a_closed_volume_without_repair(self):
+        box = self.solid("box.obj", trimesh.creation.box())
+        for operation in ("join", "cut", "overlap"):
+            with self.subTest(operation=operation):
+                output = self.combine(box, box, move="0.3,0,0", operation=operation, format="glb")
+                mesh = trimesh.load(output["path"], force="mesh", process=False)
+                self.assertTrue(mesh.is_volume)
+
     def test_boolean_keeps_the_colours_on_both_sides_of_a_cut(self):
         box = self.solid("red.glb", trimesh.creation.box((2, 2, 2)), [255, 0, 0, 255])
         rod = self.solid("blue.glb", trimesh.creation.cylinder(0.5, 4), [0, 0, 255, 255])

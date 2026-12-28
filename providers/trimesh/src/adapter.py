@@ -469,6 +469,10 @@ def mesh_boolean(inp, s, out_dir, tool):
     result = trimesh.Trimesh(corners[:, :3], np.asarray(data.tri_verts, np.int64), process=False)
     if first_has_color or second_has_color:
         result.visual.vertex_colors = np.rint(np.clip(corners[:, 3:7], 0, 1) * 255).astype(np.uint8)
+    else:
+        # Manifold duplicates corners at operand boundaries for per-vertex properties.
+        # Plain meshes have no colour seam to preserve. Share the indices before writing.
+        result.merge_vertices()
     made = _export_mesh(result, out_dir, str(s.get("format", "glb")))
     made["mesh"]["props"]["volume"] = round(float(solid.volume()), 6)
     # Say so when the second model had no effect: a cut that misses returns the first model as it was.
