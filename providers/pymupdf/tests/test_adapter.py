@@ -56,6 +56,109 @@ class PyMuPdfTests(AdapterTestCase):
         for response in invalid:
             self.assertIn("error", response)
 
+    def redact_lines(self, lines, term, *, spacing=14, angle=0):
+        """Redact a term on a page with the lines, and return what can still be read."""
+        path = os.path.join(self.tmp, "lines.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            across, down = {0: (0, spacing), 90: (spacing, 0), 180: (0, -spacing), 270: (-spacing, 0)}[angle]
+            writer = fitz.TextWriter(page.rect)
+            plain = all(line.isascii() for line in lines)
+            for i, line in enumerate(lines):
+                if plain:
+                    page.insert_text((300 + across * i, 400 + down * i), line, fontsize=12, rotate=angle)
+                else:
+                    writer.append((100, 400 + spacing * i), line, font=fitz.Font("cjk"), fontsize=12)
+            if not plain:
+                writer.write_text(page)
+            doc.save(path)
+        output = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": term}, "inputs": {"document": {"path": path}},
+            "output_dir": self.tmp}})[0]["result"]["outputs"]["document"]
+        with fitz.open(output["path"]) as doc:
+            text = doc[0].get_text(flags=fitz.TEXTFLAGS_TEXT & ~fitz.TEXT_DEHYPHENATE)
+        return " ".join(text.split()), output["props"]["redactions"]
+
+    def test_redacts_a_term_however_the_pdf_writes_it(self):
+        for lines, term, rest in (
+            (("the Confi-", "dential file"), "Confidential", "the file"),
+            (("the Confi\u2010", "dential file"), "confidential", "the file"),
+            (("mail jane.roe@exam", "ple.com now"), "jane.roe@example.com", "mail now"),
+            (("id 35202-", "1234567-1 ok"), "35202-1234567-1", "id ok"),
+            (("O\u2019Brien said",), "O'Brien", "said"),
+            (("Mr O'Brien",), "O\u2019Brien", "Mr"),
+            (("call 0300\u20131234567 now",), "0300-1234567", "call now"),
+            (("Con\u00adfidential text",), "Confidential", "text"),
+            (("Jose\u0301 lives",), "Jos\u00e9", "lives"),
+            (("John", "Smith left"), "john smith", "left"),
+        ):
+            with self.subTest(lines=lines, term=term):
+                self.assertEqual(self.redact_lines(lines, term)[0], rest)
+
+    def test_redacts_soft_hyphens_at_line_breaks(self):
+        for lines, term in ((("Confi\u00ad", "dential file"), "Confidential"),
+                            (("S\u00ad", "ecret file"), "Secret"),
+                            (("Se\u00ad ", "cret file"), "Secret")):
+            with self.subTest(lines=lines):
+                text, count = self.redact_lines(lines, term)
+                self.assertEqual(text, "file")
+                self.assertGreater(count, 0)
+
+    def test_redaction_does_not_join_separate_words(self):
+        for lines, term in (
+            (("we play music", "at home"), "cat"),
+            (("Rooms 20", "24 beds", "Tel 555-0", "199 people"), "2024, 555-0199"),
+            (("pages 20-", "24 are missing"), "2024"),
+            (("1,2,3,1", "2,30"), "12"),
+            (("Jos\u00e9 and Ren\u00e9e", "x\u00b2"), "Jose, Rene, x2"),
+        ):
+            with self.subTest(lines=lines, term=term):
+                self.assertEqual(self.redact_lines(lines, term), (" ".join(lines), 0))
+
+    def test_redaction_also_applies_the_marks_already_in_the_file(self):
+        path = os.path.join(self.tmp, "marked.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((50, 100), "John is here")
+            page.insert_text((50, 200), "pending SECRETWORD there")
+            page.add_redact_annot(page.search_for("SECRETWORD")[0])
+            doc.save(path)
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "John"}, "inputs": {"document": {"path": path}},
+            "output_dir": self.tmp}})[0]["result"]["outputs"]["document"]["path"]
+        with fitz.open(out) as doc:
+            self.assertEqual(doc[0].get_text().split(), ["is", "here", "pending", "there"])
+
+    def test_redaction_keeps_the_lines_around_a_term(self):
+        for angle in (0, 90, 180, 270):
+            for spacing in (12, 14, 18):
+                with self.subTest(angle=angle, spacing=spacing):
+                    self.assertEqual(self.redact_lines(("Agjy Agjy Agjy", "xx yy John yy", "Agjy Agjy Agjy"), "John", spacing=spacing, angle=angle),
+                                     ("Agjy Agjy Agjy xx yy yy Agjy Agjy Agjy", 1))
+
+    def test_redaction_covers_the_whole_word_and_the_picture_below(self):
+        path = os.path.join(self.tmp, "scan.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            picture = fitz.Pixmap(fitz.csRGB, (0, 0, 200, 60))
+            picture.clear_with(255)
+            picture.set_rect((50, 0, 100, 60), (255, 0, 0))
+            page.insert_image((50, 50, 250, 110), pixmap=picture)
+            page.insert_text((102, 85), "John", render_mode=3)
+            place = page.search_for("John")[0]
+            page.insert_text((60, 200), "a page with words")
+            doc.save(path)
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "John"}, "inputs": {"document": {"path": path}},
+            "output_dir": self.tmp}})[0]["result"]["outputs"]["document"]["path"]
+        with fitz.open(out) as doc:
+            shown = doc[0].get_pixmap(clip=place + (1, 1, -1, -1))
+            self.assertTrue(shown.is_unicolor)
+            self.assertEqual(shown.pixel(1, 1), (0, 0, 0))
+            for image in doc[0].get_images():
+                inside = fitz.Pixmap(doc, image[0])
+                self.assertNotEqual(inside.pixel(int((place.x0 + place.x1) / 2 - 50), int((place.y0 + place.y1) / 2 - 50))[:3], (255, 0, 0))
+
     def test_redacts_notes_fields_bookmarks_and_metadata(self):
         source = os.path.join(self.tmp, "hidden.pdf")
         with fitz.open() as doc:
