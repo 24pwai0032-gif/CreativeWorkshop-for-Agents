@@ -211,7 +211,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/laggykiller"><img src="https://github.com/laggykiller.png?size=52" width="26" height="26" alt="laggykiller" title="laggykiller: thorvg-python · powers 1 utility"></a>
 <a href="https://github.com/letmaik"><img src="https://github.com/letmaik.png?size=52" width="26" height="26" alt="letmaik" title="letmaik: rawpy · powers 1 utility"></a>
 <a href="https://github.com/librosa"><img src="https://github.com/librosa.png?size=52" width="26" height="26" alt="librosa" title="librosa: librosa · powers 5 utilities"></a>
-<a href="https://github.com/linebender"><img src="https://github.com/linebender.png?size=52" width="26" height="26" alt="linebender" title="linebender: resvg, resvg, resvg · powers 14 utilities"></a>
+<a href="https://github.com/linebender"><img src="https://github.com/linebender.png?size=52" width="26" height="26" alt="linebender" title="linebender: resvg, resvg, resvg, resvg · powers 15 utilities"></a>
 <a href="https://github.com/Lymphatus"><img src="https://github.com/Lymphatus.png?size=52" width="26" height="26" alt="Lymphatus" title="Lymphatus: caesium-clt · powers 3 utilities"></a>
 <a href="https://github.com/MangoLion"><img src="https://github.com/MangoLion.png?size=52" width="26" height="26" alt="MangoLion" title="MangoLion: stretchystudio · powers 1 utility"></a>
 <a href="https://github.com/MatthiasValvekens"><img src="https://github.com/MatthiasValvekens.png?size=52" width="26" height="26" alt="MatthiasValvekens" title="MatthiasValvekens: pyHanko · powers 2 utilities"></a>
@@ -219,6 +219,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/meodai"><img src="https://github.com/meodai.png?size=52" width="26" height="26" alt="meodai" title="meodai: color-names · powers 1 utility"></a>
 <a href="https://github.com/microsoft"><img src="https://github.com/microsoft.png?size=52" width="26" height="26" alt="microsoft" title="microsoft: markitdown · powers 2 utilities"></a>
 <a href="https://github.com/mikedh"><img src="https://github.com/mikedh.png?size=52" width="26" height="26" alt="mikedh" title="mikedh: trimesh · powers 6 utilities"></a>
+<a href="https://github.com/mozman"><img src="https://github.com/mozman.png?size=52" width="26" height="26" alt="mozman" title="mozman: ezdxf · powers 1 utility"></a>
 <a href="https://github.com/open-mmlab"><img src="https://github.com/open-mmlab.png?size=52" width="26" height="26" alt="open-mmlab" title="open-mmlab: mmpose · powers 1 utility"></a>
 <a href="https://github.com/openai"><img src="https://github.com/openai.png?size=52" width="26" height="26" alt="openai" title="openai: whisper · powers 4 utilities"></a>
 <a href="https://github.com/opencv"><img src="https://github.com/opencv.png?size=52" width="26" height="26" alt="opencv" title="opencv: opencv-python · powers 5 utilities"></a>
@@ -237,6 +238,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/scikit-image"><img src="https://github.com/scikit-image.png?size=52" width="26" height="26" alt="scikit-image" title="scikit-image: scikit-image · powers 6 utilities"></a>
 <a href="https://github.com/scour-project"><img src="https://github.com/scour-project.png?size=52" width="26" height="26" alt="scour-project" title="scour-project: scour · powers 4 utilities"></a>
 <a href="https://github.com/Inochi2D"><img src="https://github.com/Inochi2D.png?size=52" width="26" height="26" alt="seagetch (via Inochi2D)" title="seagetch (via Inochi2D): example-models · powers 1 utility"></a>
+<a href="https://github.com/shapely"><img src="https://github.com/shapely.png?size=52" width="26" height="26" alt="shapely" title="shapely: shapely · powers 1 utility"></a>
 <a href="https://github.com/ShiqiYu"><img src="https://github.com/ShiqiYu.png?size=52" width="26" height="26" alt="ShiqiYu" title="ShiqiYu: libfacedetection · powers 5 utilities"></a>
 <a href="https://github.com/SYSTRAN"><img src="https://github.com/SYSTRAN.png?size=52" width="26" height="26" alt="SYSTRAN" title="SYSTRAN: faster-whisper · powers 4 utilities"></a>
 <a href="https://github.com/Tau-J"><img src="https://github.com/Tau-J.png?size=52" width="26" height="26" alt="Tau-J" title="Tau-J: rtmlib · powers 1 utility"></a>
@@ -247,7 +249,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/xhtml2pdf"><img src="https://github.com/xhtml2pdf.png?size=52" width="26" height="26" alt="xhtml2pdf" title="xhtml2pdf: xhtml2pdf · powers 1 utility"></a>
 </p>
 
-<sub>58 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
+<sub>60 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
 <!-- pioneers:end -->
 
 ## License
