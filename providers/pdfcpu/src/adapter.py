@@ -1,5 +1,6 @@
 """pdfcpu provider: speaks provider-protocol@1 via the single prebuilt pdfcpu binary."""
 import json
+import math
 import os
 import re
 import shutil
@@ -90,10 +91,59 @@ def _keep_percents(text):
     return re.sub(r"%+(?![%pP])", r"\g<0>%", text)
 
 
+def _run_on_pages(args, pages, out_dir):
+    """Run a command on the chosen pages, and explain a selection that pdfcpu cannot read."""
+    try:
+        return _run(args, out_dir)
+    except RuntimeError as exc:
+        if re.search(r"page selection|selectedPages problem", str(exc)):
+            raise ValueError(f"cannot read the page selection {pages!r}. Write pages and ranges with commas, "
+                             "such as 1,3-5. 4- means page 4 to the end, l means the last page, "
+                             "and odd or even work too") from exc
+        raise
+
+
+def _chosen_pages(value):
+    pages = _pages(value)
+    if not pages:
+        raise ValueError("no page is chosen. Write pages and ranges with commas, such as 1,3-5")
+    return pages
+
+
+def _page_sizes(inp, out_dir):
+    """The different page sizes in a PDF, as (width, height) in points."""
+    info = _run(["info", "-j", "--", inp], out_dir)
+    sizes = json.loads(info[info.index("{"):])["infos"][0]["pageSizes"]
+    return list(dict.fromkeys((size["width"], size["height"]) for size in sizes))
+
+
+def _stamp_boxes(text, desc, sizes, out_dir):
+    """Try a stamp on empty pages of these sizes. Returns the width and height of its box on each."""
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+        empty, stamped = os.path.join(tmp, "empty.pdf"), os.path.join(tmp, "stamped.pdf")
+        with pikepdf.new() as pdf:
+            for size in sizes:
+                pdf.add_blank_page(page_size=size)
+            pdf.save(empty)
+        _run(["stamp", "add", "--mode", "text", "--", _keep_percents(text), desc, empty, stamped], out_dir)
+        boxes = []
+        with pikepdf.open(stamped) as pdf:
+            for page in pdf.pages:
+                x0, y0, x1, y1 = (float(n) for n in next(iter(page.obj.Resources.XObject.values())).BBox)
+                boxes.append((x1 - x0, y1 - y0))
+        return boxes
+
+
 def delete_pages(inp, s, out_dir):
-    pages = _pages(s.get("pages", "2"))
+    pages = _chosen_pages(s.get("pages", "2"))
     out = os.path.join(out_dir, "document.pdf")
-    _run(["pages", "remove", "--pages", pages, "--", inp, out], out_dir)
+    try:
+        _run_on_pages(["pages", "remove", "--pages", pages, "--", inp, out], pages, out_dir)
+    except RuntimeError as exc:
+        if "no pages remaining" in str(exc):
+            raise ValueError(f"page selection {pages!r} is the whole PDF, and a PDF needs at least one page. "
+                             "Leave out a page that you want to keep") from exc
+        raise
     result = _doc_out(out, out_dir)
     remaining = result["document"]["props"].get("pages")
     if remaining is not None and remaining == _page_count(inp, out_dir):
@@ -102,9 +152,9 @@ def delete_pages(inp, s, out_dir):
 
 
 def extract_pages(inp, s, out_dir):
-    pages = _pages(s.get("pages", "1"))
+    pages = _chosen_pages(s.get("pages", "1"))
     out = os.path.join(out_dir, "document.pdf")
-    _run(["trim", "--pages", pages, "--", inp, out], out_dir)
+    _run_on_pages(["trim", "--pages", pages, "--", inp, out], pages, out_dir)
     if os.path.getsize(out) == 0:  # pdfcpu exits 0 when no page matches
         raise ValueError(f"page selection {pages!r} matches no page in this PDF")
     return _doc_out(out, out_dir)
@@ -113,7 +163,7 @@ def extract_pages(inp, s, out_dir):
 def _require_match(inp, pages, out_dir):
     """Some commands exit 0 when no page matches; trim writes an empty file for the same selection."""
     probe = os.path.join(out_dir, "selection.pdf")
-    _run(["trim", "--pages", pages, "--", inp, probe], out_dir)
+    _run_on_pages(["trim", "--pages", pages, "--", inp, probe], pages, out_dir)
     matched = os.path.getsize(probe)
     os.remove(probe)
     if not matched:
@@ -146,7 +196,19 @@ def page_numbers(inp, s, out_dir):
     pos = str(s.get("position", "bc"))
     out = os.path.join(out_dir, "document.pdf")
     _require_font_chars(fmt)
-    desc = f"pos:{pos}, rot:0, scale:0.4 rel, points:10, margins:12"
+    with pikepdf.open(inp) as pdf:
+        total = len(pdf.pages)
+    sizes = _page_sizes(inp, out_dir)
+    # 10 points suit a page as wide as A4. Large pages, such as slides, are looked at from further away.
+    narrow = sorted(min(size) for size in sizes)
+    points = max(6, round(10 * narrow[len(narrow) // 2] / 595))
+    desc = "pos:{}, rot:0, scale:1 abs, points:{}, margins:12"
+    longest = re.sub("%[pP]", str(total), fmt)
+    boxes = _stamp_boxes(longest, desc.format(pos, points), sizes, out_dir)
+    share = max((box - 24) / max(size[0] - 24, 1) for (box, _), size in zip(boxes, sizes))      # 24 for the margins
+    if share > 1:       # a long text gets smaller, so that it stays on the page
+        points = max(1, math.floor(points / share))
+    desc = desc.format(pos, points)
     _run(["stamp", "add", "--mode", "text", "--", _keep_percents(fmt), desc, inp, out], out_dir)
     return _doc_out(out, out_dir)
 
@@ -160,10 +222,16 @@ def watermark(inp, s, out_dir):
     out = os.path.join(out_dir, "document.pdf")
     _require_font_chars(text)
     # scale is a share of the page width: shrink it on wide pages so the slanted text stays on the page
-    info = _run(["info", "-j", "--", inp], out_dir)
-    sizes = json.loads(info[info.index("{"):])["infos"][0]["pageSizes"]
-    scale = min([0.7] + [size["height"] / size["width"] for size in sizes])
-    desc = f"op:{opacity:.2f}, scale:{scale:.2f} rel, rot:35"
+    sizes = _page_sizes(inp, out_dir)
+    scale = min([0.7] + [height / width for width, height in sizes])
+    desc = "op:{:.2f}, scale:{:.3g} rel, rot:35"
+    # A short text or one with several rows is as wide as others, but much higher.
+    cos, sin = math.cos(math.radians(35)), math.sin(math.radians(35))
+    boxes = _stamp_boxes(text, desc.format(opacity, scale), sizes, out_dir)
+    over = max(max((w * cos + h * sin) / width, (w * sin + h * cos) / height) for (w, h), (width, height) in zip(boxes, sizes))
+    if over > 1:
+        scale *= 0.98 / over
+    desc = desc.format(opacity, scale)
     _run([cmd, "add", "--mode", "text", "--", _keep_percents(text), desc, inp, out], out_dir)
     return _doc_out(out, out_dir)
 

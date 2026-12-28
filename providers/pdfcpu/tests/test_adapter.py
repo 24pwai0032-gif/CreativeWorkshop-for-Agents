@@ -121,6 +121,77 @@ class PdfcpuTests(unittest.TestCase):
                              for operands, operator in pikepdf.parse_content_stream(form)
                              if str(operator) == "Tj").decode("cp1252") for page in pdf.pages]
 
+    def stamp_boxes(self, cap, settings, *sizes):
+        """The corners of the stamp on each page, as (left, bottom, right, top)."""
+        path = os.path.join(self.tmp, "sized.pdf")
+        with pikepdf.new() as pdf:
+            for size in sizes:
+                pdf.add_blank_page(page_size=size)
+            pdf.save(path)
+        res = self.invoke(f"document.pdf.{cap}@1", path, settings)
+        boxes = []
+        with pikepdf.open(res["result"]["outputs"]["document"]["path"]) as pdf:
+            for page in pdf.pages:
+                a, b, c, d, e, f = next([float(n) for n in operands] for operands, operator in pikepdf.parse_content_stream(page)
+                                        if str(operator) == "cm")
+                x0, y0, x1, y1 = (float(n) for n in next(iter(page.obj.Resources.XObject.values())).BBox)
+                corners = [(a * x + c * y + e, b * x + d * y + f) for x in (x0, x1) for y in (y0, y1)]
+                boxes.append((min(x for x, _ in corners), min(y for _, y in corners),
+                              max(x for x, _ in corners), max(y for _, y in corners)))
+        return boxes
+
+    def assertOnPage(self, box, size):
+        self.assertGreaterEqual(min(box[:2]), -1, (box, size))
+        self.assertLessEqual(box[2], size[0] + 1, (box, size))
+        self.assertLessEqual(box[3], size[1] + 1, (box, size))
+
+    def test_page_numbers_have_a_normal_size(self):
+        # The box has a margin of 12 points on every side.
+        for fmt in ("%p", "Page %p of %P", "Quarterly report, page %p of %P"):
+            for position in ("bc", "tr"):
+                with self.subTest(fmt=fmt, position=position):
+                    size = (595, 842)
+                    box = self.stamp_boxes("page-numbers", {"format": fmt, "position": position}, size)[0]
+                    self.assertOnPage(box, size)
+                    self.assertLess(box[3] - box[1], 45)
+                    self.assertGreater(box[3] - box[1], 30)
+                    self.assertTrue(box[1] < 1 if position == "bc" else box[3] > 841, box)
+        slide = self.stamp_boxes("page-numbers", {}, (1920, 1080))[0]
+        self.assertGreater(slide[3] - slide[1], 40)      # larger on a large page, but still small beside it
+        self.assertLess(slide[3] - slide[1], 70)
+
+    def test_long_page_number_text_stays_on_the_page(self):
+        size = (300, 400)
+        self.assertOnPage(self.stamp_boxes("page-numbers", {"format": "A very long title of a report " * 4 + "%p of %P"}, size)[0], size)
+
+    def test_watermark_stays_on_the_page_whatever_its_shape(self):
+        sizes = (595, 842), (842, 595), (1920, 1080), (400, 400)
+        for text in ("A", "No", "TOP\nSECRET", "TOP\\nSECRET", "a\nb\nc\nd", "DRAFT", "Do not copy this document"):
+            for size in sizes:
+                with self.subTest(text=text, size=size):
+                    self.assertOnPage(self.stamp_boxes("watermark", {"text": text}, size)[0], size)
+        for box, size in zip(self.stamp_boxes("watermark", {"text": "A"}, *sizes), sizes):
+            self.assertOnPage(box, size)
+        # An ordinary word keeps the size it had.
+        box = self.stamp_boxes("watermark", {}, (595, 842))[0]
+        self.assertGreater(box[2] - box[0], 380)
+
+    def test_page_selection_that_cannot_be_read_is_explained(self):
+        for cap in ("extract-pages", "delete-pages", "rotate"):
+            for pages in ("1;2", "all", "last"):
+                with self.subTest(cap=cap, pages=pages):
+                    message = self.invoke(f"document.pdf.{cap}@1", settings={"pages": pages})["error"]["message"]
+                    self.assertIn(f"cannot read the page selection '{pages}'", message)
+                    self.assertIn("such as 1,3-5", message)
+        for cap in ("extract-pages", "delete-pages"):
+            self.assertIn("no page is chosen", self.invoke(f"document.pdf.{cap}@1", settings={"pages": " "})["error"]["message"])
+        self.assertIn("result", self.invoke("document.pdf.rotate@1", settings={"pages": " "}))      # all pages
+        self.assertIn("result", self.invoke("document.pdf.extract-pages@1", settings={"pages": "l"}))
+
+    def test_deleting_every_page_is_explained(self):
+        message = self.invoke("document.pdf.delete-pages@1", settings={"pages": "1-2"})["error"]["message"]
+        self.assertIn("needs at least one page", message)
+
     def test_percent_signs_are_printed(self):
         for cap, key, text, expected in (
             ("watermark", "text", "50% off", ["50% off"] * 2),
