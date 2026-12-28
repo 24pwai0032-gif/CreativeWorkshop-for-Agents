@@ -102,6 +102,69 @@ class TrimeshTests(unittest.TestCase):
                     self.assertEqual((mesh["props"]["faces"], mesh["props"]["watertight"]), (36, True))
                     self.assertEqual(self.looks(mesh["path"]), {(255, 0, 0), (0, 0, 255), (0, 255, 0)})
 
+    def moved_alone(self, mesh):
+        """A result on its own in another folder, as people get it."""
+        path = os.path.join(tempfile.mkdtemp(dir=self.tmp), os.path.basename(mesh["path"]))
+        shutil.copyfile(mesh["path"], path)
+        return path
+
+    def corner_colors(self, path):
+        """Read an OBJ line by line: trimesh skips the colours of corners that also have texture coordinates."""
+        if path.endswith(".ply"):
+            return self.looks(path)
+        with open(path, encoding="utf-8") as f:
+            return {tuple(round(float(v) * 255) for v in line.split()[4:]) for line in f if line.startswith("v ")}
+
+    def with_material(self, name, **material):
+        box = trimesh.creation.box()
+        box.visual = trimesh.visual.TextureVisuals(uv=np.full((len(box.vertices), 2), 0.5),
+                                                   material=trimesh.visual.material.PBRMaterial(**material))
+        path = os.path.join(self.tmp, f"{name}.glb")
+        box.export(path)
+        return path
+
+    def test_obj_and_ply_show_the_colours_of_materials_by_themselves(self):
+        red = Image.new("RGB", (8, 8), (255, 0, 0))
+        for name, path, color in (("picture", self.textured(), (255, 0, 0)),
+                                  ("plain", self.with_material("plain", baseColorFactor=[0, 128, 255, 255]), (0, 128, 255)),
+                                  ("tinted picture", self.with_material("tinted", baseColorTexture=red, baseColorFactor=[102, 255, 255, 255]), (102, 0, 0))):
+            for cap in ("3d.format.convert@1", "3d.mesh.transform@1", "3d.mesh.repair@1"):
+                for fmt in ("obj", "ply"):
+                    with self.subTest(name, capability=cap, format=fmt):
+                        mesh = self.invoke(cap, {"format": fmt}, path)["result"]["outputs"]["mesh"]
+                        self.assertEqual(os.listdir(os.path.dirname(mesh["path"])), [f"mesh.{fmt}"])
+                        self.assertEqual(self.corner_colors(self.moved_alone(mesh)), {color})
+
+    def test_obj_keeps_texture_coordinates_and_names_no_missing_file(self):
+        mesh = self.invoke("3d.format.convert@1", {"format": "obj"}, self.textured())["result"]["outputs"]["mesh"]
+        with open(mesh["path"], encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(sum(line.startswith("vt ") for line in lines), 36)
+        self.assertEqual([line for line in lines if line.startswith(("mtllib", "usemtl"))], [])
+
+    def test_a_material_without_a_colour_adds_none(self):
+        path = self.with_material("bare", metallicFactor=0.0)
+        for fmt, colored in (("obj", b"v -0.50000000 -0.50000000 -0.50000000 "), ("ply", b"property uchar red")):
+            with self.subTest(format=fmt):
+                mesh = self.invoke("3d.format.convert@1", {"format": fmt}, path)["result"]["outputs"]["mesh"]
+                with open(mesh["path"], "rb") as f:
+                    self.assertNotIn(colored, f.read())
+
+    def test_decimated_obj_keeps_parts_and_their_colours(self):
+        scene = trimesh.Scene()
+        for x, name, color in ((0, "left", [255, 0, 0, 255]), (3, "right", [0, 0, 255, 255])):
+            ball = trimesh.creation.icosphere(subdivisions=2)
+            ball.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(baseColorFactor=color))
+            scene.add_geometry(ball, node_name=name, geom_name=name, transform=trimesh.transformations.translation_matrix([x, 0, 0]))
+        path = os.path.join(self.tmp, "balls.glb")
+        scene.export(path)
+        out = self.moved_alone(self.decimate(path, keep=0.25, format="obj"))
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(sum(line.startswith("o ") for line in f), 2)
+        mesh = trimesh.load(out, force="mesh")
+        for corner, color in zip(mesh.vertices, mesh.visual.vertex_colors):
+            self.assertEqual(tuple(int(v) for v in color[:3]), (255, 0, 0) if corner[0] < 1.5 else (0, 0, 255))
+
     def test_a_shape_written_inside_out_still_has_a_volume(self):
         solid = trimesh.creation.box()
         solid.invert()

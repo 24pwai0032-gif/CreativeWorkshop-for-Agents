@@ -88,12 +88,63 @@ def _welded(mesh):
     return shape
 
 
+def _corner_colors(mesh):
+    """The colour each corner gets from its material, or None when the material has none."""
+    material, count = mesh.visual.material, len(mesh.vertices)
+    if isinstance(material, trimesh.visual.material.PBRMaterial):
+        picture, tint = material.baseColorTexture, material.baseColorFactor
+    else:
+        picture, tint = getattr(material, "image", None), None
+        plain = getattr(material, "diffuse", None)
+        # The library fills in its own grey when a file names no colour.
+        if picture is None and plain is not None and list(plain) != list(trimesh.visual.material.SimpleMaterial().diffuse):
+            tint = plain
+    colors = trimesh.visual.color.uv_to_color(mesh.visual.uv, picture)
+    if tint is None:
+        return colors
+    if colors is None:
+        return np.tile(np.asarray(tint, dtype=np.uint8), (count, 1))
+    return np.rint(colors * (np.asarray(tint) / 255)).astype(np.uint8)     # a material can tint its picture
+
+
+def _color_corners_by_material(mesh):
+    """Swap a material for the colour it gives each corner."""
+    colors = _corner_colors(mesh)
+    mesh.visual = trimesh.visual.ColorVisuals(mesh, vertex_colors=colors)
+
+
+def _write_obj(model, parts, out):
+    """Save an OBJ that shows its colours by itself.
+
+    Its materials and pictures would be files of their own, which do not travel with the result, so each corner
+    carries its colour. Texture coordinates stay, for people who still have the picture.
+    """
+    corners = []
+    for part in parts:
+        colors = _corner_colors(part) if part.visual.kind == "texture" else None
+        corners += [""] * len(part.vertices) if colors is None else [
+            " {:.6f} {:.6f} {:.6f}".format(*color) for color in (colors[:, :3] / 255).tolist()]
+    corners = iter(corners)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        for line in trimesh.exchange.obj.export_obj(model).splitlines():
+            if line.startswith("v "):
+                line += next(corners)
+            elif line.startswith(("mtllib ", "usemtl ")):
+                continue
+            f.write(line + "\n")
+
+
 def _export_mesh(mesh, out_dir, fmt):
     out = os.path.join(out_dir, f"mesh.{fmt}")
     options = {"embed_buffers": True} if fmt == "gltf" else {}
     if fmt == "ply" and mesh.visual.kind == "texture":      # PLY holds no picture: give each corner its colour
-        mesh.visual = mesh.visual.to_color()
-    mesh.export(out, file_type=fmt, **options)
+        _color_corners_by_material(mesh)
+    if fmt == "obj":
+        if mesh.visual.kind == "texture" and not _has_picture(mesh):
+            _color_corners_by_material(mesh)
+        _write_obj(mesh, [mesh], out)
+    else:
+        mesh.export(out, file_type=fmt, **options)
     return {"mesh": {"path": out, "format": fmt,
                      "props": {"vertices": int(len(mesh.vertices)), "faces": int(len(mesh.faces)),
                                "watertight": bool(_welded(mesh).is_watertight), "format": fmt,
@@ -247,7 +298,13 @@ def _export_scene(scene, out_dir, fmt):
         return _export_mesh(_flatten_scene(scene), out_dir, fmt)
     out = os.path.join(out_dir, f"mesh.{fmt}")
     options = {"embed_buffers": True} if fmt == "gltf" else {}
-    scene.export(out, file_type=fmt, **options)
+    if fmt == "obj":
+        for part in scene.geometry.values():
+            if isinstance(part, trimesh.Trimesh) and part.visual.kind == "texture" and not _has_picture(part):
+                _color_corners_by_material(part)
+        _write_obj(scene, scene.dump(), out)
+    else:
+        scene.export(out, file_type=fmt, **options)
     parts = [g for g in scene.geometry.values() if isinstance(g, trimesh.Trimesh)]
     total_v = sum(len(p.vertices) for p in parts)
     total_f = sum(len(p.faces) for p in parts)
