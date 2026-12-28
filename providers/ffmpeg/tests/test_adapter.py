@@ -2513,6 +2513,24 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.format.convert@1", "audio", mono, {"format": "opus", "bitrate": "320k"})
         self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 1, delta=0.1)
 
+    def test_opus_and_webm_keep_every_film_surround_channel(self):
+        for layout, count, kept in (("5.1(side)", 6, "5.1"), ("quad(side)", 4, "quad"), ("stereo", 2, "stereo")):
+            film = os.path.join(self.tmp, "film.mkv")
+            only_last = "|".join(["0"] * (count - 1) + ["0.4*sin(2*PI*500*t)"])
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.video, "-f", "lavfi", "-i",
+                            f"aevalsrc={only_last}:s=48000:d=1:c={layout}", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                            "-c:a", "ac3", "-b:a", "448k", "-shortest", film], check=True)
+            facts = subprocess.run([FFMPEG, "-i", film], capture_output=True, text=True).stderr
+            self.assertIn(f"48000 Hz, {layout},", facts)
+            for cap, port, fmt in (("audio.format.convert@1", "audio", "opus"), ("video.format.convert@1", "video", "webm")):
+                with self.subTest(layout=layout, fmt=fmt):
+                    out = self.invoke(cap, port, film, {"format": fmt})["result"]["outputs"][port]["path"]
+                    facts = subprocess.run([FFMPEG, "-i", out], capture_output=True, text=True).stderr
+                    self.assertIn(f"48000 Hz, {kept},", facts)
+                    last = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-vn", "-af", f"pan=mono|c0=c{count - 1}",
+                                                    "-f", "u8", "-"])
+                    self.assertGreater(max(last) - min(last), 60)
+
     def test_tone_spec_with_a_byte_order_mark_is_read(self):
         spec = os.path.join(self.tmp, "marked.json")
         with open(spec, "w", encoding="utf-8-sig") as f:
