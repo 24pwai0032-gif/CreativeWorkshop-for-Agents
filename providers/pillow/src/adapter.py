@@ -1188,12 +1188,11 @@ def animated_color_adjust(inp_path, s, output_dir):
     with Image.open(inp_path) as im:
         src_fmt = (im.format or "").lower()
         fmt = "webp" if src_fmt == "webp" else "gif"
-        loop = max(0, int(im.info.get("loop", 0)))
-        total = getattr(im, "n_frames", 1)
-        for idx in range(total):
-            im.seek(idx)
+        loop = im.info.get("loop")  # a GIF without a loop count plays once, and 0 would repeat it forever
+        for source in _playback_frames(im, 0):
+            rgba = _to_8bit(ImageOps.exif_transpose(source)).convert("RGBA")
+            # Read the time after the pixels: WebP only knows it once the frame is loaded.
             durations.append(max(10 if fmt == "gif" else 1, int(im.info.get("duration", 100))))
-            rgba = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
             rgb = _apply_color_adjustments(rgba.convert("RGB"), temperature, tint_val, brightness, contrast, saturation)
             out_frame = rgb.convert("RGBA")
             out_frame.putalpha(rgba.getchannel("A"))
@@ -1202,7 +1201,7 @@ def animated_color_adjust(inp_path, s, output_dir):
     out = os.path.join(output_dir, f"animation.{fmt}")
     transparent = any(f.getchannel("A").getextrema()[0] < 255 for f in frames)
     if fmt == "webp":
-        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop}
+        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop or 0}
         if transparent:
             webp_opts["background"] = (0, 0, 0, 0)
             webp_opts["kmax"] = 1
