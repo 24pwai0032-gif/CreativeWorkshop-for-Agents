@@ -847,6 +847,80 @@ class InterleaveTests(AdapterTestCase):
                 self.assertIn(message, self.interleave(*inputs)["error"]["message"])
 
 
+class BookmarkTests(AdapterTestCase):
+    def bookmarks(self, source, **settings):
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.bookmarks@1", "settings": settings,
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+        }})[0]
+
+    def test_headings_link_to_sections_without_changing_the_pages(self):
+        source = os.path.join(self.tmp, "manual.pdf")
+        with fitz.open() as doc:
+            for chapter in ("Getting started", "Printing"):
+                page = doc.new_page()
+                page.insert_text((40, 40), "Workshop handbook", fontsize=22)
+                page.insert_text((40, 160), chapter, fontsize=20)
+                page.insert_text((40, 320), "Materials", fontsize=15)
+                page.insert_text((40, 360), "Pack two sheets of paper and a pencil for each participant.")
+                page.insert_text((40, 500), "Hidden notes", fontsize=25, render_mode=3)
+            doc.save(source)
+        reply = self.bookmarks(source)
+        self.assertNotIn("error", reply)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as out, fitz.open(source) as original:
+            self.assertEqual(out.get_toc(), [[1, "Getting started", 1], [2, "Materials", 1],
+                                             [1, "Printing", 2], [2, "Materials", 2]])
+            for entry, baseline in zip(out.get_toc(False), [160, 320, 160, 320]):
+                dest = entry[3]
+                self.assertEqual(dest["page"], entry[2] - 1)
+                self.assertTrue(baseline - 50 < dest["to"].y < baseline)
+            self.assertEqual(len(out), len(original))
+            for before, after in zip(original, out):
+                self.assertEqual(before.get_pixmap().samples, after.get_pixmap().samples)
+                self.assertEqual(before.get_text(), after.get_text())
+
+    def test_targets_follow_the_displayed_crop_at_every_rotation(self):
+        source = os.path.join(self.tmp, "rotated.pdf")
+        with fitz.open() as doc:
+            for angle in (0, 90, 180, 270):
+                page = doc.new_page(width=400, height=600)
+                page.insert_text((100, 180), f"Part {angle}", fontsize=20)
+                page.set_cropbox(fitz.Rect(30, 70, 370, 490))
+                page.set_rotation(angle)
+            doc.save(source)
+        reply = self.bookmarks(source, min_size=18)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as doc:
+            entries = doc.get_toc(False)
+            self.assertEqual(len(entries), 4)
+            for page, entry in zip(doc, entries):
+                heading = page.search_for(entry[1])[0] * page.rotation_matrix
+                self.assertEqual(entry[3]["page"], page.number)
+                self.assertAlmostEqual(entry[3]["to"].x, 0, places=2)
+                self.assertAlmostEqual(entry[3]["to"].y, heading.y0 - 12, places=2)
+
+    def test_minimum_size_and_existing_bookmarks(self):
+        source = os.path.join(self.tmp, "slides.pdf")
+        with fitz.open() as doc:
+            doc.new_page().insert_text((50, 120), "Overview", fontsize=18)
+            doc.save(source)
+        self.assertIn("no headings", self.bookmarks(source)["error"]["message"])
+        reply = self.bookmarks(source, min_size=18)
+        output = reply["result"]["outputs"]["document"]["path"]
+        self.assertIn("already", self.bookmarks(output)["error"]["message"])
+        with fitz.open(output) as doc:
+            self.assertEqual(doc.get_toc(), [[1, "Overview", 1]])
+
+    def test_scans_and_certified_documents_are_not_rewritten(self):
+        scan = os.path.join(os.path.dirname(PDF), "scan.pdf")
+        self.assertIn("no headings", self.bookmarks(scan)["error"]["message"])
+        source = os.path.join(self.tmp, "certified.pdf")
+        with fitz.open(PDF) as doc:
+            doc.xref_set_key(doc.pdf_catalog(), "Perms", "<</DocMDP << /Type /Sig >>>>")
+            doc.save(source)
+        self.assertIn("signed", self.bookmarks(source)["error"]["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "bookmarked.pdf")))
+
+
 class ScanCleanupTests(AdapterTestCase):
     def clean(self, source, **settings):
         return self.call({"method": "invoke", "params": {
