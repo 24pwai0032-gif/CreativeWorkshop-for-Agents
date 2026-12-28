@@ -53,6 +53,13 @@ class TestFiletypePyAdapter(unittest.TestCase):
         self.assertEqual(self.probe(b"\xff\xfe" + bytes(40))[1], "binary")
         self.assertEqual(self.probe(bytes(range(128, 256)) * 4)[1], "binary")
 
+    def test_webvtt_requires_a_header_not_just_a_prefix(self):
+        for header in (b"WEBVTT", b"WEBVTT\tEnglish", b"WEBVTT Captions"):
+            for newline in (b"\n", b"\r\n", b"\r"):
+                self.assertEqual(self.probe(header + newline + newline), ("vtt", "subtitle"))
+        for text in (b"WebVTT notes", b"WEBVTT-file", b"WEBVTT2", b"WEBVTT --> invalid"):
+            self.assertEqual(self.probe(text), ("txt", "text"))
+
     def test_subtitles_are_recognised(self):
         self.assertEqual(self.probe(b"\xef\xbb\xbf1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n"), ("srt", "subtitle"))
         self.assertEqual(self.probe(b"[Script Info]\nTitle: x\n"), ("ass", "subtitle"))

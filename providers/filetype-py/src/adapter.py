@@ -63,7 +63,7 @@ def _detect_text_kind(src, text, encoding):
             return {"extension": "json", "mime": "application/json", "category": "data"}
         except Exception:
             pass
-    if text[:6].lower() == "webvtt":
+    if re.match(r"WEBVTT(?:[ \t][^\r\n]*)?(?:\r\n?|\n|$)", text) and "-->" not in text.splitlines()[0]:
         return {"extension": "vtt", "mime": "text/vtt", "category": "subtitle"}
     if re.match(r"(?:\d+\s*\n\s*)?\d+:\d\d:\d\d[,.]\d+\s*-->\s*\d", text):
         return {"extension": "srt", "mime": "application/x-subrip", "category": "subtitle"}
