@@ -57,7 +57,8 @@ class TestFiletypePyAdapter(unittest.TestCase):
         for header in (b"WEBVTT", b"WEBVTT\tEnglish", b"WEBVTT Captions"):
             for newline in (b"\n", b"\r\n", b"\r"):
                 self.assertEqual(self.probe(header + newline + newline), ("vtt", "subtitle"))
-        for text in (b"WebVTT notes", b"WEBVTT-file", b"WEBVTT2", b"WEBVTT --> invalid"):
+        self.assertEqual(self.probe(b"\xef\xbb\xbfWEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi"), ("vtt", "subtitle"))
+        for text in (b" WEBVTT", b"\nWEBVTT", "WEBVTT".encode("utf-16"), b"WebVTT notes", b"WEBVTT-file", b"WEBVTT2", b"WEBVTT --> invalid"):
             self.assertEqual(self.probe(text), ("txt", "text"))
 
     def test_subtitles_are_recognised(self):
