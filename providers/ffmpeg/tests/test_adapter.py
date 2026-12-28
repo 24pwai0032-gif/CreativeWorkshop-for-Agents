@@ -908,7 +908,7 @@ class FFmpegAdapterTests(unittest.TestCase):
                        check=True, capture_output=True)
         return path
 
-    def levels(self, path):
+    def loop_levels(self, path):
         data = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo",
                                         "-pix_fmt", "gray", "-"])
         return [data[i] for i in range(0, len(data), 64 * 48)]
@@ -920,10 +920,10 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def test_loop_blends_the_end_into_the_beginning(self):
         source = self.ramp("loop-source.mp4")
-        before = self.levels(source)
+        before = self.loop_levels(source)
         self.assertGreater(before[-1] - before[0], 150)
         video = self.loop(source, overlap=0.4)
-        after = self.levels(video["path"])
+        after = self.loop_levels(video["path"])
         self.assertEqual(len(after), 30 - 6)
         # the jump from the last picture back to the first is now about one step of the original
         self.assertLess(abs(after[-1] - after[0]), 20)
@@ -937,14 +937,14 @@ class FFmpegAdapterTests(unittest.TestCase):
                         "color=black:size=64x48:rate=10:duration=1,geq=lum='16+20*N':cb=128:cr=128",
                         "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", source],
                        check=True, capture_output=True)
-        before = self.levels(source)
-        after = self.levels(self.loop(source, overlap=0.1)["path"])
+        before = self.loop_levels(source)
+        after = self.loop_levels(self.loop(source, overlap=0.1)["path"])
         self.assertEqual(len(after), len(before) - 1)
         self.assertAlmostEqual(after[-1], (before[-1] + before[0]) / 2, delta=3)
 
     def test_loop_boomerang_plays_back_without_repeating_the_ends(self):
         video = self.loop(self.ramp("boomerang-source.mp4"), style="boomerang")
-        after = self.levels(video["path"])
+        after = self.loop_levels(video["path"])
         self.assertEqual(len(after), 30 + 28)
         self.assertAlmostEqual(after[28], after[30], delta=3)
         self.assertAlmostEqual(after[1], after[-1], delta=3)
@@ -954,7 +954,7 @@ class FFmpegAdapterTests(unittest.TestCase):
     def test_loop_works_on_a_silent_video(self):
         video = self.loop(self.ramp("silent-loop.mp4", sound=False))
         self.assertFalse(video["props"]["has_audio"])
-        self.assertEqual(len(self.levels(video["path"])), 30 - 8)
+        self.assertEqual(len(self.loop_levels(video["path"])), 30 - 8)
 
     def test_loop_match_cuts_where_the_movement_comes_back(self):
         # brightness swings every 20 pictures; half way through it has the same level but moves the other way
@@ -966,11 +966,20 @@ class FFmpegAdapterTests(unittest.TestCase):
                         "-c:v", "libx264", "-crf", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", swing],
                        check=True, capture_output=True)
         video = self.loop(swing, style="match")
-        after = self.levels(video["path"])
+        after = self.loop_levels(video["path"])
         self.assertEqual(len(after), 40)
         self.assertAlmostEqual(after[20], after[0], delta=3)
         self.assertTrue(video["props"]["has_audio"])
         self.assertAlmostEqual(video["props"]["duration"], 40 / 15, delta=0.1)
+
+    def test_loop_match_rejects_a_ramp_that_resets_abruptly(self):
+        ramp = os.path.join(self.tmp, "reset.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=black:size=64x48:rate=10:duration=3,geq=lum='16+11*mod(N,20)':cb=128:cr=128",
+                        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", ramp], check=True)
+        reply = self.invoke("video.timeline.loop@1", "video", ramp, {"style": "match"})
+        self.assertEqual(reply["error"]["data"]["code"], "video.no-loop-point")
+        self.assertIn("blend", reply["error"]["data"]["fix"])
 
     def test_loop_match_rejects_small_motion_that_never_returns(self):
         slide = os.path.join(self.tmp, "sliding-marker.mp4")

@@ -1341,14 +1341,14 @@ def _small_pictures(path, fps, *, color=False):
     return [run.stdout[n:n + frame_size] for n in range(0, len(run.stdout), frame_size)]
 
 
-def _loop_frame_distance(first, other):
-    """Measure color changes with extra weight on local differences."""
+def _loop_frame_distance(first, other, *, matching=True):
+    """Measure RMS color change, stopping early for clearly different match candidates."""
     squared = 0
     maximum = len(first) * 6 ** 2
     for a, b in zip(first, other):
         delta = abs(a - b)
         squared += delta ** 2
-        if delta > 64 or squared > maximum:
+        if matching and (delta > 64 or squared > maximum):
             return math.inf
     return math.sqrt(squared / len(first))
 
@@ -1356,14 +1356,22 @@ def _loop_frame_distance(first, other):
 def _loop_point(pictures, shortest, lookahead):
     """Keep pictures through the point that best matches the opening movement."""
     scores = {}
+    opening = _loop_frame_distance(pictures[0], pictures[1], matching=False)
     for end in range(shortest, len(pictures) - lookahead):
         start = _loop_frame_distance(pictures[0], pictures[end])
-        if math.isfinite(start):
-            movement = _loop_frame_distance(pictures[lookahead], pictures[end + lookahead])
-            if math.isfinite(movement):
-                scores[end] = (start + movement) / 2
+        if not math.isfinite(start):
+            continue
+        movement = _loop_frame_distance(pictures[lookahead], pictures[end + lookahead])
+        if not math.isfinite(movement):
+            continue
+        # A hard reset also repeats the opening exactly. Compare the actual cut
+        # to one step of motion on either side, allowing a little encoding noise.
+        closing = _loop_frame_distance(pictures[end - 2], pictures[end - 1], matching=False) if end > 1 else 0
+        cut = _loop_frame_distance(pictures[end - 1], pictures[0], matching=False)
+        if cut <= 2 * max(opening, closing) + 3:
+            scores[end] = (start + movement) / 2
     if not scores:
-        raise Stop("video.no-loop-point", "the picture never comes back to how it starts",
+        raise Stop("video.no-loop-point", "no smooth cut back to the opening was found",
                    "use the blend or boomerang style")
     best = min(scores.values())
     # Several cycles match about equally well, so keep the longest of them.
