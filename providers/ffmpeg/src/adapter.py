@@ -1693,6 +1693,10 @@ def video_timeline_loop(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+# The sound of a recording often starts after the picture. Fill that gap with silence before a filter restarts the clock.
+SOUND_FROM_START = "aresample=async=1:first_pts=0"
+
+
 def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
@@ -1704,7 +1708,7 @@ def video_timeline_change_speed(inp, s, out_dir):
         look += ",fps=source_fps:eof_action=pass"
     args = ["-i", inp, "-vf", look]
     if info["has_audio"]:
-        args += ["-af", _atempo_chain(factor)]
+        args += ["-af", f"{SOUND_FROM_START},{_atempo_chain(factor)}"]
     args += _video_encode_args() + [out]
     _run(args)
     return {"video": _video_out(out, "mp4")}
@@ -1775,8 +1779,9 @@ def video_timeline_cut_out(inp, s, out_dir):
     if info["has_audio"]:
         fc = (f"[0:v]trim=0:{start},setpts=PTS-STARTPTS[v0];"
               f"[0:v]trim={end},setpts=PTS-STARTPTS[v1];"
-              f"[0:a]atrim=0:{start},asetpts=PTS-STARTPTS[a0];"
-              f"[0:a]atrim={end},asetpts=PTS-STARTPTS[a1];"
+              f"[0:a]{SOUND_FROM_START},asplit[s0][s1];"
+              f"[s0]atrim=0:{start},asetpts=PTS-STARTPTS[a0];"
+              f"[s1]atrim={end},asetpts=PTS-STARTPTS[a1];"
               f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
         _run(["-i", inp, "-filter_complex", fc, "-map", "[v]", "-map", "[a]"] + _video_encode_args() + [out])
     else:
@@ -2715,8 +2720,10 @@ def video_composite_stack(inp, s, out_dir):
             _run(args + _video_encode_args("mp4") + [picture])
             seconds = _probe(picture)["duration"]
             _run(["-i", picture, "-i", inp, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-                  "-af", f"apad,atrim=end={seconds:.3f}", "-ar", "48000",
-                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out])
+                  "-af", f"{SOUND_FROM_START},apad,atrim=end={seconds:.3f}", "-ar", "48000",
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out,
+                  # In a transport stream FFmpeg counts from the first stream that is used, so use the picture too.
+                  "-map", "1:v:0", "-frames:v", "1", "-f", "null", "-"])
     return {"video": _video_out(out, "mp4")}
 
 
