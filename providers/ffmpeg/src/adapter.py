@@ -1321,7 +1321,12 @@ def _shield_captions(text, ext, shields):
     commands, hidden = re.compile(f"({_CAPTION_COMMANDS[ext]})", re.IGNORECASE), str.maketrans(shields)
 
     def character(entity):
-        char = html.unescape(entity[0])
+        # html.unescape also accepts prefixes of unknown names and malformed numbers.
+        token = entity[0]
+        if re.fullmatch(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);", token):
+            char = html.unescape(token)
+        else:
+            char = html.entities.html5.get(token[1:], token)
         return " " if char in "\r\n" else char.translate(hidden)
 
     def shield(caption):

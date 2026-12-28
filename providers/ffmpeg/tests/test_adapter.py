@@ -2127,6 +2127,12 @@ class FFmpegAdapterTests(unittest.TestCase):
             with self.subTest(ext=ext):
                 self.assertEqual(converted(text, ext, "srt").strip(), srt.format(shown).strip())
                 self.assertEqual(converted(text, ext, "vtt").strip(), vtt.format(escaped).strip())
+        # A valid prefix does not make the rest of a name or number a character reference.
+        names = "&notepad; &copying; &#123foo; &#x41zz; &copy; &#169; &#xA9;"
+        literal = "&amp;notepad; &amp;copying; &amp;#123foo; &amp;#x41zz; © © ©"
+        converted_vtt = converted(srt.format(names), "srt", "vtt")
+        self.assertIn(literal, converted_vtt)
+        self.assertIn(literal, converted(converted_vtt, "vtt", "srt"))
         # names of characters, voices and positions
         self.assertIn("\n'q' a\u00a0b & Hi", converted(vtt.format("&#39;q&#x27; a&nbsp;b &amp; <v Ali>Hi</v>"), "vtt", "srt"))
         self.assertIn("\n'q' &amp;lt; top", converted(vtt.format("&#39;q' &amp;lt; top"), "vtt", "vtt"))
