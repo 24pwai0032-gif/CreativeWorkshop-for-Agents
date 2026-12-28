@@ -4575,5 +4575,74 @@ class AutoClipTests(unittest.TestCase):
         self.assertFalse(self.probe(kept["path"])["has_audio"])
 
 
+class GreenScreenTests(unittest.TestCase):
+    """An orange figure in front of a screen that is a little darker towards the corners."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def clip(self, name, *args):
+        path = os.path.join(self.dir, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
+        return path
+
+    def pixels(self, path, wide, high, *before):
+        """Every picture of the video as rows of (red, green, blue, alpha)."""
+        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        size = wide * high * 4
+        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+
+    def filmed(self, screen="0x2ca04a", size="320x180"):
+        return self.clip(f"{screen}.mp4", "-f", "lavfi", "-i", f"color={screen}:s={size}:d=1:r=10", "-f", "lavfi", "-i",
+                         "color=0xd9a07a:s=80x120:d=1:r=10", "-f", "lavfi", "-i", "sine=d=1", "-filter_complex",
+                         "[0]vignette=a=0.4[b];[b][1]overlay=x=(W-w)/2:y=H-h", "-map", "2:a", "-pix_fmt", "yuv420p")
+
+    def key(self, path, settings=None, **others):
+        out = tempfile.mkdtemp(dir=self.dir)
+        return adapter.video_composite_green_screen(path, settings or {}, out, **others)["video"]
+
+    def near(self, color, wanted, reach=26):
+        self.assertTrue(all(abs(a - b) <= reach for a, b in zip(color, wanted)), (color, wanted))
+
+    def test_green_and_blue_screens_become_a_new_background(self):
+        scene = self.clip("scene.png", "-f", "lavfi", "-i", "color=0x802060:s=100x100", "-frames:v", "1")
+        for screen in ("0x2ca04a", "0x1030d0"):
+            video = self.key(self.filmed(screen), background=scene)
+            self.assertEqual((video["props"]["width"], video["props"]["height"], video["props"]["has_audio"]), (320, 180, True))
+            self.assertAlmostEqual(video["props"]["duration"], 1, delta=0.15)
+            for picture in self.pixels(video["path"], 16, 9):
+                self.near(picture[0], (0x80, 0x20, 0x60))
+                self.near(picture[15], (0x80, 0x20, 0x60))
+                self.near(picture[5 * 16 + 8], (0xd9, 0xa0, 0x7a))
+
+    def test_without_a_background_it_is_transparent(self):
+        video = self.key(self.filmed())
+        self.assertEqual(video["format"], "webm")
+        picture = self.pixels(video["path"], 16, 9, "-c:v", "libvpx-vp9")[5]
+        self.assertLess(picture[0][3], 12)
+        self.assertGreater(picture[5 * 16 + 8][3], 243)
+
+    def test_a_short_moving_background_starts_again(self):
+        scene = self.clip("scene.mp4", "-f", "lavfi", "-i", "color=0x4040c0:s=64x64:d=0.4:r=25", "-pix_fmt", "yuv420p")
+        video = self.key(self.filmed(), background=scene)
+        self.assertAlmostEqual(video["props"]["duration"], 1, delta=0.15)
+        self.near(self.pixels(video["path"], 16, 9)[-1][0], (0x40, 0x40, 0xc0))
+
+    def test_a_given_colour_works_in_hd_too(self):
+        scene = self.clip("scene.png", "-f", "lavfi", "-i", "color=0x802060:s=100x100", "-frames:v", "1")
+        video = self.key(self.filmed(size="1280x720"), {"color": "#2ca04a"}, background=scene)
+        self.near(self.pixels(video["path"], 16, 9)[3][0], (0x80, 0x20, 0x60))
+
+    def test_no_screen_and_gray_are_refused(self):
+        plain = self.clip("plain.mp4", "-f", "lavfi", "-i", "color=0xa08070:s=160x90:d=0.5", "-pix_fmt", "yuv420p")
+        with self.assertRaisesRegex(adapter.Stop, "no even green or blue screen"):
+            self.key(plain)
+        with self.assertRaisesRegex(adapter.Stop, "close to gray"):
+            self.key(plain, {"color": "#808080"})
+
+
 if __name__ == "__main__":
     unittest.main()
