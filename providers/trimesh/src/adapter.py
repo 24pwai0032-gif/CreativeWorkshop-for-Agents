@@ -8,6 +8,9 @@ import fast_simplification
 import numpy as np
 import trimesh
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import slices  # noqa: E402
+
 PROVIDER = "trimesh"
 
 
@@ -416,10 +419,23 @@ def format_convert(inp, s, out_dir):
     return _export_mesh(mesh, out_dir, fmt)
 
 
+def format_slices(inp, s, out_dir):
+    mesh = _welded(_load_mesh(inp))
+    if not mesh.is_watertight:
+        raise ValueError("the model has gaps, so its layers would have open outlines. Run 3d.mesh.repair on it first")
+    up = str(s.get("up", "auto"))
+    if up == "auto":        # printing formats stand on z, animation formats on y
+        up = "z" if os.path.splitext(inp)[1].lower() in (".stl", ".3mf", ".ply") else "y"
+    out = os.path.join(out_dir, "layers.svg")
+    props = slices.write(mesh, "xyz".index(up), s, out)
+    return {"vector": {"path": out, "format": "svg", "props": props}}
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
     "3d.format.convert": format_convert,
+    "3d.format.slices": format_slices,
     "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.transform": mesh_transform,

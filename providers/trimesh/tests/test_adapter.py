@@ -531,5 +531,112 @@ class TrimeshTests(unittest.TestCase):
         self.assertLessEqual(total, 400)
 
 
+class SlicesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def saved(self, mesh, name="model.stl"):
+        path = os.path.join(self.tmp, name)
+        mesh.export(path)
+        return path
+
+    def slices(self, path, **settings):
+        """The report, and for each layer its outlines as lists of points."""
+        import re
+        import xml.etree.ElementTree as ET
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "3d.format.slices@1", "inputs": {"mesh": {"path": path}}, "settings": settings,
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None, None
+        made, name = reply["result"]["outputs"]["vector"], "{http://www.w3.org/2000/svg}"
+        cut, engrave = ET.parse(made["path"]).getroot().findall(name + "g")
+        layers = {path.get("id"): [np.array([[float(n) for n in point.split()] for point in part.split("L")])
+                                   for part in re.findall("M([^MZ]+)Z", path.get("d"))] for path in cut}
+        return made["props"], layers, [mark.get("id") for mark in engrave]
+
+    @staticmethod
+    def area(loop):
+        x, y = loop.T
+        return abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+
+    def test_a_box_becomes_equal_layers_without_spare_points(self):
+        props, layers, numbers = self.slices(self.saved(trimesh.creation.box((40, 30, 12))), thickness=3)
+        self.assertEqual((props["layers"], props["outlines"], props["model_height"]), (4, 4, 12))
+        self.assertEqual(numbers, [f"number-{n}" for n in range(1, 5)])
+        for (loop,) in layers.values():
+            self.assertEqual(len(loop), 4)
+            np.testing.assert_allclose(np.ptp(loop, axis=0), (40, 30), atol=0.01)
+
+    def test_layers_stack_up_to_the_volume_and_keep_holes(self):
+        tube = trimesh.creation.annulus(8, 20, 30, sections=96)
+        props, layers, _ = self.slices(self.saved(tube), thickness=2)
+        self.assertEqual((props["layers"], props["outlines"]), (15, 30))
+        volume = sum(max(areas) - min(areas) for areas in ([self.area(loop) for loop in loops] for loops in layers.values())) * 2
+        self.assertAlmostEqual(volume / tube.volume, 1, delta=0.01)
+        ball = trimesh.creation.icosphere(subdivisions=4, radius=25)
+        _, layers, _ = self.slices(self.saved(ball), thickness=1)
+        volume = sum(self.area(loop) for loops in layers.values() for loop in loops)
+        self.assertAlmostEqual(volume / ball.volume, 1, delta=0.01)
+
+    def test_nothing_is_mirrored(self):
+        """An L seen from above has its foot at the lower right, whichever way is up."""
+        letter = trimesh.util.concatenate([trimesh.creation.box((10, 40, 6)), trimesh.creation.box((20, 10, 6))])
+        letter.apply_translation((0, 0, 3))
+        corners = [[0, 0], [30, 0], [30, 10], [10, 10], [10, 40], [0, 40]]
+        triangles = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]]
+        points = [[x, y, z] for z in (0, 6) for x, y in corners]
+        faces = [t[::-1] for t in triangles] + [[n + 6 for n in t] for t in triangles]
+        for n in range(6):
+            m = (n + 1) % 6
+            faces += [[n, m, m + 6], [n, m + 6, n + 6]]
+        flat = trimesh.Trimesh(points, faces)
+        self.assertTrue(flat.is_volume)
+        standing = flat.copy()              # the same letter in a format where y is up
+        standing.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, (1, 0, 0)))
+        for path in (self.saved(flat, "flat.stl"), self.saved(standing, "standing.glb")):
+            _, layers, _ = self.slices(path, thickness=6)
+            (loop,), = layers.values()
+            loop = loop - loop.min(axis=0)
+            self.assertEqual(len(loop), 6)
+            # The sheet's y points down, so the foot is at the largest y and reaches right.
+            self.assertAlmostEqual(loop[loop[:, 1] > 39.9][:, 0].max(), 30, delta=0.01)
+            self.assertAlmostEqual(loop[loop[:, 1] < 0.1][:, 0].max(), 10, delta=0.01)
+
+    def test_height_sets_the_size_and_rows_fit_the_sheet(self):
+        path = self.saved(trimesh.creation.cylinder(5, 10, sections=48))
+        props, layers, _ = self.slices(path, height=50, thickness=5, sheet_width=120, gap=4)
+        self.assertEqual((props["layers"], props["model_height"]), (10, 50))
+        self.assertLessEqual(props["width"], 120)
+        boxes = [(loop.min(axis=0), loop.max(axis=0)) for (loop,) in layers.values()]
+        for n, (low, high) in enumerate(boxes):
+            self.assertGreaterEqual(min(low), 3.99)
+            for low2, high2 in boxes[:n]:
+                self.assertTrue((low >= high2 + 3.98).any() or (low2 >= high + 3.98).any())
+
+    def test_what_cannot_be_cut_is_refused(self):
+        box = trimesh.creation.box((40, 30, 12))
+        path = self.saved(trimesh.Trimesh(box.vertices, box.faces[:-1], process=False), "open.stl")
+        self.assertIn("3d.mesh.repair", self.slices(path)[0])
+        path = self.saved(box)
+        self.assertIn("does not fit", self.slices(path, sheet_width=30)[0])
+        self.assertIn("would need", self.slices(path, height=5000, thickness=1)[0])
+
+    def test_numbers_can_be_left_out_and_runs_repeat(self):
+        path = self.saved(trimesh.creation.icosphere(subdivisions=2, radius=20))
+        self.assertEqual(self.slices(path, numbers=False)[2], [])
+        files = []
+        for _ in range(2):
+            self.slices(path)
+            newest = max((os.path.join(self.tmp, d, "layers.svg") for d in os.listdir(self.tmp)
+                          if os.path.exists(os.path.join(self.tmp, d, "layers.svg"))), key=os.path.getmtime)
+            with open(newest, "rb") as f:
+                files.append(f.read())
+        self.assertEqual(*files)
+
+
 if __name__ == "__main__":
     unittest.main()
