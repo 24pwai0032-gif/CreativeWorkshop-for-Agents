@@ -48,6 +48,26 @@ class HarfBuzzTests(unittest.TestCase):
             data = json.load(f)
         self.assertEqual(len(data["glyphs"]), 2)
 
+    def test_names_letters_that_the_font_lacks(self):
+        for text, missing in (("ABC", ""), ("A\u0301", "\u0301"), ("A\u00e9B\u4e2d\u00e9", "\u00e9\u4e2d")):
+            for cap in ("font.shape.measure@1", "font.shape.text@1"):
+                with self.subTest(text=text, cap=cap):
+                    reply = self.call({"method": "invoke", "params": {
+                        "capability": cap, "settings": {"text": text},
+                        "inputs": {"font": {"path": FONT}}, "output_dir": self.tmp}})[0]
+                    (output,) = reply["result"]["outputs"].values()
+                    with open(output["path"], encoding="utf-8") as f:
+                        self.assertEqual(json.load(f)["missing_characters"], missing)
+
+    def test_collections_are_not_measured_by_their_first_font(self):
+        path = os.path.join(self.tmp, "family.ttc")
+        with open(FONT, "rb") as f, open(path, "wb") as out:
+            out.write(b"ttcf\0\1\0\0" + struct.pack(">II", 1, 16) + f.read())
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "font.shape.measure@1", "settings": {"text": "A"},
+            "inputs": {"font": {"path": path}}, "output_dir": self.tmp}})[0]
+        self.assertIn("collection of 1 fonts", reply["error"]["message"])
+
     def test_empty_text_and_unreadable_font(self):
         empty, invalid = self.call(*({"method": "invoke", "params": {
             "capability": "font.shape.measure@1", "settings": {"text": text},

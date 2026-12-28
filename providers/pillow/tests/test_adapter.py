@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageEnhance
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -112,6 +112,42 @@ class Adapter(unittest.TestCase):
                                                      "gap": 0, "tile_width": 40})["result"]["outputs"]["image"]
         grid = _open_copy(out["path"]).convert("RGB")
         self.assertEqual([grid.getpixel((x, 10)) for x in (60, 100)], [(0, 0, 255), (0, 255, 0)])
+
+    def test_grid_leaves_no_image_out(self):
+        paths = [self.png(f"{i}.png", Image.new("RGB", (40, 40), (0, 0, 40 * i))) for i in range(1, 6)]
+
+        def grid(count, **settings):
+            return self.invoke("image.composite.grid@1", {"extra_images": ",".join(paths[:count]), "gap": 0,
+                                                          "tile_width": 40, **settings})
+
+        self.assertIn("6 images do not fit a grid of 2 columns and 2 rows. Use rows 3", grid(5)["error"]["message"])
+        self.assertIn("2 images do not fit a grid of 1 columns and 1 rows. Use rows 2", grid(1, columns=1, rows=1)["error"]["message"])
+        whole = _open_copy(grid(5, rows=3)["result"]["outputs"]["image"]["path"]).convert("RGB")
+        self.assertEqual([whole.getpixel((20 + 40 * (i % 2), 10 + 20 * (i // 2)))[2] for i in range(1, 6)], [40, 80, 120, 160, 200])
+        self.assertIn("result", grid(3))        # exactly full
+        self.assertIn("result", grid(1))        # fewer images repeat, as before
+
+    def test_grid_with_too_many_images_for_any_number_of_rows(self):
+        extra = ",".join([self.rgba] * 12)
+        error = self.invoke("image.composite.grid@1", {"extra_images": extra, "columns": 1, "rows": 12})["error"]["message"]
+        self.assertIn("13 images do not fit", error)
+        self.assertIn("Use more columns", error)
+
+    def test_rounded_corners_are_smooth_and_alike(self):
+        for size in ((120, 90), (121, 91)):
+            for radius in (3, 30, 500):
+                with self.subTest(size=size, radius=radius):
+                    path = self.png("flat.png", Image.new("RGB", size, "red"))
+                    out = self.invoke("image.composite.border@1", {"width": 0, "radius": radius}, path)["result"]["outputs"]["image"]
+                    alpha = _open_copy(out["path"]).getchannel("A")
+                    self.assertGreater(len(set(alpha.tobytes())), 3)        # soft steps, not only on and off
+                    self.assertLess(alpha.getpixel((0, 0)), 16)
+                    self.assertEqual(alpha.getpixel((size[0] // 2, size[1] // 2)), 255)
+                    for turn in (Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM):
+                        self.assertEqual(alpha.transpose(turn).tobytes(), alpha.tobytes())
+                    curve = min(radius, size[0] // 2, size[1] // 2)
+                    if curve * 2 + 2 < size[0]:       # the straight edge between the corners is untouched
+                        self.assertEqual(set(alpha.crop((curve + 1, 0, size[0] - curve - 1, 1)).tobytes()), {255})
 
     def test_webp_tiles_preserve_png_transparent_color(self):
         image = Image.new("RGB", (64, 48), "blue")
@@ -493,6 +529,23 @@ class Adapter(unittest.TestCase):
         px2 = _open_copy(desat["result"]["outputs"]["image"]["path"]).getpixel((1, 1))
         self.assertEqual(px2[0], px2[1])
         self.assertEqual(px2[1], px2[2])
+
+    def test_contrast_ignores_hidden_pixels(self):
+        def edited(image):
+            out = self.invoke("image.adjust.brightness-contrast@1", {"contrast": 1.8}, self.png("logo.png", image))
+            return _open_copy(out["result"]["outputs"]["image"]["path"])
+        logo = Image.new("RGB", (20, 20), (150, 110, 90))
+        logo.paste((40, 60, 80), (0, 0, 10, 20))
+        expected = ImageEnhance.Contrast(logo).enhance(1.8)
+        self.assertEqual(edited(logo).tobytes(), expected.tobytes())
+        for hidden in ((0, 0, 0, 0), (255, 255, 255, 0)):
+            with self.subTest(hidden=hidden):
+                image = Image.new("RGBA", (60, 60), hidden)
+                image.paste(logo, (20, 20))
+                result = edited(image)
+                self.assertEqual(result.crop((20, 20, 40, 40)).convert("RGB").tobytes(), expected.tobytes())
+                self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertEqual(edited(Image.new("RGBA", (4, 4), (0, 0, 0, 0))).getchannel("A").getextrema(), (0, 0))
 
     def test_levels_curves_threshold_tint_wb_and_auto_enhance(self):
         for cap, settings in (
@@ -1240,6 +1293,98 @@ class Adapter(unittest.TestCase):
             r, g, b, a = im.convert("RGBA").getpixel((12, 12))
             self.assertEqual(a, 255)
             self.assertGreater(b, r)
+
+    def test_text_image_from_files_saved_by_windows_programs(self):
+        def typeset(encoding, words="Hello\nWorld\n"):
+            path = os.path.join(self.dir, "words.txt")
+            with open(path, "w", encoding=encoding) as f:
+                f.write(words)
+            return self.call({"method": "invoke", "params": {
+                "capability": "design.typeset.text-image@1", "settings": {"size": 24},
+                "inputs": {"text": {"path": path, "format": "txt"}}, "output_dir": self.dir}})[0]
+
+        def picture(encoding):
+            response = typeset(encoding)
+            self.assertIn("result", response, response)
+            image = _open_copy(response["result"]["outputs"]["image"]["path"])
+            return image.size, image.tobytes()
+
+        expected = picture("utf-8")
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(picture(encoding), expected)
+        # The built-in font has no accents. The message names the letters as they were typed.
+        self.assertIn("cannot draw these characters: '\u00e9'", typeset("cp1252", "Caf\u00e9")["error"]["message"])
+
+
+    def _playback(self, path):
+        """What a viewer plays: each frame's time and colour, and the loop count (None plays once)."""
+        with Image.open(path) as im:
+            frames = []
+            for index in range(im.n_frames):
+                im.seek(index)
+                im.load()                             # WebP knows a frame's time only after this
+                frames.append((int(im.info["duration"]), im.convert("RGB").getpixel((8, 8))))
+            return frames, im.info.get("loop")
+
+    def test_animated_color_adjust_keeps_webp_timing(self):
+        path = os.path.join(self.dir, "timed.webp")
+        times = [40, 60, 80, 500]
+        for alpha in (255, 128):
+            frames = [Image.new("RGBA", (16, 16), (*color, alpha)) for color in
+                      ((200, 60, 60), (60, 200, 60), (60, 60, 200), (200, 200, 60))]
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=times, loop=3, lossless=True)
+            with self.subTest(alpha=alpha):
+                out = self.invoke("image.animated.color-adjust", {"brightness": 10}, path)["result"]["outputs"]["image"]
+                played, loop = self._playback(out["path"])
+                self.assertEqual([time for time, _ in played], times)
+                self.assertEqual(loop, 3)
+
+    def test_animated_color_adjust_keeps_the_gif_loop_count(self):
+        path = os.path.join(self.dir, "loops.gif")
+        for alpha in (255, 0):
+            frames = [Image.new("RGBA", (16, 16), color) for color in ("red", "green", "blue")]
+            for frame in frames:
+                frame.putpixel((0, 0), (0, 0, 0, alpha))
+            for loop in (None, 0, 3):                 # no loop count plays once, 0 plays forever
+                options = {} if loop is None else {"loop": loop}
+                frames[0].save(path, save_all=True, append_images=frames[1:], duration=[80, 140, 220], disposal=2,
+                               **options)
+                self.assertEqual(self._playback(path)[1], loop)
+                with self.subTest(alpha=alpha, loop=loop):
+                    out = self.invoke("image.animated.color-adjust", {"contrast": 10}, path)["result"]["outputs"]["image"]
+                    played, kept = self._playback(out["path"])
+                    self.assertEqual([time for time, _ in played], [80, 140, 220])
+                    self.assertEqual(kept, loop)
+                    self.assertEqual(out["props"]["loop"], loop)
+
+    def test_animated_color_adjust_leaves_out_the_apng_poster(self):
+        poster, red, blue = [Image.new("RGB", (16, 16), color) for color in ("white", "red", "blue")]
+        for separate in (True, False):
+            frames = [poster, red, blue] if separate else [red, blue]
+            frames[0].save(self.rgba, save_all=True, append_images=frames[1:], default_image=separate,
+                           duration=[120, 300], loop=0)
+            with self.subTest(default_image=separate):
+                out = self.invoke("image.animated.color-adjust", {})["result"]["outputs"]["image"]
+                self.assertEqual(out["props"]["frames"], 2)
+                self.assertEqual(self._playback(out["path"]), ([(120, (255, 0, 0)), (300, (0, 0, 255))], 0))
+
+    def test_convert_profile_gives_the_same_file_every_time(self):
+        # The sRGB or LAB profile Pillow builds is stamped with the current time.
+        path = self.png("photo.png", Image.new("RGB", (8, 8), (200, 120, 40)))
+        for target, name in (("srgb", "image.png"), ("lab", "image.tiff")):
+            with self.subTest(target=target):
+                files = []
+                for _ in range(2):
+                    out = self.invoke("image.color.convert-profile@1", {"target": target}, path)
+                    out = out["result"]["outputs"]["image"]["path"]
+                    with Image.open(out) as image:
+                        profile = image.info["icc_profile"]
+                    self.assertEqual(struct.unpack(">6H", profile[24:36]), (2000, 1, 1, 0, 0, 0))
+                    ImageCms.ImageCmsProfile(io.BytesIO(profile))  # still a valid profile
+                    with open(out, "rb") as f:
+                        files.append(f.read())
+                self.assertEqual(files[0], files[1])
 
 
 if __name__ == "__main__":

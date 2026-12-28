@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import pikepdf
@@ -41,6 +42,76 @@ class QpdfTests(unittest.TestCase):
             "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
         }})[0]["result"]["outputs"]["document"]
         self.assertEqual(flt["props"]["pages"], 2)
+
+    def test_crop_selected_pages_retains_pdf_contents(self):
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.crop@1", "settings": {"left": 10, "bottom": 20, "right": 400, "top": 500, "pages": "2"},
+            "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        with pikepdf.open(out["path"]) as pdf:
+            self.assertEqual(len(pdf.pages), 2)
+            self.assertEqual(list(map(float, pdf.pages[1].CropBox)), [10, 20, 400, 500])
+            self.assertEqual(list(map(float, pdf.pages[0].get("/CropBox", pdf.pages[0].MediaBox))),
+                             list(map(float, pdf.pages[0].MediaBox)))
+            self.assertTrue(pdf.pages[1].obj.get("/Contents"))
+
+    def test_crop_is_repeatable(self):
+        def save():
+            response = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.crop@1", "settings": {"left": 12, "pages": "odd"},
+                "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}},
+                "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            }})[0]
+            with open(response["result"]["outputs"]["document"]["path"], "rb") as f:
+                return f.read()
+
+        self.assertEqual(save(), save())
+
+    def test_crop_defaults_to_each_page_boundary(self):
+        out = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.crop@1", "settings": {},
+            "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        with pikepdf.open(out["path"]) as pdf:
+            self.assertEqual(list(map(float, pdf.pages[0].CropBox)), list(map(float, pdf.pages[0].MediaBox)))
+
+    def test_crop_rejects_invalid_bounds_and_page_selection(self):
+        for settings, expected in (({"left": 5, "bottom": 5, "right": 5, "top": 10}, "crop rectangle"),
+                                   ({"left": 0, "bottom": 0, "right": 9999, "top": 10}, "exceeds page"),
+                                   ({"left": 0, "bottom": 0, "right": 10, "top": 10, "pages": "9"}, "invalid page")):
+            response = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.crop@1", "settings": settings,
+                "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}}, "output_dir": self.tmp,
+            }})[0]
+            self.assertIn(expected, response["error"]["message"])
+
+    def test_extract_annotations_as_json_and_filter_pages(self):
+        source = os.path.join(self.tmp, "annotated.pdf")
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page()
+            pdf.add_blank_page()
+            annot = pdf.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Highlight, Rect=[10, 20, 30, 40],
+                Contents=pikepdf.String("Review this"), T=pikepdf.String("A reviewer"),
+                A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.test"))))
+            link = pikepdf.Dictionary(Subtype=pikepdf.Name.Link, Rect=[0, 0, 30, 30],
+                                      A=pikepdf.Dictionary(S=pikepdf.Name.GoTo, D=[pdf.pages[0].obj, pikepdf.Name.Fit]))
+            named = pikepdf.Dictionary(Subtype=pikepdf.Name.Link, Dest=pikepdf.String("Summary"))
+            pdf.pages[1].obj.Annots = [annot, link, named]
+            pdf.pages[0].obj.Annots = [annot]
+            pdf.save(source)
+        response = self.call({"method": "invoke", "params": {
+            "capability": "document.extract.annotations@1", "settings": {"pages": "2"},
+            "inputs": {"document": {"path": source, "format": "pdf"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["annotations"]
+        with open(response["path"], encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["annotation_count"], 3)
+        self.assertEqual(data["annotations"][1]["destination"], {"page": 1})
+        self.assertEqual(data["annotations"][2]["destination"], {"name": "Summary"})
+        self.assertEqual(data["annotations"][0], {"page": 2, "type": "Highlight", "rect": [10, 20, 30, 40],
+                                                   "contents": "Review this", "title": "A reviewer",
+                                                   "uri": "https://example.test"})
 
     def decrypt(self, path, password):
         return self.call({"method": "invoke", "params": {
@@ -154,6 +225,22 @@ class QpdfTests(unittest.TestCase):
         with pikepdf.open(flt["path"]) as pdf:
             drawn = b"".join(x.read_bytes() for x in pdf.pages[0].obj.Resources.XObject.values())
         self.assertIn(b"Jane Doe", drawn)
+
+
+    def test_the_same_pdf_gives_the_same_file(self):
+        for cap, settings in (("document.pdf.repair@1", {"linearize": True}),
+                              ("document.pdf.repair@1", {"linearize": False}), ("document.pdf.flatten@1", {})):
+            with self.subTest(cap=cap, settings=settings):
+                files = []
+                for run in range(2):
+                    time.sleep(run * 1.1)  # qpdf made the file ID from the clock, which changes every second
+                    reply = self.call({"method": "invoke", "params": {
+                        "capability": cap, "settings": settings,
+                        "inputs": {"document": {"path": SAMPLE_PDF, "format": "pdf"}},
+                        "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+                    with open(reply["result"]["outputs"]["document"]["path"], "rb") as f:
+                        files.append(f.read())
+                self.assertEqual(files[0], files[1])
 
 
 if __name__ == "__main__":

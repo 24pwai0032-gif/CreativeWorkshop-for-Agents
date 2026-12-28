@@ -3,11 +3,13 @@
 This file is the whole adapter. It knows Pillow and the protocol; it knows nothing about
 the rest of CreativeWorkshop.
 """
+import codecs
 import io
 import json
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import unicodedata
@@ -341,7 +343,10 @@ def brightness_contrast(image, s):
         if brightness != 1.0:
             im = ImageEnhance.Brightness(im).enhance(brightness)
         if contrast != 1.0:
-            im = ImageEnhance.Contrast(im).enhance(contrast)
+            # Contrast turns around the average brightness. Hidden pixels must not move it.
+            stat = _visible_stat(image, im.convert("L"))
+            middle = int((stat.mean[0] if stat else 0) + 0.5)
+            im = Image.blend(Image.new("L", im.size, middle).convert(im.mode), im, contrast)
         return im
 
     return _on_color(image, _op)
@@ -585,15 +590,33 @@ def convert_profile(image, s):
     elif image.mode != "LAB" and not (icc and image.mode in ("L", "CMYK")):
         image = image.convert("RGB")
     mode = "LAB" if lab else "RGBA" if image.mode == "RGBA" else "RGB"
-    return ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    result = ImageCms.profileToProfile(image, src_profile, dst_profile, renderingIntent=intent, outputMode=mode)
+    if result.info.get("icc_profile"):
+        result.info["icc_profile"] = _undated_profile(result.info["icc_profile"])
+    return result
+
+
+def _undated_profile(profile):
+    """A profile built here is stamped with the current time; give it one fixed date, 2000-01-01."""
+    return profile[:24] + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + profile[36:]
 
 
 # ---------------------------------------------------------------- composite & typeset
 
 def _round_corners(image, radius):
     rgba = image.convert("RGBA")
-    mask = Image.new("L", rgba.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([(0, 0), (rgba.width - 1, rgba.height - 1)], radius=radius, fill=255)
+    mask = Image.new("L", rgba.size, 255)
+    across = min(2 * radius, *rgba.size)
+    side = (across + 1) // 2
+    # Pillow draws curves without smoothing. Draw one corner large and shrink it, so its edge has soft steps.
+    fine = 8
+    corner = Image.new("L", (side * fine, side * fine), 0)
+    ImageDraw.Draw(corner).ellipse([0, 0, across * fine - 1, across * fine - 1], fill=255)
+    corner = corner.reduce(fine)
+    right, bottom = rgba.width - side, rgba.height - side
+    for at, turned in (((0, 0), corner), ((right, 0), ImageOps.mirror(corner)),
+                       ((0, bottom), ImageOps.flip(corner)), ((right, bottom), ImageOps.flip(ImageOps.mirror(corner)))):
+        mask.paste(turned, at)
     rgba.putalpha(ImageChops.darker(rgba.getchannel("A"), mask))
     return rgba
 
@@ -753,9 +776,20 @@ def watermark(image, s):
     return out if _has_alpha(image) else out.convert("RGB")
 
 
+def _read_text(path):
+    """The text of a file. PowerShell and Notepad also save UTF-16, and older programs Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
 def typeset_text_image(text_path, s, output_dir):
-    with open(text_path, encoding="utf-8") as f:
-        text = _plain_text(f.read()).strip() or " "
+    text = _plain_text(_read_text(text_path)).strip() or " "
     size = int(s.get("size", 36))
     fg = _parse_color(s.get("color", "#111111"))
     bg = _parse_color(s.get("background", "#ffffff"))
@@ -881,6 +915,10 @@ def composite_grid(image, s):
     tile_w = max(32, int(s.get("tile_width", 240)))
     bg = _parse_color(s.get("background", "#ffffff"))
     extras = _split_paths(str(s.get("extra_images") or ""))
+    if len(extras) + 1 > cols * rows:
+        needed = -(-(len(extras) + 1) // cols)
+        room = f"rows {needed}" if needed <= 12 else "more columns, or make several grids"
+        raise ValueError(f"{len(extras) + 1} images do not fit a grid of {cols} columns and {rows} rows. Use {room}")
     sources = [image] + [_to_8bit(ImageOps.exif_transpose(_open({"path": p}))) for p in extras]
     ratio = image.height / max(1, image.width)
     tile_h = max(16, round(tile_w * ratio))
@@ -1188,12 +1226,11 @@ def animated_color_adjust(inp_path, s, output_dir):
     with Image.open(inp_path) as im:
         src_fmt = (im.format or "").lower()
         fmt = "webp" if src_fmt == "webp" else "gif"
-        loop = max(0, int(im.info.get("loop", 0)))
-        total = getattr(im, "n_frames", 1)
-        for idx in range(total):
-            im.seek(idx)
+        loop = im.info.get("loop")  # a GIF without a loop count plays once, and 0 would repeat it forever
+        for source in _playback_frames(im, 0):
+            rgba = _to_8bit(ImageOps.exif_transpose(source)).convert("RGBA")
+            # Read the time after the pixels: WebP only knows it once the frame is loaded.
             durations.append(max(10 if fmt == "gif" else 1, int(im.info.get("duration", 100))))
-            rgba = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
             rgb = _apply_color_adjustments(rgba.convert("RGB"), temperature, tint_val, brightness, contrast, saturation)
             out_frame = rgb.convert("RGBA")
             out_frame.putalpha(rgba.getchannel("A"))
@@ -1202,7 +1239,7 @@ def animated_color_adjust(inp_path, s, output_dir):
     out = os.path.join(output_dir, f"animation.{fmt}")
     transparent = any(f.getchannel("A").getextrema()[0] < 255 for f in frames)
     if fmt == "webp":
-        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop}
+        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop or 0}
         if transparent:
             webp_opts["background"] = (0, 0, 0, 0)
             webp_opts["kmax"] = 1

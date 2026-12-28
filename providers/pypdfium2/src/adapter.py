@@ -1,8 +1,10 @@
 """pypdfium2 provider: speaks provider-protocol@1 for PDF text extraction and page rendering."""
+import ctypes
 import json
 import os
 import re
 import sys
+import unicodedata
 
 from PIL import Image
 import pypdfium2 as pdfium
@@ -10,6 +12,7 @@ import pypdfium2.raw as pdfium_c
 
 PROVIDER = "pypdfium2"
 NONSPACE = re.compile(r"\S")
+RIGHT_TO_LEFT = ("R", "AL")
 
 
 def _parse_pages(spec, total):
@@ -40,6 +43,80 @@ def _clean(text):
     return text.replace("\r\n", "\n").replace("\x02", "-\n").strip()
 
 
+def _flipped(textpage, characters, word, start, end):
+    """Whether PDFium gives the letters of an Arabic, Urdu or Hebrew word from left to right.
+
+    characters has the PDFium index of every letter of the page's text. Where they do not fit, the word stays as it is.
+    """
+    indices = characters[start:end]
+    if [pdfium_c.FPDFText_GetUnicode(textpage, index) for index in indices] != [ord(letter) for letter in word]:
+        return False
+    line = pdfium_c.FS_MATRIX()       # also says how the text is turned on the page
+    if not pdfium_c.FPDFText_GetMatrix(textpage, indices[0], line):
+        return False
+    pens, middles = [], []       # how far along the line
+    for index in indices:
+        x, y = ctypes.c_double(), ctypes.c_double()
+        pdfium_c.FPDFText_GetCharOrigin(textpage, index, x, y)
+        left, bottom, right, top = textpage.get_charbox(index, loose=True)
+        pens.append(x.value * line.a + y.value * line.b)
+        middles.append((left + right) / 2 * line.a + (bottom + top) / 2 * line.b)
+    if sum(middles) < sum(pens):
+        return False        # a letter lies ahead of the pen, so in a page inside a page PDFium does not give its real place
+    # Two letters in one shape have the same pen position, but each has its part of the box.
+    steps = [pen_step if abs(pen_step) > 0.001 else middle_step for pen_step, middle_step in (
+        (pens[n] - pens[n - 1], middles[n] - middles[n - 1]) for n in range(1, len(pens)))]
+    return sum(step > 0 for step in steps) > sum(step < 0 for step in steps)
+
+
+def _marked_word(textpage, indices, run):
+    # PDFium can reverse parts of a word independently. A leading vowel lost its base.
+    matrix = pdfium_c.FS_MATRIX()
+    if len(indices) != len(run) or not pdfium_c.FPDFText_GetMatrix(textpage, indices[0], matrix):
+        return run
+
+    def along(n):
+        x, y = ctypes.c_double(), ctypes.c_double()
+        pdfium_c.FPDFText_GetCharOrigin(textpage, indices[n], x, y)
+        return x.value * matrix.a + y.value * matrix.b
+
+    return _reverse_clusters("".join(run[n] for n in sorted(range(len(run)), key=along)))
+
+
+def _reverse_clusters(run):
+    """Keep each vowel mark with its base when reversing the letters."""
+    clusters = []
+    for char in run:
+        if clusters and unicodedata.bidirectional(char) == "NSM":
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    return "".join(reversed(clusters))
+
+
+def _turn_words(textpage, text, places, drawn):
+    """Put the letters of flipped words in the order of reading. places and drawn have the index of every letter in text
+    and on the whole page."""
+    characters = [n for n in range(textpage.count_chars()) if pdfium_c.FPDFText_GetUnicode(textpage, n)]
+    letters, start = list(text), 0
+    while start < len(places):
+        end = start + 1
+        first = unicodedata.bidirectional(text[places[start]])
+        if first in RIGHT_TO_LEFT or first == "NSM":
+            while end < len(places) and places[end] == places[end - 1] + 1 and drawn[end] == drawn[end - 1] + 1 and (
+                    unicodedata.bidirectional(text[places[end]]) in (*RIGHT_TO_LEFT, "NSM")):
+                end += 1
+            word = slice(places[start], places[end - 1] + 1)
+            run = text[word]
+            lo, hi = drawn[start], drawn[end - 1] + 1
+            if first == "NSM" and any(unicodedata.bidirectional(c) in RIGHT_TO_LEFT for c in run):
+                letters[word] = _marked_word(textpage, characters[lo:hi], run)
+            elif first in RIGHT_TO_LEFT and end - start > 1 and _flipped(textpage, characters, run, lo, hi):
+                letters[word] = _reverse_clusters(run)
+        start = end
+    return "".join(letters)
+
+
 def _page_text(textpage):
     """The text on a page, with a space between table cells. PDFium leaves it out when text is read by area.
 
@@ -49,7 +126,8 @@ def _page_text(textpage):
     if not text:
         return ""
     full = textpage.get_text_range().replace("\ufffe", "\x02")
-    if full == text:
+    turn = any(unicodedata.bidirectional(letter) in RIGHT_TO_LEFT for letter in text)
+    if full == text and not turn:
         return _clean(text)
     # The index API refers to UTF-16 code units.
     if not full.isascii() and len(full.encode("utf-16-le")) != 2 * len(full):
@@ -72,6 +150,8 @@ def _page_text(textpage):
             return _clean(text)
 
     places = [match.start() for match in NONSPACE.finditer(text)]
+    if turn:
+        text = _turn_words(textpage, text, places, [match.start() for match in drawn])
     parts, start = [], 0
     for n in range(1, len(places)):
         before, after = drawn[n - 1].start(), drawn[n].start()
