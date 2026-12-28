@@ -28,6 +28,7 @@ bindings:
   - document.pdf.compress@1
   - document.pdf.compare@1
   - document.pdf.booklet@1
+  - document.pdf.impose@1
   - document.pdf.interleave@1
   - document.pdf.bookmarks@1
   - document.scan.cleanup@1
