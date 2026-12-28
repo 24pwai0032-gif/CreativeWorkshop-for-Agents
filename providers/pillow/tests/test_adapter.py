@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms, ImageEnhance
+from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageOps
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -405,6 +405,52 @@ class Adapter(unittest.TestCase):
                 settings = {"overlay_path": logo, "position": position, "scale": scale, "opacity": 1}
                 out = self.invoke("image.composite.overlay@1", settings, base)["result"]["outputs"]["image"]
                 self.assertEqual(_open_copy(out["path"]).getchannel("B").getbbox(), box)
+
+    def overlaid(self, base, overlay, **settings):
+        out = self.invoke("image.composite.overlay@1", {"overlay_path": overlay, "opacity": 1, **settings}, base)
+        return _open_copy(out["result"]["outputs"]["image"]["path"])
+
+    def test_overlay_is_never_cut_off_or_lost(self):
+        base = self.png("base.png", Image.new("RGB", (400, 200), "white"))
+        frame = Image.new("RGBA", (400, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(frame).rectangle((0, 0, 399, 199), outline="red", width=4)
+        frame = self.png("frame.png", frame)
+        logo, tall = (self.png(name, Image.new("RGB", size, "black")) for name, size in (("logo.png", (100, 100)), ("tall.png", (50, 400))))
+        corners = ("top-left", "top-right", "bottom-left", "bottom-right")
+        for position in (*corners, "center"):
+            with self.subTest(position=position):
+                whole = self.overlaid(base, frame, position=position, scale=1)       # with the usual margin of 16
+                for at in ((0, 0), (399, 0), (0, 199), (399, 199)):
+                    self.assertEqual(whole.getpixel(at), (255, 0, 0))
+                for overlay, scale, margin, size in ((tall, 0.25, 16, (25, 200)), (logo, 0.45, 40, (180, 180)),
+                                                     (logo, 0.1, 500, (40, 40)), (logo, 0.1, 16, (40, 40))):
+                    ink = ImageOps.invert(self.overlaid(base, overlay, position=position, scale=scale, margin=margin).convert("L")).getbbox()
+                    self.assertIsNotNone(ink)
+                    self.assertEqual((ink[2] - ink[0], ink[3] - ink[1]), size)
+        ink = ImageOps.invert(self.overlaid(base, logo, position="bottom-right", scale=0.1).convert("L")).getbbox()
+        self.assertEqual(ink, (344, 144, 384, 184))       # with room enough, the margin is as asked
+        ink = ImageOps.invert(self.overlaid(base, logo, position="top-left", scale=2).convert("L")).getbbox()
+        self.assertEqual(ink, (0, 0, 400, 200))            # larger than the picture on purpose
+
+    def test_an_added_picture_keeps_its_colours(self):
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        turned = srgb.replace(b"rXYZ", b"????", 1).replace(b"gXYZ", b"rXYZ", 1).replace(b"????", b"gXYZ", 1)     # its red is our green
+        red = Image.new("RGB", (40, 40), (255, 0, 0))
+        paths = {}
+        for name, profile in (("plain", None), ("srgb", srgb), ("turned", turned), ("damaged", srgb[:40] + b"\0" * 60)):
+            paths[name] = os.path.join(self.dir, name + ".png")
+            red.save(paths[name], **({"icc_profile": profile} if profile else {}))
+        for capability, setting, more in (("image.composite.overlay@1", "overlay_path", {"scale": 1, "opacity": 1}),
+                                          ("image.composite.blend@1", "top_path", {"mode": "lighten", "opacity": 1})):
+            for base, added, expected in (("turned", "plain", (0, 255, 0)), ("turned", "srgb", (0, 255, 0)), ("plain", "turned", (0, 255, 0)),
+                                          ("turned", "turned", (255, 0, 0)), ("plain", "srgb", (255, 0, 0)), ("plain", "plain", (255, 0, 0)),
+                                          ("plain", "damaged", (255, 0, 0))):
+                with self.subTest(capability=capability, base=base, added=added):
+                    if "blend" in capability and expected != (255, 0, 0):
+                        expected = (255, 255, 0)            # the lightest of both, and the base is red in its own space
+                    out = self.invoke(capability, {setting: paths[added], **more}, paths[base])["result"]["outputs"]["image"]
+                    for value, wanted in zip(_open_copy(out["path"]).getpixel((20, 20)), expected):
+                        self.assertAlmostEqual(value, wanted, delta=3)
 
     def test_transparent_padding_and_border_keep_partial_alpha(self):
         pixel = (220, 80, 40, 128)
