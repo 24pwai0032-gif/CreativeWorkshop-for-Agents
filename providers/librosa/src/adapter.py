@@ -14,6 +14,7 @@ import numpy as np
 import soundfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import chords  # noqa: E402
 import mic_sync  # noqa: E402
 
 PROVIDER = "librosa"
@@ -186,11 +187,23 @@ def analyze_key(inp, s, out_dir):
                               "confidence": report["confidence"]}}}
 
 
+def analyze_chords(inp, s, out_dir):
+    y, sr = _load(inp, out_dir)
+    if not len(y) or float(np.max(np.abs(y))) < 1e-4:
+        raise ValueError("no chords to find: the recording is silent")
+    if len(y) < sr:
+        raise ValueError(f"too short to find chords: {len(y) / sr:.2f} s, it needs at least 1 second of music")
+    if sr != KEY_RATE:
+        y = librosa.resample(y, orig_sr=sr, target_sr=KEY_RATE)
+    return chords.write(y, KEY_RATE, bool(s.get("sevenths", False)), float(s.get("shortest", 0.5)), out_dir)
+
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
+    "audio.analyze.chords": analyze_chords,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
 

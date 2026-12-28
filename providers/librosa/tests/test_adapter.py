@@ -252,6 +252,67 @@ class LibrosaTests(unittest.TestCase):
                 self.assertIn(f"from {low} to {high} Hz", error["message"])
                 self.assertIn("max_hz", error["data"]["fix"])
 
+    def song(self, *played, seconds=2.0, drums=False, rate=22050, name="song.wav"):
+        """Chords as a plucked instrument plays them: every note has overtones and fades."""
+        time, parts = np.arange(int(seconds * rate)) / rate, []
+        for notes in played:
+            tone = np.zeros(len(time))
+            for note in notes:
+                for overtone in range(1, 6):
+                    tone += np.sin(2 * np.pi * 440 * 2 ** ((note - 69) / 12) * overtone * time) / overtone ** 1.5
+            parts.append(tone * np.exp(-time * 0.8))
+        sound = np.concatenate(parts)
+        if drums:
+            noise = np.random.default_rng(4)
+            for at in range(0, len(sound), rate // 2):
+                hit = noise.normal(0, 3, min(rate // 20, len(sound) - at))
+                sound[at:at + len(hit)] += hit * np.exp(-np.arange(len(hit)) / 200)
+        path = os.path.join(self.tmp, name)
+        soundfile.write(path, sound / max(np.abs(sound).max(), 1e-9) * 0.8, rate)
+        return path
+
+    C, G, AM, F = (48, 60, 64, 67), (43, 59, 62, 67), (45, 57, 60, 64), (41, 57, 60, 65)
+
+    def chords(self, path, **settings):
+        reply = self.invoke("audio.analyze.chords@1", settings, path)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        files = reply["result"]["outputs"]
+        with open(files["chords"]["path"], encoding="utf-8") as f, open(files["sheet"]["path"], encoding="utf-8") as g:
+            return json.load(f), g.read()
+
+    def test_a_song_gives_its_chords_at_the_right_times(self):
+        for drums in (False, True):
+            with self.subTest(drums=drums):
+                report, sheet = self.chords(self.song(self.C, self.G, self.AM, self.F, drums=drums))
+                self.assertEqual([row["chord"] for row in report["chords"]], ["C", "G", "Am", "F"])
+                for row, start in zip(report["chords"], (0, 2, 4, 6)):
+                    self.assertAlmostEqual(row["start"], start, delta=0.2)
+                self.assertEqual(report["chords"][-1]["end"], 8)
+                self.assertEqual(report["chords"][2]["notes"], ["A", "C", "E"])
+                self.assertEqual(sheet.split()[1::2], ["C", "G", "Am", "F"])
+
+    def test_every_root_is_named(self):
+        for ending, steps in (("", (0, 4, 7)), ("m", (0, 3, 7))):
+            path = self.song(*([48 + root] + [60 + root + step for step in steps] for root in range(12)), seconds=1)
+            wanted = [name + ending for name in ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")]
+            self.assertEqual([row["chord"] for row in self.chords(path)[0]["chords"]], wanted)
+
+    def test_sevenths_are_told_apart_only_when_asked(self):
+        path = self.song((48, 60, 64, 67, 71), (45, 57, 60, 64, 67), (50, 60, 62, 65, 69), (43, 59, 62, 65, 67))
+        names = [row["chord"] for row in self.chords(path, sevenths=True)[0]["chords"]]
+        self.assertEqual(names, ["Cmaj7", "Am7", "Dm7", "G7"])
+        plain = {row["chord"] for row in self.chords(path)[0]["chords"]}
+        self.assertFalse([name for name in plain if name.endswith("7")])
+
+    def test_pauses_passing_chords_and_recordings_without_chords(self):
+        pause = self.song(self.C, (), self.G)
+        self.assertEqual([row["chord"] for row in self.chords(pause, shortest=0.3)[0]["chords"]], ["C", "none", "G"])
+        quick = self.song(self.C, self.C, self.F, self.G, self.G, seconds=0.4)
+        steady = self.chords(quick, shortest=0.7)[0]["chords"]
+        self.assertTrue(all(row["end"] - row["start"] >= 0.69 for row in steady), steady)
+        self.assertTrue(all(a["end"] == b["start"] and a["chord"] != b["chord"] for a, b in zip(steady, steady[1:])))
+        self.assertIn("silent", self.chords(self.recording("empty.wav", [0] * 44100))[0])
 
 
 RATE = 16000
