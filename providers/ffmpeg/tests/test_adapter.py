@@ -4576,9 +4576,7 @@ class AutoClipTests(unittest.TestCase):
         self.assertFalse(self.probe(kept["path"])["has_audio"])
 
 
-class ReverseTests(unittest.TestCase):
-    """Every picture is one flat shade that grows with time, so the order can be read back."""
-
+class VideoFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -4596,6 +4594,10 @@ class ReverseTests(unittest.TestCase):
         size = wide * high * 4
         return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
+
+class ReverseTests(VideoFixture):
+    """Every picture is one flat shade that grows with time, so the order can be read back."""
+
     def shades(self, video):
         return [picture[0][0] for picture in self.pixels(video["path"], 1, 1)]
 
@@ -4610,7 +4612,7 @@ class ReverseTests(unittest.TestCase):
         """Which tenths of a second hold sound."""
         data = array.array("h", subprocess.run([FFMPEG, "-v", "error", "-i", path, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
                                                capture_output=True, check=True).stdout)
-        return [n / 800 for n in range(0, len(data) - 799, 800) if max(map(abs, data[n:n + 800])) > 3000]
+        return [n / 8000 for n in range(0, len(data) - 799, 800) if max(map(abs, data[n:n + 800])) > 3000]
 
     def test_backwards_in_one_piece_and_in_many(self):
         path = self.counting()
@@ -4625,9 +4627,10 @@ class ReverseTests(unittest.TestCase):
             self.assertAlmostEqual(video["props"]["duration"], 2, delta=0.1)
 
     def test_the_sound_turns_with_the_picture(self):
-        loud = self.loud(self.play(self.counting())["path"])
-        self.assertTrue(loud and max(loud) < 6.5, loud)
-        self.assertLess(min(loud), 1)
+        for seconds in (0.35, adapter.REVERSE_AUDIO_SECONDS):
+            with patch.object(adapter, "REVERSE_AUDIO_SECONDS", seconds):
+                loud = self.loud(self.play(self.counting())["path"])
+            self.assertEqual(loud, [0, 0.1, 0.2, 0.3, 0.4])
 
     def test_boomerang_turns_without_showing_a_picture_twice(self):
         path = self.counting()
@@ -4647,25 +4650,8 @@ class ReverseTests(unittest.TestCase):
         self.assertFalse(self.play(self.counting(sound=False))["props"]["has_audio"])
 
 
-class Flatten360Tests(unittest.TestCase):
+class Flatten360Tests(VideoFixture):
     """The scene is red ahead, green to the right, blue behind, yellow to the left, white above and black below."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
     COLORS = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255), "yellow": (255, 255, 0),
               "white": (255, 255, 255), "black": (0, 0, 0)}
@@ -4717,25 +4703,8 @@ class Flatten360Tests(unittest.TestCase):
             self.look()
 
 
-class FreezeFrameTests(unittest.TestCase):
+class FreezeFrameTests(VideoFixture):
     """Every picture is one flat shade that grows with time, so the hold can be read back."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
     def counting(self):
         return self.clip("count.mp4", "-f", "lavfi", "-i", "color=black:s=64x48:d=2:r=10,geq=lum=30+10*N:cb=90:cr=160",
@@ -4751,12 +4720,12 @@ class FreezeFrameTests(unittest.TestCase):
         path = self.counting()
         plain = self.shades(path)
         self.assertEqual(len(plain), 20)
-        for at, still in ((0.5, 5), (0, 0), (-1, 19), (1.95, 19)):
+        for at, still in ((0.5, 5), (0, 0), (0.1, 1), (-1, 19), (1.95, 19)):
             with self.subTest(at=at):
                 made = self.freeze(path, at=at, hold=1)
                 shades = self.shades(made["path"])
-                wanted = plain[:still] + [plain[still]] * 10 + plain[still + 1:]
-                self.assertEqual(len(shades), 29)
+                wanted = plain[:still] + [plain[still]] * 11 + plain[still + 1:]
+                self.assertEqual(len(shades), 30)
                 self.assertLessEqual(max(abs(a - b) for a, b in zip(shades, wanted)), 4)
                 self.assertEqual(made["props"]["held_at"], still / 10)
 
@@ -4765,7 +4734,8 @@ class FreezeFrameTests(unittest.TestCase):
         data = array.array("h", subprocess.run([FFMPEG, "-v", "error", "-i", made["path"], "-ac", "1", "-ar", "8000",
                                                 "-f", "s16le", "-"], capture_output=True, check=True).stdout)
         loud = [n / 10 for n in range(len(data) // 800) if max(map(abs, data[n * 800:n * 800 + 800])) > 1500]
-        self.assertTrue({0.1, 0.3, 1.7, 2.2} <= set(loud), loud)
+        self.assertAlmostEqual(len(data) / 8000, 3, delta=0.04)
+        self.assertTrue({0.1, 0.3, 1.7, 2.2, 2.9} <= set(loud), loud)
         self.assertFalse({0.7, 0.9, 1.1, 1.3} & set(loud), loud)
 
     def test_zoom_and_gray_only_change_the_hold(self):
@@ -4773,7 +4743,7 @@ class FreezeFrameTests(unittest.TestCase):
                          "drawbox=x=60:y=40:w=40:h=40:color=0xe0a020:t=fill", "-pix_fmt", "yuv420p")
         made = self.freeze(path, at=0.5, hold=1, zoom=2, gray=True)
         pictures = self.pixels(made["path"], 16, 12)
-        self.assertEqual(len(pictures), 19)
+        self.assertEqual(len(pictures), 20)
 
         def inside(picture):
             return sum(pixel[0] > 110 for pixel in picture)
@@ -4788,24 +4758,7 @@ class FreezeFrameTests(unittest.TestCase):
             self.freeze(path, at=3)
 
 
-class CleanUpTests(unittest.TestCase):
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
+class CleanUpTests(VideoFixture):
 
     def clean(self, path, **settings):
         return adapter.video_restore_clean_up(path, settings, tempfile.mkdtemp(dir=self.dir))["video"]
@@ -4864,29 +4817,10 @@ class CleanUpTests(unittest.TestCase):
         self.assertLess(jump(self.clean(path, noise=0, flicker=True)["path"]), 8)
 
 
-class ChapterTests(unittest.TestCase):
+class ChapterTests(VideoFixture):
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
+        super().setUp()
         self.video = self.clip("talk.mp4", "-f", "lavfi", "-i", "color=navy:s=64x48:d=45:r=5", "-f", "lavfi", "-i",
                                "sine=d=45", "-pix_fmt", "yuv420p")
 
@@ -4926,37 +4860,23 @@ class ChapterTests(unittest.TestCase):
         self.assertEqual([title for *_, title in self.read(again["path"])], ["New", "List"])
 
     def test_a_late_first_chapter_and_other_files(self):
-        self.assertEqual(self.read(self.add("0:10 Talk\n0:30\n")["path"])[0], (0, 10, "Start"))
+        late = self.add("0:10 Talk\n0:30 End\n")
+        self.assertEqual(self.read(late["path"])[0], (0, 10, "Start"))
+        self.assertFalse(late["props"]["works_on_youtube"])
         old = self.clip("old.avi", "-i", self.video, "-c:v", "mpeg4", "-c:a", "mp3")
         made = self.add("0:00 One\n0:20 Two\n", old)
         self.assertEqual((made["format"], len(self.read(made["path"]))), ("mkv", 2))
 
     def test_lists_that_do_not_fit_are_refused(self):
-        for text, why in (("just words", "no line that starts with a time"), ("0:20 B\n0:10 A", "does not start after"),
+        for text, why in (("0:60 Bad", "invalid time"), ("1:75:00 Bad", "invalid time"),
+                          ("0:00 A\n0:00.0001 B", "does not start after"), ("just words", "no line that starts with a time"), ("0:20 B\n0:10 A", "does not start after"),
                           ("0:00 A\n1:30 B", "after the end")):
             with self.subTest(text=text), self.assertRaisesRegex(adapter.Stop, why):
                 self.add(text)
 
 
-class SlowMotionTests(unittest.TestCase):
+class SlowMotionTests(VideoFixture):
     """A bright box that moves by the same step in every picture, so its place tells the time."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
     def moving(self, name="move.mp4", rate=10, step=6):
         return self.clip(name, "-f", "lavfi", "-i", f"color=0x202020:s=160x64:d=2:r={rate}", "-f", "lavfi", "-i",
@@ -5005,28 +4925,16 @@ class SlowMotionTests(unittest.TestCase):
         path = self.clip("long.mp4", "-f", "lavfi", "-i", "color=red:s=32x32:d=70:r=2", "-pix_fmt", "yuv420p")
         with self.assertRaisesRegex(adapter.Stop, "would last 140 s"):
             self.slow(path)
-        self.assertAlmostEqual(self.slow(path, method="repeat")["props"]["duration"], 140, delta=1)
+        repeated = self.slow(path, method="repeat")["props"]
+        self.assertAlmostEqual(repeated["duration"], 140, delta=1)
+        self.assertFalse(repeated["new_pictures"])
+        camera = self.slow(path, fps=1)["props"]
+        self.assertAlmostEqual(camera["duration"], 140, delta=1)
+        self.assertFalse(camera["new_pictures"])
 
 
-class GreenScreenTests(unittest.TestCase):
+class GreenScreenTests(VideoFixture):
     """An orange figure in front of a screen that is a little darker towards the corners."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = tmp.name
-
-    def clip(self, name, *args):
-        path = os.path.join(self.dir, name)
-        subprocess.run([FFMPEG, "-v", "error", "-y", *args, path], check=True)
-        return path
-
-    def pixels(self, path, wide, high, *before):
-        """Every picture of the video as rows of (red, green, blue, alpha)."""
-        data = subprocess.run([FFMPEG, "-v", "error", *before, "-i", path, "-vf", f"scale={wide}:{high}:flags=area,format=rgba",
-                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-        size = wide * high * 4
-        return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
     def filmed(self, screen="0x2ca04a", size="320x180"):
         return self.clip(f"{screen}.mp4", "-f", "lavfi", "-i", f"color={screen}:s={size}:d=1:r=10", "-f", "lavfi", "-i",
@@ -5063,6 +4971,14 @@ class GreenScreenTests(unittest.TestCase):
         video = self.key(self.filmed(), background=scene)
         self.assertAlmostEqual(video["props"]["duration"], 1, delta=0.15)
         self.near(self.pixels(video["path"], 16, 9)[-1][0], (0x40, 0x40, 0xc0))
+
+    def test_subsecond_videos_are_detected_and_looped(self):
+        short = self.clip("short.mp4", "-f", "lavfi", "-i", "color=0x2ca04a:s=160x90:d=0.12:r=25")
+        self.assertEqual(len(self.pixels(self.key(short)["path"], 1, 1)), 3)
+        scene = self.clip("tiny.mp4", "-f", "lavfi", "-i", "color=0x4040c0:s=64x64:d=0.12:r=25")
+        frames = self.pixels(self.key(self.filmed(), background=scene)["path"], 16, 9)
+        self.assertEqual(len(frames), 10)
+        self.near(frames[-1][0], (0x40, 0x40, 0xc0))
 
     def test_a_given_colour_works_in_hd_too(self):
         scene = self.clip("scene.png", "-f", "lavfi", "-i", "color=0x802060:s=100x100", "-frames:v", "1")

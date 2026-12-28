@@ -222,6 +222,11 @@ def _shown_width(info):
     return round(info["width"] * info["pixel_aspect"]) if _stretched(info) else info["width"]
 
 
+def _playback_rate(info):
+    """Ignore placeholder clocks like 1000 fps in browser recordings."""
+    return next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+
+
 def _square(info):
     """The filter that gives a picture square pixels in its shown shape, or nothing when it has them."""
     return f"scale={_shown_width(info)}:{info['height']}:flags=lanczos,setsar=1," if _stretched(info) else ""
@@ -1737,7 +1742,7 @@ def video_timeline_loop(inp, s, out_dir):
     info = _probe(inp, exclude_cover_art=True)
     if not info["has_video"]:
         raise Stop("video.no-picture", "the file has no picture", "choose a file with a video track")
-    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    fps = _playback_rate(info)
     style = str(s.get("style", "blend"))
     pictures = _small_pictures(inp, fps, color=style == "match")
     frames = len(pictures)
@@ -1832,13 +1837,13 @@ def video_timeline_slow_motion(inp, s, out_dir):
     source = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 1000), 30)
     fps = float(s.get("fps", 0)) or min(source, 60)
     length = info["duration"] / speed
-    if s.get("method", "smooth") == "smooth" and length > longest:
-        raise Stop("video.too-long", f"the result would last {length:.0f} s, and drawing new pictures for more than "
-                   f"{longest} s takes hours", "trim the part to slow down first, or use the blend or repeat method")
-    count = max(1, round(length * fps))
     # Cameras that film 120 pictures a second have enough of them: show those before drawing any new ones.
     enough = source * speed >= fps * 0.99
     method = "camera" if enough else str(s.get("method", "smooth"))
+    if method == "smooth" and length > longest:
+        raise Stop("video.too-long", f"the result would last {length:.0f} s, and drawing new pictures for more than "
+                   f"{longest} s takes hours", "trim the part to slow down first, or use the blend or repeat method")
+    count = max(1, round(length * fps))
     # The fine clock matters: on that of the video itself, new pictures land on the wrong moment and movement jerks.
     # Copies of the last picture give the search something to look ahead to.
     look = f"fps={source:g}:start_time=0,tpad=stop=3:stop_mode=clone,settb=1/90000,setpts=N/{source:g}/{speed:.6f}/TB"
@@ -1854,7 +1859,7 @@ def video_timeline_slow_motion(inp, s, out_dir):
         args += ["-an"]
     _run([*args, "-r", f"{fps:g}", *_video_encode_args("mp4", crf=20), out])
     made = _video_out(out, "mp4")
-    made["props"].update(fps=round(fps, 3), new_pictures=not enough)
+    made["props"].update(fps=round(fps, 3), new_pictures=method in ("smooth", "blend"))
     return {"video": made}
 
 
@@ -1940,7 +1945,7 @@ def video_timeline_freeze_frame(inp, s, out_dir):
     info = _probe(inp, exclude_cover_art=True)
     if not info["has_video"]:
         raise Stop("video.no-picture", "this file has no picture to hold", "choose a video")
-    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    fps = _playback_rate(info)
     wide, high = _even(_shown_width(info)), _even(info["height"])
     look = (f"{_sdr(info)}{_square(info)}scale={wide}:{high}:flags=lanczos,setsar=1,"
             f"fps={fps:g}:start_time=0,format=yuv420p")
@@ -1950,7 +1955,8 @@ def video_timeline_freeze_frame(inp, s, out_dir):
     if at >= count / fps:
         raise Stop("video.past-end", f"the video ends at {count / fps:.2f} s, before {at:g} s",
                    "choose an earlier time, or -1 for the last picture")
-    # -1 stands for the last picture; the held picture itself is part of the hold.
+    # Keep the source frame as well as the requested pause.
+    held += 1
     still = count - 1 if at < 0 else min(count - 1, math.floor(at * fps + 1e-6))
     zoom, gray = float(s.get("zoom", 1)), bool(s.get("gray", False))
     clock = f"setpts=N/{fps:g}/TB"
@@ -1972,25 +1978,19 @@ def video_timeline_freeze_frame(inp, s, out_dir):
         # The held picture is shown once, not a second time when the video goes on.
         graph.append(f"[after]trim=start_frame={still + 1},{clock}[last]")
     order = ("[first]" if still else "") + "[held]" + ("[last]" if still < count - 1 else "")
-    graph.append(f"{order}concat=n={len(parts)}:v=1:a=0[p]")
+    graph.append(f"{order}concat=n={len(parts)}:v=1:a=0,{clock}[p]")
     sound = info["has_audio"]
     if sound:
         # Silence while the picture stands, with short fades so that the sound does not click.
-        cut, rest = still / fps, (count - still - 1) / fps
-        graph.append(f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={count / fps:.6f},asplit=3[a][b][c]")
-        graph.append(f"[b]atrim=end=0.05,asetpts=PTS-STARTPTS,volume=0,apad,atrim=end={held / fps:.6f}[quiet]")
-        pieces = "[quiet]"
-        if still:
-            graph.append(f"[a]atrim=end={cut:.6f},afade=t=out:st={max(0, cut - 0.02):.6f}:d=0.02[one]")
-            pieces = "[one]" + pieces
-        else:
-            graph.append("[a]anullsink")
-        if rest > 0:
-            graph.append(f"[c]atrim=start={(still + 1) / fps:.6f},asetpts=PTS-STARTPTS,afade=t=in:d=0.02[two]")
-            pieces += "[two]"
-        else:
-            graph.append("[c]anullsink")
-        graph.append(f"{pieces}concat=n={len(parts)}:v=0:a=1[q]")
+        cut = (still + 1) / fps
+        more = still < count - 1
+        branches = "asplit=3[a][b][c]" if more else "asplit=2[a][b]"
+        graph.append(f"[0:a:0]{SOUND_FROM_START},apad,atrim=end={count / fps:.6f},{branches}")
+        graph.append(f"[a]atrim=end={cut:.6f},afade=t=out:st={max(0, cut - 0.02):.6f}:d=0.02[one]")
+        graph.append(f"[b]volume=0,apad,atrim=end={(held - 1) / fps:.6f}[quiet]")
+        if more:
+            graph.append(f"[c]atrim=start={cut:.6f},asetpts=PTS-STARTPTS,afade=t=in:d=0.02[two]")
+        graph.append("[one][quiet]" + ("[two]concat=n=3" if more else "concat=n=2") + ":v=0:a=1[q]")
     out = os.path.join(out_dir, "video.mp4")
     _run(["-i", inp, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
           "-r", f"{fps:g}", *_video_encode_args("mp4"), out], even_frame=False)
@@ -2362,9 +2362,10 @@ def _read_chapters(path, length):
     for line in text.splitlines():
         found = CHAPTER_LINE.match(line)
         if found:
-            start = 0.0
-            for part in found[1].replace(",", ".").split(":"):
-                start = start * 60 + float(part)
+            parts = [float(p) for p in found[1].replace(",", ".").split(":")]
+            if any(p >= 60 for p in parts[1:]) or not math.isfinite(parts[0]):
+                raise Stop("video.chapter-time", f"invalid time {found[1]}", "use minutes:seconds or hours:minutes:seconds")
+            start = round(sum(part * 60 ** i for i, part in enumerate(reversed(parts))), 3)
             chapters.append((start, found[2] or f"Chapter {len(chapters) + 1}"))
     if not chapters:
         raise Stop("video.no-chapters", "the list holds no line that starts with a time",
@@ -2376,8 +2377,6 @@ def _read_chapters(path, length):
     if chapters[-1][0] >= length:
         raise Stop("video.past-end", f"the chapter {chapters[-1][1]!r} starts after the end of the video ({length:.1f} s)",
                    "check that the list belongs to this video")
-    if chapters[0][0] > 0:          # players need the first chapter to start with the video
-        chapters.insert(0, (0.0, "Start"))
     return chapters
 
 
@@ -2386,6 +2385,9 @@ def video_timeline_chapters(inp, s, out_dir, chapters):
     if not info["has_video"] and not info["has_audio"]:
         raise Stop("video.no-tracks", "this file holds neither picture nor sound", "choose a video")
     listed = _read_chapters(chapters, info["duration"])
+    starts_at_zero = listed[0][0] == 0
+    if not starts_at_zero:  # players need a first chapter even when the supplied list lacks it
+        listed.insert(0, (0.0, "Start"))
     ext = os.path.splitext(inp)[1].lower().lstrip(".")
     fmt = ext if ext in ("mp4", "mov", "mkv", "webm", "m4v") else "mkv"       # the others cannot hold chapters
     out, notes = os.path.join(out_dir, f"video.{fmt}"), os.path.join(out_dir, "chapters.ffmeta")
@@ -2402,7 +2404,7 @@ def video_timeline_chapters(inp, s, out_dir, chapters):
     lengths = [end - start for (start, _), end in zip(listed, ends)]
     made = _video_out(out, fmt)
     made["props"].update(chapters=len(listed), titles=[title for _, title in listed],
-                         works_on_youtube=len(listed) >= 3 and min(lengths) >= 10)
+                         works_on_youtube=starts_at_zero and len(listed) >= 3 and min(lengths) >= 10)
     return {"video": made}
 
 
@@ -2637,7 +2639,7 @@ def video_transition_crossfade(inp, s, out_dir):
     w = max(2, (_shown_width(first) or 320) // 2 * 2)
     h = max(2, (first["height"] or 240) // 2 * 2)
     # a mostly still screen recording averages a few frames a second; its tick rate keeps the next clip smooth
-    fps = next((f for f in (first["tick_rate"], first["fps"]) if 1 <= f <= 120), 30)     # browser recordings claim 1000
+    fps = _playback_rate(first)     # browser recordings claim 1000
     overlap = max(1, round(float(s.get("duration", 1.0)) * fps))        # everything below counts in frames
     lengths = [round(info["duration"] * fps) for info in streams]
     for idx, length in enumerate(lengths):
@@ -2714,7 +2716,7 @@ REVERSE_BYTES = 300_000_000     # reversing holds every picture in memory, so lo
 
 def _reversed_picture(inp, info, folder):
     """The picture played backwards, as a lossless file next to a lossless copy of it forwards."""
-    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    fps = _playback_rate(info)
     width, height = _shown_width(info) or 320, info["height"] or 240
     frames = max(8, min(600, REVERSE_BYTES // max(1, width * height * 3 // 2)))
     exact = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p"]
@@ -2732,6 +2734,27 @@ def _reversed_picture(inp, info, folder):
     return fps
 
 
+REVERSE_AUDIO_SECONDS = 30
+
+
+def _reversed_sound(inp, length, folder):
+    """Reverse short PCM segments in reverse order so areverse never buffers a whole recording."""
+    audio = os.path.join(folder, "sound")
+    os.mkdir(audio)
+    _run(["-i", inp, "-map", "0:a:0", "-af", f"{SOUND_FROM_START},apad,atrim=end={length:.6f}",
+          "-c:a", "pcm_f32le", "-f", "segment", "-segment_time", str(REVERSE_AUDIO_SECONDS),
+          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav")])
+    listing = os.path.join(audio, "reverse.txt")
+    pieces = sorted(os.listdir(audio), reverse=True)
+    with open(listing, "w", encoding="ascii") as index:
+        for piece in pieces:
+            path = os.path.join(audio, piece)
+            _run(["-i", path, "-af", "areverse", "-c:a", "pcm_f32le", os.path.join(audio, "r" + piece)])
+            os.remove(path)
+            index.write(f"file 'r{piece}'\n")
+    return listing
+
+
 def video_timeline_reverse(inp, s, out_dir):
     info = _probe(inp)
     if not info["has_video"]:
@@ -2743,8 +2766,6 @@ def video_timeline_reverse(inp, s, out_dir):
         fps = _reversed_picture(inp, info, folder)
         order = ["-f", "concat", "-safe", "0", "-i"]
         args = [*order, os.path.join(folder, "forward.txt"), *order, os.path.join(folder, "backward.txt")]
-        if sound:
-            args += ["-i", inp]
         # Both turning points would show twice, so the way back leaves out its first and its last picture.
         count = int(re.findall(r"frame=\s*(\d+)", _run([*order, os.path.join(folder, "backward.txt"), "-map", "0:v",
                                                        "-c", "copy", "-f", "null", "-"]))[-1])
@@ -2758,12 +2779,15 @@ def video_timeline_reverse(inp, s, out_dir):
         else:
             graph = [f"[1:v]setpts=N/{fps:g}/TB[p]"]
         if sound:
-            whole = f"[2:a:0]aresample=async=1:first_pts=0,apad,atrim=end={length:.6f}"
             if boomerang:
-                graph += [f"{whole},asplit[s][t]", f"[t]areverse,atrim=start={1 / fps:.6f},asetpts=PTS-STARTPTS,"
-                          f"atrim=end={back:.6f}[u]", "[s][u]concat=n=2:v=0:a=1[q]"]
+                args += ["-i", inp]
+                graph.append(f"[2:a:0]{SOUND_FROM_START},apad,atrim=end={length:.6f}[s]")
+            args += [*order, _reversed_sound(inp, length, folder)]
+            if boomerang:
+                graph += [f"[3:a]atrim=start={1 / fps:.6f},asetpts=PTS-STARTPTS,atrim=end={back:.6f}[u]",
+                          "[s][u]concat=n=2:v=0:a=1[q]"]
             else:
-                graph += [f"{whole},areverse[q]"]
+                graph.append("[2:a]asetpts=PTS-STARTPTS[q]")
         turn = out if times == 1 else os.path.join(folder, "turn.mkv")
         encode = _video_encode_args("mp4") if times == 1 else ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
                                                                 "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
@@ -2802,7 +2826,7 @@ def video_transform_flatten_360(inp, s, out_dir):
     look = (f"v360=input=equirect:output={'sg' if planet else 'flat'}:h_fov={angles[0]:.4f}:v_fov={angles[1]:.4f}:"
             f"yaw={wrapped(pan):.4f}:pitch={wrapped(pitch):.4f}:roll={tilt:.4f}:w={wide}:h={high}:interp=lanczos:reset_rot=1")     # each new angle counts from the start, not from the last
     if turn:
-        fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+        fps = _playback_rate(info)
         steps = max(1, round(info["duration"] * fps))
         script = os.path.join(out_dir, "turn.cmd")
         with open(script, "w", encoding="ascii") as f:
@@ -2816,12 +2840,12 @@ def video_transform_flatten_360(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
-def _edge_color(inp, look):
+def _edge_color(inp, look, out_dir):
     """(y, u, v) of the even green or blue along the top and sides of the picture, or None."""
     wide, high, seen = 64, 36, []
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=out_dir) as folder:
         raw = os.path.join(folder, "edges.yuv")
-        _run(["-i", inp, "-map", "0:V:0", "-vf", f"{look}scale={wide}:{high}:flags=area,format=yuv444p,fps=2",
+        _run(["-i", inp, "-map", "0:V:0", "-vf", f"{look}scale={wide}:{high}:flags=area,format=yuv444p,fps=2:round=up",
               "-frames:v", "8", "-f", "rawvideo", raw])
         with open(raw, "rb") as f:
             data = f.read()
@@ -2855,7 +2879,7 @@ def video_composite_green_screen(inp, s, out_dir, background=None):
     look = _sdr(info) + _square(info)
     color = str(s.get("color", "auto")).strip().lower()
     if color == "auto":
-        key = _edge_color(inp, look)
+        key = _edge_color(inp, look, out_dir)
         if key is None:
             raise Stop("video.no-screen", "no even green or blue screen was found along the edges of the picture",
                        "crop the video to the screen first, or give its colour with 'color', such as #1fae4b")
@@ -2881,10 +2905,10 @@ def video_composite_green_screen(inp, s, out_dir, background=None):
     if not scene["has_video"]:
         raise Stop("video.no-background", "the background has no picture", "choose a picture or a video")
     wide, high = _even(_shown_width(info)), _even(info["height"])
-    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
-    moving = scene["duration"] > 0.2
+    fps = _playback_rate(info)
+    still = scene["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff") and scene["duration"] < 0.1
     # A short background starts again, and a picture stays, until the main video ends.
-    source = (["-stream_loop", "-1"] if moving else ["-loop", "1", "-framerate", f"{fps:g}"]) + ["-i", background]
+    source = (["-loop", "1", "-framerate", f"{fps:g}"] if still else ["-stream_loop", "-1"]) + ["-i", background]
     graph = (f"[1:V:0]{_sdr(scene)}{_square(scene)}scale={wide}:{high}:force_original_aspect_ratio=increase:flags=lanczos,"
              f"crop={wide}:{high},setsar=1,fps={fps:g}:start_time=0,format=yuv420p[scene];"
              f"{keyed},scale={wide}:{high},setsar=1,fps={fps:g}:start_time=0[person];"
