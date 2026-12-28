@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 from fontTools.fontBuilder import FontBuilder
-from fontTools.ttLib import TTFont
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTCollection, TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -42,6 +43,92 @@ class FontToolsTests(unittest.TestCase):
         self.assertEqual(web["format"], "woff2")
         desk = self.invoke("font.convert.desktop@1", font_path=web["path"])["result"]["outputs"]["font"]
         self.assertEqual(desk["format"], "ttf")
+
+    def icon_font(self, codes, symbol=False):
+        path = os.path.join(self.tmp, "icons.ttf")
+        names = [".notdef", *(f"icon{code:x}" for code in codes)]
+        builder = FontBuilder(1000)
+        builder.setupGlyphOrder(names)
+        builder.setupCharacterMap(dict(zip(codes, names[1:])))
+        glyphs = {}
+        for size, name in enumerate(names, 1):
+            pen = TTGlyphPen(None)
+            pen.moveTo((0, 0))
+            pen.lineTo((size * 100, 0))
+            pen.lineTo((size * 100, 500))
+            pen.closePath()
+            glyphs[name] = pen.glyph()
+        builder.setupGlyf(glyphs)
+        builder.setupHorizontalMetrics({name: (600, 0) for name in names})
+        builder.setupHorizontalHeader(ascent=800, descent=-200)
+        builder.setupNameTable({"familyName": "Icons", "styleName": "Regular"})
+        builder.setupOS2()
+        builder.setupPost()
+        if symbol:      # how Wingdings stores its characters
+            table = builder.font["cmap"].getcmap(3, 1)
+            table.platEncID = 0
+            builder.font["cmap"].tables = [table]
+        builder.save(path)
+        return path
+
+    def outputs(self, *args, **kwargs):
+        reply = self.invoke(*args, **kwargs)
+        self.assertNotIn("error", reply)
+        (output,) = reply["result"]["outputs"].values()
+        return output
+
+    def test_symbol_fonts_are_read(self):
+        font = self.icon_font([0xF041, 0xF042, 0xF043], symbol=True)
+        with open(self.outputs("font.inspect.coverage@1", font, {"text": "AZ\uf042"})["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        self.assertEqual((report["covered"], report["missing"]), (["A", "\uf042"], ["Z"]))
+        svg = self.outputs("font.convert.glyphs-to-svg@1", font, {"text": "AB"})
+        self.assertEqual(svg["props"]["paths"], 2)
+        for text in ("A", "\uf041"):
+            with self.subTest(text=text):
+                small = self.outputs("font.subset.characters@1", font, {"text": text, "format": "ttf"})
+                with TTFont(small["path"]) as subset:
+                    self.assertEqual(list(subset["cmap"].getcmap(3, 0).cmap), [0xF041])
+                    self.assertEqual(len(subset.getGlyphOrder()), 2)
+        self.assertIn("'Z'", self.invoke("font.subset.characters@1", font, {"text": "Z"})["error"]["message"])
+
+    def test_subset_by_code_from_a_font_without_letters(self):
+        font = self.icon_font([0xE001, 0xE002])
+        small = self.outputs("font.subset.characters@1", font, {"text": "ABC", "unicodes": "U+E002", "format": "ttf"})
+        with TTFont(small["path"]) as subset:
+            self.assertEqual(list(subset.getBestCmap()), [0xE002])
+        for settings, message in (({"text": "XYZ", "unicodes": "U+E002"}, "'XYZ'"),
+                                  ({"text": "", "unicodes": "stars"}, "U+0041")):
+            with self.subTest(settings=settings):
+                self.assertIn(message, self.invoke("font.subset.characters@1", font, settings)["error"]["message"])
+        # a font with letters still gets the default ones too
+        both = self.outputs("font.subset.characters@1", FONT, {"text": "ABC", "unicodes": "U+0061", "format": "ttf"})
+        with TTFont(both["path"]) as subset:
+            self.assertEqual(sorted(map(chr, subset.getBestCmap())), list("ABCa"))
+
+    def test_collections_name_their_fonts(self):
+        path = os.path.join(self.tmp, "family.ttc")
+        collection = TTCollection()
+        collection.fonts = [TTFont(FONT), TTFont(self.icon_font([0xE001]))]
+        collection.save(path)
+        for cap in ("font.inspect.metadata@1", "font.convert.web@1", "font.edit.rename@1"):
+            with self.subTest(cap):
+                message = self.invoke(cap, path)["error"]["message"]
+                self.assertIn("collection of 2 fonts (Workshop Sample", message)
+                self.assertIn("Icons", message)
+
+    def test_renaming_sets_the_marks_for_bold_and_italic(self):
+        path = FONT
+        for style, selection, mac in (("Bold", 1 << 5, 1), ("Italic", 1, 2), ("bold italic", 1 << 5 | 1, 3),
+                                      ("Black Italic", 1, 2), ("Light", 1 << 6, 0), ("Regular", 1 << 6, 0)):
+            with self.subTest(style=style):
+                path = self.outputs("font.edit.rename@1", path, {"family": "Demo", "style": style})["path"]
+                with TTFont(path) as font:
+                    self.assertEqual(font["OS/2"].fsSelection & 0b1100001, selection)
+                    self.assertEqual(font["head"].macStyle, mac)
+
+    def test_rename_needs_a_name(self):
+        self.assertIn("family name is empty", self.invoke("font.edit.rename@1", settings={"family": " "})["error"]["message"])
 
     def test_static_instance_pins_unspecified_axes_at_defaults(self):
         path = os.path.join(self.tmp, "variable.ttf")

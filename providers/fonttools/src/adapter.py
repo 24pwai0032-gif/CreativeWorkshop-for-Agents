@@ -14,7 +14,7 @@ from fontTools.pens.qu2cuPen import Qu2CuPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTCollection, TTFont
 
 PROVIDER = "fonttools"
 
@@ -70,9 +70,40 @@ def _set_names(font, family, style):
         cff[0].FullName, cff[0].FamilyName = _cff_text(full, ps), _cff_text(family, ps)
 
 
+def _symbols(font):
+    """The table of a symbol font such as Wingdings, which has no table of ordinary letters, or None."""
+    return None if font.getBestCmap() or "cmap" not in font else font["cmap"].getcmap(3, 0)
+
+
+def _characters(font):
+    """Which glyph each character shows. Symbol fonts keep theirs at U+F020 and up, and editors show them for
+    the plain letters as well."""
+    symbols = _symbols(font)
+    if not symbols:
+        return font.getBestCmap() or {}
+    letters = {code - 0xF000: name for code, name in symbols.cmap.items() if 0xF020 <= code <= 0xF0FF}
+    return {**letters, **symbols.cmap}
+
+
+def _collection_names(path):
+    """The fonts in a collection, or nothing for a file with one font."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"ttcf":
+            return []
+    with TTCollection(path) as fonts:
+        return [_name(font, 4) or _name(font, 1) or f"font {i}" for i, font in enumerate(fonts, 1)]
+
+
+def _require_single(path):
+    names = _collection_names(path)
+    if names:
+        raise ValueError(f"this file is a collection of {len(names)} fonts ({', '.join(names)}). "
+                         "Export the one you want as a TTF or OTF file")
+
+
 def _missing_characters(font, text):
     """Characters that would show as an empty box. Line breaks and invisible joiners never need a glyph."""
-    cmap = font.getBestCmap() or {}
+    cmap = _characters(font)
     return "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap and not ch.isspace()
                    and unicodedata.category(ch) not in ("Cc", "Cf") and not "\ufe00" <= ch <= "\ufe0f")
 
@@ -103,7 +134,7 @@ def convert_desktop(inp, s, out_dir):
 def glyphs_to_svg(inp, s, out_dir):
     text = str(s.get("text", "ABC")) or "A"
     with TTFont(inp) as font:
-        cmap = font.getBestCmap() or {}
+        cmap = _characters(font)
         missing = "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap)
         if missing:  # a box would be drawn in their place
             raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them")
@@ -143,12 +174,25 @@ def glyphs_to_svg(inp, s, out_dir):
                        "props": {"characters": len(text), "paths": len(paths), "viewBox": f"0 0 {width} {height}"}}}
 
 
+def _mark_style(font):
+    """Office programs go by these marks, not by the name, to find the bold and italic fonts of a family."""
+    from fontTools.varLib import instancer
+    if "head" in font and "OS/2" in font:
+        font["head"].macStyle &= ~0b11      # keep what is said about width, outline and shadow
+        others = font["head"].macStyle
+        instancer.setRibbiBits(font)
+        font["head"].macStyle |= others
+
+
 def edit_rename(inp, s, out_dir):
     family = str(s.get("family", "Custom Font")).strip()
     style = str(s.get("style", "Regular")).strip() or "Regular"
+    if not family:
+        raise ValueError("the family name is empty, so the font would have no name in any menu")
     with TTFont(inp) as font:
         fmt = font.flavor or ("otf" if ("CFF " in font or "CFF2" in font) else "ttf")
         _set_names(font, family, style)
+        _mark_style(font)
         out = os.path.join(out_dir, f"renamed.{fmt}")
         font.save(out)
     return {"font": {"path": out, "format": fmt,
@@ -158,7 +202,7 @@ def edit_rename(inp, s, out_dir):
 def inspect_coverage(inp, s, out_dir):
     sample = str(s.get("text", "ABC"))
     with TTFont(inp) as font:
-        cmap = font.getBestCmap() or {}
+        cmap = _characters(font)
         codepoints = sorted(cmap.keys())
         missing = sorted({ch for ch in sample if ord(ch) not in cmap})
         covered = sorted({ch for ch in sample if ord(ch) in cmap})
@@ -210,14 +254,24 @@ def subset_characters(inp, s, out_dir):
     options = ft_subset.Options()
     options.flavor = None if fmt == "ttf" else fmt
     subsetter = ft_subset.Subsetter(options=options)
-    ranges = ft_subset.parse_unicodes(unicodes) if unicodes else []
-    subsetter.populate(text=text, unicodes=ranges)
+    try:
+        ranges = ft_subset.parse_unicodes(unicodes) if unicodes else []
+    except ValueError:
+        raise ValueError(f"unicodes needs codes such as U+0041 or U+0020-007E, got {unicodes!r}") from None
     with TTFont(inp) as font:
+        cmap = _characters(font)
+        if ranges and text == "ABC" and not {*map(ord, text)} & set(cmap):
+            text = ""       # only the default: an icon font has no letters
+        wanted = {*map(ord, text), *ranges}
+        if _symbols(font):
+            options.symbol_cmap = True
+            wanted |= {code + 0xF000 for code in wanted if 0x20 <= code <= 0xFF}
+        subsetter.populate(unicodes=wanted)
         missing = _missing_characters(font, text)
         if missing:
             raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them, "
                              "or leave them out")
-        if not {*map(ord, text), *ranges} & set(font.getBestCmap() or {}):
+        if not wanted & set(cmap):
             raise ValueError("the font has none of the characters asked for, so the subset would be empty")
         before = len(font.getGlyphOrder())
         subsetter.subset(font)
@@ -379,6 +433,7 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
+    _require_single(params["inputs"]["font"]["path"])
     return {"outputs": HANDLERS[cap](params["inputs"]["font"]["path"],
                                      params.get("settings") or {}, params["output_dir"])}
 
