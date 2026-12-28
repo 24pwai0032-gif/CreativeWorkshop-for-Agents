@@ -247,6 +247,39 @@ class FFmpegAdapterTests(unittest.TestCase):
                 res = self.invoke("video.timeline.split@1", "video", clip, {"segment_seconds": 1})
                 self.assertEqual(res["result"]["outputs"]["archive"]["props"]["count"], 3)
 
+    def test_speed_up_keeps_a_picture_in_a_one_frame_clip(self):
+        clip = os.path.join(self.tmp, "one-frame-speed.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=64x64:r=30",
+                        "-frames:v", "1", "-pix_fmt", "yuv420p", clip], check=True)
+        result = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": 4})
+        out = result["result"]["outputs"]["video"]["path"]
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-map", "0:v:0",
+                                          "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        self.assertEqual(len(pixels), 64 * 64)
+
+    def test_a_faster_clip_has_the_right_length_and_even_steps(self):
+        for rate, factor, frames in (("30", 2, 60), ("30", 4, 30), ("30000/1001", 2, 60), ("60", 1.5, 160), ("25", 0.5, 100)):
+            with self.subTest(rate=rate, factor=factor):
+                clip = os.path.join(self.tmp, "count.mp4")
+                count = round(4 * (30 if "/" in rate else int(rate)))
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=64x64:r={rate}",
+                                "-vf", "geq=lum='16+N*200/240':cb=128:cr=128", "-frames:v", str(count), "-crf", "1",
+                                "-pix_fmt", "yuv420p", clip], check=True)
+                video = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": factor})["result"]["outputs"]["video"]
+                pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", video["path"], "-vf", "crop=2:2",
+                                                  "-f", "rawvideo", "-pix_fmt", "gray", "-"])[::4]
+                self.assertEqual(len(pixels), frames)
+                if factor == 4:     # each step skips the same number of frames
+                    steps = [b - a for a, b in zip(pixels, pixels[1:])]
+                    self.assertLessEqual(max(steps) - min(steps), 2)
+        # a recording that only claims a high rate does not grow
+        clip = os.path.join(self.tmp, "recorded.webm")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x64:r=30:d=2", "-vf",
+                        "settb=1/1000,setpts='N*33+mod(N*7,5)'", "-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-c:v", "libvpx", clip], check=True)
+        video = self.invoke("video.timeline.change-speed@1", "video", clip, {"factor": 2})["result"]["outputs"]["video"]["path"]
+        log = subprocess.run([FFMPEG, "-i", video, "-f", "null", "-"], capture_output=True, text=True).stderr
+        self.assertLess(int(re.findall(r"frame=\s*(\d+)", log)[-1]), 200)
+
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
         for width, background, flash in ((64, "black", "white"), (128, "black", "white"), (96, "white", "black")):
