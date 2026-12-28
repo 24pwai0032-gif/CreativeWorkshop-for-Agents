@@ -576,6 +576,64 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertLess(pixels[0], 10)
         self.assertGreater(pixels[-1], 245)
 
+    def test_review_flags_find_black_and_frozen_intervals(self):
+        video = os.path.join(self.tmp, "review-flags.mp4")
+        subprocess.run([FFMPEG, "-y",
+                        "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=1",
+                        "-f", "lavfi", "-i", "color=black:s=96x64:r=10:d=1",
+                        "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=1",
+                        "-f", "lavfi", "-i", "color=white:s=96x64:r=10:d=2",
+                        "-filter_complex", "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0",
+                        "-c:v", "libx264", video], check=True, capture_output=True)
+        result = self.invoke("video.analyze.review-flags@1", "video", video,
+                             {"minimum_black_seconds": 0.3, "minimum_frozen_seconds": 0.5})
+        with open(result["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        intervals = report["intervals"]
+        self.assertEqual(report["count"], 3)
+        self.assertEqual([item["kind"] for item in intervals], ["black", "frozen", "frozen"])
+        for interval in intervals[:2]:
+            self.assertAlmostEqual(interval["start_seconds"], 1, delta=0.1)
+            self.assertAlmostEqual(interval["end_seconds"], 2, delta=0.1)
+        self.assertAlmostEqual(intervals[-1]["start_seconds"], 3, delta=0.1)
+        self.assertIsNone(intervals[-1]["end_seconds"])
+        self.assertGreater(intervals[-1]["observed_seconds"], 1.5)
+
+    def test_review_flags_ignore_audio_tail_and_report_no_transition(self):
+        video = os.path.join(self.tmp, "review-audio-tail.mp4")
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=black:s=32x32:r=10:d=1",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=5",
+                        "-c:v", "libx264", "-c:a", "aac", video], check=True, capture_output=True)
+        result = self.invoke("video.analyze.review-flags@1", "video", video,
+                             {"minimum_black_seconds": 0.3, "minimum_frozen_seconds": 0.3})
+        with open(result["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        self.assertEqual(report["count"], 2)
+        self.assertLessEqual(report["observed_until_seconds"], 1.01)
+        for interval in report["intervals"]:
+            self.assertAlmostEqual(interval["start_seconds"], 0, delta=0.01)
+            self.assertIsNone(interval["end_seconds"])
+            self.assertGreater(interval["observed_seconds"], 0.8)
+
+    def test_review_flags_leave_a_moving_picture_alone(self):
+        video = os.path.join(self.tmp, "review-moving.mp4")
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=2",
+                        "-c:v", "libx264", video], check=True, capture_output=True)
+        result = self.invoke("video.analyze.review-flags@1", "video", video)
+        with open(result["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["intervals"], [])
+
+    def test_review_flags_counts_the_display_time_of_the_last_frozen_frame(self):
+        video = os.path.join(self.tmp, "review-low-rate-freeze.mp4")
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=blue:s=64x64:r=1:d=2",
+                        "-c:v", "libx264", video], check=True, capture_output=True)
+        result = self.invoke("video.analyze.review-flags@1", "video", video,
+                             {"minimum_frozen_seconds": 1.5})
+        with open(result["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        self.assertEqual(report["intervals"], [{"kind": "frozen", "start_seconds": 0,
+                                               "end_seconds": None, "observed_seconds": 2}])
+
     def test_contact_sheet_uses_picture_duration_not_longer_audio(self):
         video = os.path.join(self.tmp, "long-audio.mp4")
         subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=white:s=32x32:r=24:d=1",
