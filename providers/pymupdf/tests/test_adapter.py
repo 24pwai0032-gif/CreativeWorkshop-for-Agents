@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 import fitz
 from PIL import Image
@@ -752,6 +753,86 @@ class PyMuPdfTests(AdapterTestCase):
             self.assertIn("document.pdf.decrypt", reply["error"]["message"])
 
 
+class ScanCleanupTests(AdapterTestCase):
+    def clean(self, source, **settings):
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.scan.cleanup@1", "settings": settings,
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+        }})[0]
+
+    def test_clean_straightens_text_and_lifts_the_shadow(self):
+        source = os.path.join(os.path.dirname(PDF), "scan.pdf")
+        result = self.clean(source, dpi=144)["result"]["outputs"]["document"]
+        with fitz.open(result["path"]) as doc:
+            self.assertEqual(doc[0].rect, fitz.Rect(0, 0, 360, 450))
+            pix = doc[0].get_pixmap(dpi=144, colorspace=fitz.csGRAY)
+            image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            self.assertGreater(image.getpixel((100, 720)), 240)
+            # The label and value in the first row should now share a baseline.
+            ink = image.point(lambda v: 255 if v < 100 else 0)
+            left = ink.crop((40, 150, 200, 230)).getbbox()
+            right = ink.crop((215, 150, 455, 230)).getbbox()
+            self.assertLessEqual(abs(left[3] - right[3]), 3)
+
+    def test_shadow_only_keeps_the_input_angle(self):
+        source = os.path.join(os.path.dirname(PDF), "scan.pdf")
+        result = self.clean(source, dpi=144, deskew=False)["result"]["outputs"]["document"]
+        with fitz.open(result["path"]) as doc:
+            pix = doc[0].get_pixmap(dpi=144, colorspace=fitz.csGRAY)
+            image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            self.assertGreater(image.getpixel((100, 720)), 240)
+            ink = image.point(lambda v: 255 if v < 100 else 0)
+            left = ink.crop((20, 150, 190, 230)).getbbox()
+            right = ink.crop((210, 150, 455, 230)).getbbox()
+            self.assertGreater(left[3] - right[3], 10)
+
+    def test_clean_checks_render_size_before_allocating_pixels(self):
+        source = os.path.join(self.tmp, "poster.pdf")
+        with fitz.open() as doc:
+            doc.new_page(width=3000, height=3000)
+            doc.save(source)
+        self.assertIn("dpi", self.clean(source, dpi=0)["error"]["message"])
+        self.assertIn("25 million", self.clean(source, dpi=300)["error"]["message"])
+
+    def test_clean_keeps_blank_pages_and_rotated_page_sizes(self):
+        source = os.path.join(self.tmp, "pages.pdf")
+        with fitz.open() as doc:
+            blank = doc.new_page(width=200, height=300)
+            blank.set_rotation(90)
+            doc.xref_set_key(blank.xref, "Annots", "[]")
+            page = doc.new_page(width=100, height=120)
+            scan = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 100, 120), False)
+            scan.clear_with(220)
+            page.insert_image(page.rect, pixmap=scan)
+            doc.save(source)
+        result = self.clean(source, dpi=72)["result"]["outputs"]["document"]
+        with fitz.open(result["path"]) as doc:
+            self.assertEqual([p.rect for p in doc], [fitz.Rect(0, 0, 300, 200), fitz.Rect(0, 0, 100, 120)])
+            self.assertEqual(doc[0].get_pixmap().pixel(10, 10), (255, 255, 255))
+
+    def test_clean_refuses_to_flatten_text_and_forms(self):
+        for name in ("sample.pdf", "form.pdf"):
+            reply = self.clean(os.path.join(os.path.dirname(PDF), name))
+            self.assertIn("image-only", reply["error"]["message"])
+            self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_clean_rejects_named_links_and_widgets_outside_acroform(self):
+        scan = os.path.join(os.path.dirname(PDF), "scan.pdf")
+        source = os.path.join(self.tmp, "annotated.pdf")
+        annotations = ("/Subtype /Link /A << /S /Named /N /Print >>", "/Subtype /Widget /FT /Tx /T (Field)")
+        for entries in annotations:
+            with self.subTest(entries=entries):
+                with fitz.open(scan) as doc:
+                    annotation, annots = doc.get_new_xref(), doc.get_new_xref()
+                    doc.update_object(annotation, f"<< /Type /Annot /Rect [10 10 50 30] {entries} >>")
+                    doc.update_object(annots, f"[{annotation} 0 R]")
+                    doc.xref_set_key(doc[0].xref, "Annots", f"{annots} 0 R")
+                    doc.save(source)
+                reply = self.clean(source, dpi=72)
+                self.assertIn("page 1 is not an image-only scan", reply.get("error", {}).get("message", ""))
+                self.assertEqual(os.listdir(self.tmp), ["annotated.pdf"])
+
+
 class CompareTests(AdapterTestCase):
     def pdf(self, name, draw, size=(120, 90), rotation=0):
         path = os.path.join(self.tmp, name)
@@ -905,7 +986,7 @@ class FillFormTests(AdapterTestCase):
              "agree": (150, 200, 165, 215), "country": (150, 230, 300, 250), "size": (150, 260, 300, 300),
              "locked": (150, 320, 400, 340), "code": (150, 350, 400, 370)}
 
-    def form(self, name="form.pdf"):
+    def form(self, name="form.pdf", *, checked=False):
         path = os.path.join(self.tmp, name)
         kinds = {"agree": fitz.PDF_WIDGET_TYPE_CHECKBOX, "country": fitz.PDF_WIDGET_TYPE_COMBOBOX,
                  "size": fitz.PDF_WIDGET_TYPE_LISTBOX}
@@ -918,7 +999,7 @@ class FillFormTests(AdapterTestCase):
                 field.text_fontsize = 0 if key == "auto" else 12
                 if key in ("country", "size"):
                     field.choice_values = ["Pakistan", "Japan", "Peru"] if key == "country" else ["S", "M", "L", "XL", "XXL"]
-                field.field_value = {"agree": False, "country": "Pakistan", "size": "S", "locked": "fixed"}.get(key, "")
+                field.field_value = {"agree": checked, "country": "Pakistan", "size": "S", "locked": "fixed"}.get(key, "")
                 field.field_flags = {"notes": fitz.PDF_TX_FIELD_IS_MULTILINE, "locked": 1}.get(key, 0)
                 field.text_maxlen = 4 if key == "code" else 0
                 page.add_widget(field)
@@ -946,6 +1027,61 @@ class FillFormTests(AdapterTestCase):
             doc.xref_set_key(doc.pdf_catalog(), "AcroForm", f"<</Fields[{parent} 0 R]>>")
             doc.save(path)
         return path
+
+    def mail_merge(self, csv_text, form=None):
+        data = os.path.join(self.tmp, "people.csv")
+        with open(data, "w", encoding="utf-8", newline="") as f:
+            f.write(csv_text)
+        out = tempfile.mkdtemp(dir=self.tmp)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.mail-merge@1", "output_dir": out,
+            "inputs": {"document": {"path": form or self.form()}, "data": {"path": data}}}})[0]
+        return reply, out
+
+    def test_mail_merge_keeps_rows_separate_and_in_order(self):
+        reply, _ = self.mail_merge('\ufeffname,code\r\n"Li, Mei",0012\r\n\r\nAda,0042\r\n')
+        self.assertNotIn("error", reply)
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+            self.assertEqual(archive.namelist(), ["0001.pdf", "0002.pdf"])
+            for path, expected in zip(archive.namelist(), [("Li, Mei", "0012"), ("Ada", "0042")]):
+                with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
+                    fields = {w.field_name: w.field_value for w in doc[0].widgets()}
+                    self.assertEqual((fields["name"], fields["code"]), expected)
+                    self.assertEqual(fields["country"], "Pakistan")
+
+    def test_mail_merge_reads_booleans_only_for_checkboxes(self):
+        form = self.form(checked=True)
+        self.assertEqual(self.stored(form)["agree"], "Yes")
+        reply, _ = self.mail_merge("agree,name,notes\ntrue,false,123456789012345.68\nfalse,true,123.40\n", form)
+        self.assertNotIn("error", reply)
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+            expected_fields = [("Yes", "false", "123456789012345.68"), ("Off", "true", "123.40")]
+            for path, expected in zip(archive.namelist(), expected_fields, strict=True):
+                with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
+                    fields = {w.field_name: w.field_value for w in doc[0].widgets()}
+                    self.assertEqual((fields["agree"], fields["name"], fields["notes"]), expected)
+
+    def test_mail_merge_preserves_native_button_states(self):
+        for flags in (49152, 0):
+            with self.subTest(flags=flags):
+                form = self.radio_form(("false", "not sure"), flags)
+                reply, _ = self.mail_merge("plan\nfalse\nnot sure\nOff\n", form)
+                self.assertNotIn("error", reply)
+                with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+                    expected_states = [["/false", "/Off"], ["/Off", "/not sure"], ["/Off", "/Off"]]
+                    for path, expected in zip(archive.namelist(), expected_states, strict=True):
+                        with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
+                            self.assertEqual([doc.xref_get_key(w.xref, "AS")[1] for w in doc[0].widgets()], expected)
+
+    def test_mail_merge_rejects_invalid_input_without_partial_files(self):
+        for data, message in [("name,name\na,b", "duplicate"), (",code\na,b", "header"),
+                              ("name\n", "no data"), ("missing\na", "missing"),
+                              ("name\na\nb,c", "row 3"), ("country\nJapan\ninvalid", "row 3"),
+                              ('name\na\n"open', "row 3")]:
+            with self.subTest(data=data):
+                reply, out = self.mail_merge(data)
+                self.assertIn(message, reply["error"]["message"])
+                self.assertEqual(os.listdir(out), [])
 
     def fill(self, data, form=None, settings=None):
         answers = os.path.join(tempfile.mkdtemp(dir=self.tmp), "answers.json")

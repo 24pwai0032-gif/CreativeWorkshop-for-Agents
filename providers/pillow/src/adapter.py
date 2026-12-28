@@ -911,6 +911,8 @@ def geometry_slice(image, s, output_dir):
     ext = "jpg" if fmt == "jpeg" else fmt
     out = os.path.join(output_dir, "tiles.zip")
     w, h = image.size
+    if cols > w or rows > h:
+        raise ValueError(f"A {cols}x{rows} grid exceeds the {w}x{h} image. Each tile needs at least one pixel.")
     tiles = []
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for r_i in range(rows):
@@ -919,7 +921,7 @@ def geometry_slice(image, s, output_dir):
             for c_i in range(cols):
                 x0 = round(c_i * w / cols)
                 x1 = round((c_i + 1) * w / cols)
-                tile = image.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
+                tile = image.crop((x0, y0, x1, y1))
                 buf = io.BytesIO()
                 options = _profile_options(tile, fmt)
                 tile = _for_export(tile, fmt)
@@ -1146,6 +1148,72 @@ def _gif_frame(frame):
     indexed.paste(0, mask=frame.getchannel("A").point(lambda a: 255 if a < 128 else 0))
     indexed.info["transparency"] = 0
     return indexed
+
+
+def _apply_color_adjustments(rgb, temperature, tint_val, brightness, contrast, saturation):
+    if temperature != 0.0 or tint_val != 0.0:
+        t = max(-100.0, min(100.0, temperature)) / 100.0
+        m = max(-100.0, min(100.0, tint_val)) / 100.0
+        gains = (
+            1.0 + 0.14 * t + 0.05 * m,
+            1.0 + 0.04 * t - 0.12 * m,
+            1.0 - 0.14 * t + 0.05 * m,
+        )
+        bands = []
+        for band, gain in zip(rgb.split(), gains):
+            lut = [max(0, min(255, round(i * gain))) for i in range(256)]
+            bands.append(band.point(lut))
+        rgb = Image.merge("RGB", bands)
+    if brightness != 0.0:
+        rgb = ImageEnhance.Brightness(rgb).enhance(max(0.0, 1.0 + brightness / 100.0))
+    if contrast != 0.0:
+        rgb = ImageEnhance.Contrast(rgb).enhance(max(0.0, 1.0 + contrast / 100.0))
+    if saturation != 0.0:
+        rgb = ImageEnhance.Color(rgb).enhance(max(0.0, 1.0 + saturation / 100.0))
+    return rgb
+
+
+def animated_color_adjust(inp_path, s, output_dir):
+    temperature = float(s.get("temperature", 0.0))
+    tint_val = float(s.get("tint", 0.0))
+    brightness = float(s.get("brightness", 0.0))
+    contrast = float(s.get("contrast", 0.0))
+    saturation = float(s.get("saturation", 0.0))
+    frames, durations = [], []
+    with Image.open(inp_path) as im:
+        src_fmt = (im.format or "").lower()
+        fmt = "webp" if src_fmt == "webp" else "gif"
+        loop = max(0, int(im.info.get("loop", 0)))
+        total = getattr(im, "n_frames", 1)
+        for idx in range(total):
+            im.seek(idx)
+            durations.append(max(10 if fmt == "gif" else 1, int(im.info.get("duration", 100))))
+            rgba = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
+            rgb = _apply_color_adjustments(rgba.convert("RGB"), temperature, tint_val, brightness, contrast, saturation)
+            out_frame = rgb.convert("RGBA")
+            out_frame.putalpha(rgba.getchannel("A"))
+            frames.append(out_frame)
+    w, h = frames[0].size
+    out = os.path.join(output_dir, f"animation.{fmt}")
+    transparent = any(f.getchannel("A").getextrema()[0] < 255 for f in frames)
+    if fmt == "webp":
+        webp_opts = {"save_all": True, "append_images": frames[1:], "duration": durations, "loop": loop}
+        if transparent:
+            webp_opts["background"] = (0, 0, 0, 0)
+            webp_opts["kmax"] = 1
+        frames[0].save(out, format="WEBP", **webp_opts)
+    else:
+        options = {"optimize": True}
+        if transparent:
+            norm = [_gif_frame(f) for f in frames]
+            options = {"disposal": 2, "optimize": False}
+        else:
+            norm = [f.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT,
+                                              dither=Image.Dither.FLOYDSTEINBERG) for f in frames]
+        norm[0].save(out, format="GIF", save_all=True, append_images=norm[1:],
+                     duration=durations, loop=loop, **options)
+    return {"path": out, "format": fmt,
+            "props": {"width": w, "height": h, "frames": len(frames), "loop": loop, "format": fmt}}
 
 
 def animated_assemble(zip_path, s, output_dir):
@@ -1421,6 +1489,7 @@ SPECIAL = (
     "image.web.icon-set",
     "image.animated.extract-frames",
     "image.animated.assemble",
+    "image.animated.color-adjust",
     "animation.sprite.pack",
     "color.profile.inspect",
     "image.analyze.properties",
@@ -1443,6 +1512,9 @@ def invoke(params):
 
     if capability == "image.animated.assemble":
         return {"outputs": {"image": animated_assemble(params["inputs"]["frames"]["path"], settings, output_dir)}}
+
+    if capability == "image.animated.color-adjust":
+        return {"outputs": {"image": animated_color_adjust(params["inputs"]["image"]["path"], settings, output_dir)}}
 
     if capability == "animation.sprite.pack":
         return {"outputs": {"sprite_sheet": sprite_pack(params["inputs"]["frames"]["path"], settings, output_dir)}}
@@ -1467,6 +1539,8 @@ def invoke(params):
         raise ValueError("Cannot preserve 16-bit color PNG samples. Convert to 8-bit explicitly before editing.")
     if not keeps_depth:
         image = _to_8bit(image)
+    if capability in NEEDS_PIXELS and image.mode in ("RGB", "L") and _has_alpha(image):
+        image = image.convert("RGBA" if image.mode == "RGB" else "LA")
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
             capability in IMAGE_TO_IMAGE and capability != "image.color.convert-profile"
             or capability == "image.geometry.slice" and settings.get("format", "png") != "jpeg"
