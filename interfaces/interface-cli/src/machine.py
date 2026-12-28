@@ -4,6 +4,7 @@ import errno
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -367,13 +368,33 @@ def _parse(args, registry):
             i += 1
     block = registry.block(words[0]) if words and settings else None
     for name, value in settings.items():
-        if block and name not in block["inputs"] and block["settings"].get(name, {}).get("type") != "string":
+        kind = block["settings"].get(name, {}).get("type") if block else None
+        if block and name not in block["inputs"] and kind != "string":
+            if kind in ("number", "integer") and NUMBER.fullmatch(value.strip()):
+                settings[name] = _number(value.strip(), kind)
+                continue
+            if kind in ("number", "integer") and ":" in value:  # YAML 1.1 would read 1:1 as 61, in base 60
+                spec = block["settings"][name]
+                fix = (f"{name} is {spec['description']}" if spec.get("description")
+                       else f"type one number, for example --{name} {spec.get('default', 1)}")
+                raise _error("setting.invalid", f"{name} takes one number, got {value.strip()!r}", fix)
             try:
                 settings[name] = yaml.safe_load(value)
             except yaml.YAMLError:
                 raise _error("setting.invalid", f"invalid value for {name}", "check the setting with cw describe")
     options["settings"] = settings
     return words, options
+
+
+# A number as people type it. YAML 1.1 would read 0512 as octal (330) and leave 1e-2 as text.
+NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _number(text, kind):
+    if re.fullmatch(r"[-+]?\d+", text):
+        return int(text)
+    number = float(text)
+    return int(number) if kind == "integer" and number.is_integer() else number
 
 
 def _expand(word):

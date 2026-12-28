@@ -453,6 +453,31 @@ class Errors(unittest.TestCase):
             self.assertEqual(cli.main(["plan", "image.geometry.scale", "--factor=3", FIXTURE]), 0)
             self.assertIn("factor=3", out.getvalue())
 
+    def test_cli_reads_numbers_as_people_type_them(self):
+        cli = self.s["interface"]
+        for args, shown in ((["image.geometry.resize", "--width", "0512"], "width=512"),
+                            (["image.geometry.resize", "--width", "08"], "width=8"),
+                            (["image.geometry.resize", "--width", "1e3"], "width=1000"),
+                            (["image.geometry.crop", "--aspect", "5e-1"], "aspect=0.5"),
+                            (["image.geometry.crop", "--aspect", "0.8"], "aspect=0.8")):
+            with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 0)
+                self.assertIn(shown, out.getvalue())
+
+    def test_cli_refuses_a_ratio_or_clock_time_for_a_number(self):
+        cli = self.s["interface"]
+        for args, hint in ((["image.geometry.crop", "--aspect", "1:1"], "1 is square"),
+                           (["image.geometry.crop", "--aspect", "16:9"], "1.78 is 16:9"),
+                           (["audio.master.compress", "--ratio", "4:1"], "ratio is"),
+                           (["video.timeline.trim", "--start", "1:30"], "in seconds")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["plan", args[0], FIXTURE, *args[1:]]), 1)
+                self.assertIn(f"{args[1][2:]} takes one number, got '{args[2]}'", err.getvalue())
+                self.assertIn(hint, err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:  # a text setting keeps its ratio as typed
+            self.assertEqual(cli.main(["plan", "image.geometry.pad", FIXTURE, "--aspect", "1:1"]), 0)
+            self.assertIn("aspect=1:1", out.getvalue())
+
     def test_wrong_type_is_a_wire_error(self):
         self.assertEqual(error_code(self.compile(["analyze.properties", "filter.blur"])), "wire.type-mismatch")
 
