@@ -123,6 +123,15 @@ class TestMarkitdownAdapter(unittest.TestCase):
         self.assertEqual(rows, [["Name", "Cost"], ["Banner", 25], ["Icon", 5]])
         self.assertIn("| Banner | 25 |", adapter._extract_markdown(path))
 
+    def test_markdown_keeps_its_letters_in_any_encoding(self):
+        text = "# Caf\u00e9 \u2013 men\u00fc\n"
+        path = os.path.join(self.tmp.name, "menu.md")
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+            with self.subTest(encoding):
+                with open(path, "wb") as f:
+                    f.write(text.replace("\n", "\r\n").encode(encoding))
+                self.assertEqual(adapter._extract_markdown(path), text)
+
     def test_tabular_conversion_does_not_change_or_drop_cells(self):
         path = os.path.join(self.tmp.name, "table.csv")
         with open(path, "w", encoding="utf-8") as f:
@@ -229,6 +238,21 @@ class TestMarkitdownAdapter(unittest.TestCase):
         with open(self.convert(path, to), encoding="utf-8", newline="") as f:
             return f.read()
 
+    def test_long_durations_look_like_they_do_in_the_sheet(self):
+        hour = datetime.timedelta(hours=1)
+        path = os.path.join(self.tmp.name, "hours.xlsx")
+        wb = openpyxl.Workbook()
+        for row in (["task", "time"], ["edit", 30 * hour], ["review", hour / 2], ["cut", datetime.timedelta(milliseconds=1500)]):
+            wb.active.append(row)
+        wb.save(path)
+        self.assertEqual(self.text(path, "csv"),
+                         "task,time\r\nedit,30:00:00\r\nreview,0:30:00\r\ncut,0:00:01.500\r\n")
+        self.assertEqual(json.loads(self.text(path, "json"))["rows"][0]["time"], "30:00:00")
+        self.assertIn("| edit | 30:00:00 |", self.text(path, "md"))
+        self.assertIn("edit\t30:00:00", self.text(path, "txt"))
+        self.assertEqual(adapter._load_tabular(self.convert(path, "xlsx"))[1][1], ["edit", 30 * hour])
+        self.assertEqual(adapter._shown(-hour), "-1:00:00")
+
     def test_reads_a_csv_whatever_separates_its_columns(self):
         want = [["Name", "Price"], ["Caf\u00e9", "1,50"], ["Tea", "2,00"]]
         plain = "Name;Price\r\nCaf\u00e9;1,50\r\nTea;2,00\r\n"
@@ -246,6 +270,14 @@ class TestMarkitdownAdapter(unittest.TestCase):
                 self.assertIn("| Tea | 2,00 |", self.text(path, "md"))
                 self.assertIn("| Tea | 2,00 |", adapter._extract_markdown(path))
                 self.assertEqual(adapter._load_tabular(self.convert(path, "xlsx"))[1], want)
+
+    def test_a_csv_cell_can_hold_a_long_text(self):
+        article = "word " * 40000
+        path = self.csv(f'title,body\nA,"{article}"\n')
+        self.assertEqual(json.loads(self.text(path, "json"))["rows"], [{"title": "A", "body": article}])
+        self.assertIn(article, adapter._extract_markdown(path))
+        with self.assertRaisesRegex(ValueError, "Cell B2 exceeds the XLSX limit"):
+            self.convert(path, "xlsx")
 
     def test_other_separators_inside_the_text_do_not_split_it(self):
         for data, want in (

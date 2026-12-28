@@ -1470,9 +1470,9 @@ class FillFormTests(AdapterTestCase):
             doc.save(path)
         return path
 
-    def mail_merge(self, csv_text, form=None):
+    def mail_merge(self, csv_text, form=None, encoding="utf-8"):
         data = os.path.join(self.tmp, "people.csv")
-        with open(data, "w", encoding="utf-8", newline="") as f:
+        with open(data, "w", encoding=encoding, newline="") as f:
             f.write(csv_text)
         out = tempfile.mkdtemp(dir=self.tmp)
         reply = self.call({"method": "invoke", "params": {
@@ -1490,6 +1490,19 @@ class FillFormTests(AdapterTestCase):
                     fields = {w.field_name: w.field_value for w in doc[0].widgets()}
                     self.assertEqual((fields["name"], fields["code"]), expected)
                     self.assertEqual(fields["country"], "Pakistan")
+
+    def test_mail_merge_skips_empty_rows(self):
+        reply, _ = self.mail_merge("name,code\r\nMei,0012\r\n,\r\nAda,\r\n , \r\n,\r\n")
+        self.assertNotIn("error", reply)
+        with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+            names = []
+            for path in archive.namelist():
+                with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
+                    names.append({w.field_name: w.field_value for w in doc[0].widgets()}["name"])
+        self.assertEqual(names, ["Mei", "Ada"])
+        reply, out = self.mail_merge("name,code\r\n,\r\n")
+        self.assertIn("no data rows", reply["error"]["message"])
+        self.assertEqual(os.listdir(out), [])
 
     def test_mail_merge_reads_booleans_only_for_checkboxes(self):
         form = self.form(checked=True)
@@ -1514,6 +1527,26 @@ class FillFormTests(AdapterTestCase):
                     for path, expected in zip(archive.namelist(), expected_states, strict=True):
                         with fitz.open(stream=archive.read(path), filetype="pdf") as doc:
                             self.assertEqual([doc.xref_get_key(w.xref, "AS")[1] for w in doc[0].widgets()], expected)
+
+    def test_mail_merge_reads_what_excel_saves(self):
+        plain = "name,code\r\nZo\u00eb,0012\r\nAda,0042\r\n"
+        for title, csv_text, encoding in (("semicolons", plain.replace(",", ";"), "utf-8-sig"),
+                                          ("Unicode Text", plain.replace(",", "\t"), "utf-16")):
+            with self.subTest(title):
+                reply, _ = self.mail_merge(csv_text, encoding=encoding)
+                self.assertNotIn("error", reply)
+                people = []
+                with zipfile.ZipFile(reply["result"]["outputs"]["archive"]["path"]) as archive:
+                    for name in archive.namelist():
+                        with fitz.open(stream=archive.read(name), filetype="pdf") as doc:
+                            fields = {w.field_name: w.field_value for w in doc[0].widgets()}
+                            people.append((fields["name"], fields["code"]))
+                self.assertEqual(people, [("Zo\u00eb", "0012"), ("Ada", "0042")])
+
+    def test_mail_merge_names_the_encoding_it_needs(self):
+        reply, out = self.mail_merge("name\nZo\u00eb\n", encoding="cp1252")
+        self.assertIn("CSV UTF-8", reply["error"]["message"])
+        self.assertEqual(os.listdir(out), [])
 
     def test_mail_merge_rejects_invalid_input_without_partial_files(self):
         for data, message in [("name,name\na,b", "duplicate"), (",code\na,b", "header"),
