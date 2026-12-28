@@ -243,5 +243,104 @@ class QpdfTests(unittest.TestCase):
                 self.assertEqual(files[0], files[1])
 
 
+class LetterheadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def pdf(self, name, *marks, size=(595, 842), rotate=0):
+        """One page per mark; each mark is a comment in the drawing commands that no other page has."""
+        path = os.path.join(self.tmp, name)
+        with pikepdf.new() as pdf:
+            for mark in marks:
+                page = pdf.add_blank_page(page_size=size)
+                page.Contents = pdf.make_stream(f"/{mark} BMC 0 0 100 50 re f EMC".encode())
+                if rotate:
+                    page.Rotate = rotate
+            pdf.save(path)
+        return path
+
+    def stamp(self, document, letterhead, **settings):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "document.pdf.letterhead@1", "settings": settings, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            "inputs": {"document": {"path": document}, "letterhead": {"path": letterhead}}}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8").stdout)
+        return reply["result"]["outputs"]["document"] if "result" in reply else reply["error"]["message"]
+
+    def drawn(self, path):
+        """For every page the marks in the order they are painted, and where the first design ends up."""
+        order, places = [], []
+        with pikepdf.open(path) as pdf:
+            for page in pdf.pages:
+                marks, stack, here = [], [], pikepdf.Matrix()
+                for operands, operator in pikepdf.parse_content_stream(page):
+                    name = str(operator)
+                    if name == "q":
+                        stack.append(here)
+                    elif name == "Q":
+                        here = stack.pop()
+                    elif name == "cm":
+                        here = pikepdf.Matrix(*map(float, operands)) @ here
+                    elif name == "BMC":
+                        marks.append(str(operands[0])[1:])
+                    elif name == "Do":
+                        form = page.Resources.XObject[str(operands[0])]
+                        marks.append(re.search(rb"/(\w+) BMC", form.read_bytes())[1].decode())
+                        matrix = pikepdf.Matrix(*map(float, form.get("/Matrix", (1, 0, 0, 1, 0, 0)))) @ here
+                        x0, y0, x1, y1 = map(float, form.BBox)
+                        ends = [matrix.transform(point) for point in ((x0, y0), (x1, y1))]
+                        places.append([round(v) for v in (min(p[0] for p in ends), min(p[1] for p in ends),
+                                                          max(p[0] for p in ends), max(p[1] for p in ends))])
+                order.append(marks)
+        return order, places
+
+    def test_first_and_following_pages_get_their_own_design(self):
+        letter, paper = self.pdf("letter.pdf", "A", "B", "C"), self.pdf("paper.pdf", "Front", "Next")
+        for settings, wanted in (({}, [["Front", "A"], ["Next", "B"], ["Next", "C"]]),
+                                 ({"following_pages": "same"}, [["Front", "A"], ["Front", "B"], ["Front", "C"]]),
+                                 ({"following_pages": "plain"}, [["Front", "A"], ["B"], ["C"]]),
+                                 ({"placement": "on-top"}, [["A", "Front"], ["B", "Next"], ["C", "Next"]]),
+                                 ({"pages": "2-3"}, [["A"], ["Front", "B"], ["Next", "C"]])):
+            with self.subTest(settings=settings):
+                made = self.stamp(letter, paper, **settings)
+                self.assertEqual(self.drawn(made["path"])[0], wanted)
+                self.assertEqual(made["props"]["pages_with_letterhead"], sum(len(page) == 2 for page in wanted))
+
+    def test_one_page_of_design_serves_every_page_and_is_stored_once(self):
+        single = self.pdf("paper.pdf", "Front")
+        made = self.stamp(self.pdf("long.pdf", *"ABCDEFGHIJ"), single)
+        self.assertEqual(self.drawn(made["path"])[0], [["Front", mark] for mark in "ABCDEFGHIJ"])
+        with pikepdf.open(made["path"]) as pdf:
+            self.assertEqual(sum(isinstance(thing, pikepdf.Stream) and thing.get("/Subtype") == "/Form" for thing in pdf.objects), 1)
+        self.assertIn("only one page", self.stamp(self.pdf("letter.pdf", "A"), single, following_pages="second"))
+
+    def test_other_paper_sizes_keep_the_shape_of_the_design(self):
+        made = self.stamp(self.pdf("letter.pdf", "A", size=(612, 792)), self.pdf("paper.pdf", "Front"))
+        (left, bottom, right, top), = self.drawn(made["path"])[1]
+        self.assertEqual((bottom, top), (0, 792))
+        self.assertAlmostEqual((right - left) / (top - bottom), 595 / 842, delta=0.005)
+        self.assertAlmostEqual(left, 612 - right, delta=1)
+
+    def test_a_turned_page_gets_the_design_upright(self):
+        turned = self.pdf("turned.pdf", "A", size=(842, 595), rotate=90)        # stored lying down, shown upright
+        made = self.stamp(turned, self.pdf("paper.pdf", "Front"))
+        self.assertEqual(self.drawn(made["path"])[1], [[0, 0, 842, 595]])
+
+    def test_links_and_repeatable_files(self):
+        path = self.pdf("letter.pdf", "A")
+        with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+            pdf.pages[0].Annots = pikepdf.Array([pdf.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, 50, 50],
+                A=pikepdf.Dictionary(S=pikepdf.Name.URI, URI="https://example.com")))])
+            pdf.save(path)
+        paper, files = self.pdf("paper.pdf", "Front"), []
+        for _ in range(2):
+            with open(self.stamp(path, paper)["path"], "rb") as f:
+                files.append(f.read())
+        self.assertEqual(*files)
+        self.assertIn(b"https://example.com", files[0])
+
+
 if __name__ == "__main__":
     unittest.main()
