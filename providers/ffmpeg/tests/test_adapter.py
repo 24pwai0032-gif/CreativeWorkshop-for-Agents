@@ -1147,6 +1147,24 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("video.composite.text-overlay@1", "video", grey["wide"], {"text": long * 40})
         self.assertIn("too long to be readable", res["error"]["message"])
 
+    def test_a_shrinking_title_uses_one_horizontal_margin_at_a_corner(self):
+        clip = self.make("small-title.mp4", "color=black:s=96x64:d=0.2")
+        for position in ("top-left", "bottom-right"):
+            for size in (10, 28):
+                with self.subTest(position=position, size=size):
+                    settings = {"text": "Extraordinary", "font_size": size, "position": position,
+                                "margin": 16, "box_color": ""}
+                    reply = self.invoke("video.composite.text-overlay@1", "video", clip, settings)
+                    out = reply["result"]["outputs"]["video"]["path"]
+                    pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-frames:v", "1",
+                                                      "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+                    xs = [i % 96 for i, pixel in enumerate(pixels) if pixel > 128]
+                    self.assertTrue(xs)
+                    if position == "top-left":
+                        self.assertGreaterEqual(min(xs), 16)
+                    else:
+                        self.assertLess(max(xs), 80)
+
     def test_a_title_fits_when_its_width_and_height_are_the_same(self):
         clip = os.path.join(self.tmp, "eight-pixel-title.mp4")
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=8x8:d=0.2",

@@ -1626,7 +1626,8 @@ def _title_size(text, size, path):
 def _fit_title(text, size, path, frame, margin, centred):
     """Lay out text so that all of it shows: as asked if it fits, else on more lines, else smaller too."""
     wide, high = _title_size(text, size, path)
-    if wide <= frame[0] - (0 if centred else margin) and high <= frame[1]:
+    room = max(frame[0] - (0 if centred else margin), frame[0] // 2)
+    if wide <= room and high <= frame[1]:
         return text, size
     with TTFont(path, fontNumber=0) as font:
         cmap, metrics, head = font.getBestCmap() or {}, font["hmtx"], font["hhea"]
@@ -1636,8 +1637,8 @@ def _fit_title(text, size, path, frame, margin, centred):
             # FFmpeg rounds every letter to whole pixels
             return sum(round(metrics[cmap[ord(char)]][0] * size / em) for char in line.rstrip().expandtabs(4) if ord(char) in cmap)
 
-        room, asked = max(frame[0] - 2 * margin, frame[0] // 2), size
-        while size >= min(10, asked):
+        minimum = min(10, size)
+        while size >= minimum:
             lines = []
             for line in text.split("\n"):
                 current, *words = line.split(" ")
