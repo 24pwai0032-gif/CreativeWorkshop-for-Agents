@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import areas  # noqa: E402
 import camera  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
+import subtitle_sync  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2422,6 +2423,167 @@ class HideAreasTests(unittest.TestCase):
         for tracks in ([[[0, 0.1]]], [[["x", 0, 0, 1, 1]]]):
             self.assertEqual(self.hide(tracks)["error"]["data"]["code"], "video.no-areas-given")
         self.assertEqual(self.hide([], key="other")["error"]["data"]["code"], "video.no-areas-given")
+
+
+
+class SubtitleSyncTests(unittest.TestCase):
+    """Captions that arrive late, early, or drift are put back on the speech."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.talk = os.path.join(cls.tmp, "talk.mp4")
+        gate = "if(between(t,1,2.5)+between(t,3.5,5)+between(t,6,7.5),1,0)"
+        subprocess.run([
+            FFMPEG, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=160x120:r=15:d=9",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=9",
+            "-filter_complex", f"[1:a]volume='{gate}':eval=frame[a]",
+            "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", cls.talk,
+        ], check=True, capture_output=True)
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        subprocess.run([
+            FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=160x120:r=15:d=2",
+            "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent,
+        ], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, *requests):
+        lines = "".join(json.dumps({"jsonrpc": "2.0", "id": i, **r}) + "\n" for i, r in enumerate(requests))
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=lines, capture_output=True, text=True,
+                             encoding="utf-8", env=env).stdout
+        return [json.loads(line) for line in out.splitlines()]
+
+    def sync(self, subtitle, settings=None, video=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        video = video or self.talk
+        return self.call({"method": "invoke", "params": {
+            "capability": "video.subtitle.sync@1",
+            "settings": settings or {},
+            "inputs": {
+                "subtitle": {"path": subtitle, "format": os.path.splitext(subtitle)[1].lstrip(".")},
+                "video": {"path": video, "format": "mp4"},
+            },
+            "output_dir": out_dir,
+        }})[0]
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return path
+
+    def cues(self, path):
+        with open(path, encoding="utf-8") as f:
+            return subtitle_sync.read_cues(f.read())
+
+    def result_path(self, reply):
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["subtitle"]["path"]
+
+    def test_late_captions_move_back_onto_the_speech(self):
+        srt = self.write("late.srt", (
+            "1\n00:00:02,200 --> 00:00:03,700\nHello <i>there</i>\n\n"
+            "2\n00:00:04,700 --> 00:00:06,200\nSecond line\n\n"
+            "3\n00:00:07,200 --> 00:00:08,700\nThird line\n"
+        ))
+        path = self.result_path(self.sync(srt))
+        got = self.cues(path)
+        expected = [(1.0, 2.5), (3.5, 5.0), (6.0, 7.5)]
+        self.assertEqual(len(got), 3)
+        for (start, end), (want_start, want_end) in zip(got, expected):
+            self.assertAlmostEqual(start, want_start, delta=0.12)
+            self.assertAlmostEqual(end, want_end, delta=0.12)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("Hello <i>there</i>", text)
+        self.assertIn("Third line", text)
+
+    def test_early_captions_move_forward_onto_the_speech(self):
+        srt = self.write("early.srt", (
+            "1\n00:00:00,200 --> 00:00:01,700\nOne\n\n"
+            "2\n00:00:02,700 --> 00:00:04,200\nTwo\n\n"
+            "3\n00:00:05,200 --> 00:00:06,700\nThree\n"
+        ))
+        got = self.cues(self.result_path(self.sync(srt)))
+        expected = [(1.0, 2.5), (3.5, 5.0), (6.0, 7.5)]
+        for (start, end), (want_start, want_end) in zip(got, expected):
+            self.assertAlmostEqual(start, want_start, delta=0.12)
+            self.assertAlmostEqual(end, want_end, delta=0.12)
+
+    def test_captions_already_on_the_speech_stay_put(self):
+        original = (
+            "1\n00:00:01,000 --> 00:00:02,500\nOne\n\n"
+            "2\n00:00:03,500 --> 00:00:05,000\nTwo\n\n"
+            "3\n00:00:06,000 --> 00:00:07,500\nThree\n"
+        )
+        srt = self.write("aligned.srt", original)
+        path = self.result_path(self.sync(srt))
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), original)
+
+    def test_frame_rate_drift_is_corrected(self):
+        scale = 25 / 24
+        def stamp(seconds):
+            millis = int(round(seconds * 1000))
+            hours, millis = divmod(millis, 3600000)
+            minutes, millis = divmod(millis, 60000)
+            secs, millis = divmod(millis, 1000)
+            return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+        spans = [(1.0, 2.5), (3.5, 5.0), (6.0, 7.5)]
+        body = []
+        for i, (start, end) in enumerate(spans, 1):
+            body.append(f"{i}\n{stamp(start * scale)} --> {stamp(end * scale)}\nLine {i}\n")
+        srt = self.write("drift.srt", "\n".join(body))
+        got = self.cues(self.result_path(self.sync(srt)))
+        for (start, end), (want_start, want_end) in zip(got, spans):
+            self.assertAlmostEqual(start, want_start, delta=0.15)
+            self.assertAlmostEqual(end, want_end, delta=0.15)
+
+    def test_webvtt_keeps_its_header_and_dot_timestamps(self):
+        vtt = self.write("late.vtt", (
+            "WEBVTT\n\n"
+            "00:00:02.200 --> 00:00:03.700\nHello\n\n"
+            "00:00:04.700 --> 00:00:06.200\nAgain\n\n"
+            "00:00:07.200 --> 00:00:08.700\nLast\n"
+        ))
+        path = self.result_path(self.sync(vtt))
+        self.assertTrue(path.endswith(".vtt"))
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertTrue(text.startswith("WEBVTT"))
+        self.assertIn(".", text.split("-->")[0])
+        self.assertNotIn(",", text)
+        got = self.cues(path)
+        self.assertAlmostEqual(got[0][0], 1.0, delta=0.12)
+
+    def test_two_runs_write_the_same_bytes(self):
+        srt = self.write("same.srt", (
+            "1\n00:00:02,200 --> 00:00:03,700\nHello\n\n"
+            "2\n00:00:04,700 --> 00:00:06,200\nAgain\n\n"
+            "3\n00:00:07,200 --> 00:00:08,700\nLast\n"
+        ))
+        first = self.result_path(self.sync(srt))
+        second = self.result_path(self.sync(srt))
+        self.assertTrue(filecmp.cmp(first, second, shallow=False))
+
+    def test_a_video_without_sound_is_refused(self):
+        srt = self.write("any.srt", "1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+        reply = self.sync(srt, video=self.silent)
+        self.assertIn("error", reply, reply)
+        self.assertIn("no sound", reply["error"]["message"])
+
+    def test_a_subtitle_file_without_captions_is_refused(self):
+        srt = self.write("empty.srt", "\n")
+        reply = self.sync(srt)
+        self.assertIn("error", reply, reply)
+        self.assertIn("no captions", reply["error"]["message"])
+
 
 
 if __name__ == "__main__":

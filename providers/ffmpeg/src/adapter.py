@@ -26,6 +26,7 @@ import camera  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import subtitle_sync  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -2035,6 +2036,26 @@ def _ass_script(cues, s, width, height):
     return "\n".join(lines) + "\n"
 
 
+
+def video_subtitle_sync(inp, s, out_dir, video=None):
+    if not video:
+        raise ValueError("give the video whose soundtrack the captions should follow")
+    subtitle = inp
+    inp = video
+    info = _probe(inp)
+    if not info["has_audio"]:
+        raise ValueError("the video has no sound, so the captions cannot be matched to speech")
+    text = _read_subtitles(subtitle)
+    synced, _scale, _offset, _changed = subtitle_sync.sync_subtitles(
+        FFMPEG, inp, text, float(s.get("max_offset", 30.0)), bool(s.get("correct_speed", True)))
+    name = subtitle_sync.output_name(subtitle)
+    out = os.path.join(out_dir, name)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(synced if synced.endswith("\n") else synced + "\n")
+    fmt = os.path.splitext(name)[1].lstrip(".")
+    return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
+
+
 def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     sub_path = subtitle or str(s.get("subtitles_path") or "").strip()
     info = _probe(inp)
@@ -2626,6 +2647,7 @@ HANDLERS = {
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
+    "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.concat": ("video", video_timeline_concat),
