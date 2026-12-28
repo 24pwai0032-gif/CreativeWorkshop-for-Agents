@@ -39,6 +39,34 @@ class Pypdfium2Tests(unittest.TestCase):
                 }})[0]
                 self.assertEqual(response["error"]["data"]["code"], "provider.failed")
 
+    def test_pages_are_chosen_as_in_other_pdf_utilities(self):
+        source, total = os.path.join(self.tmp, "five.pdf"), 5
+        kids = b" ".join(b"%d 0 R" % (4 + 2 * n) for n in range(total))
+        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count %d/Kids[%s]>>" % (total, kids),
+                   b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+        for n in range(total):
+            text = b"BT /F 10 Tf 20 100 Td (%d) Tj ET" % (n + 1)
+            objects += [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents %d 0 R/Resources<</Font<</F 3 0 R>>>>>>" % (5 + 2 * n),
+                        b"<</Length %d>>stream\n%s\nendstream" % (len(text), text)]
+        with open(source, "wb") as f:
+            f.write(b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % item for item in enumerate(objects, 1))
+                    + b"trailer<</Root 1 0 R/Size %d>>\n%%%%EOF" % (len(objects) + 1))
+        chosen = {"١\u00a0-\u00a0۳": "123", "odd": "135", "even": "24", "l": "5", "4-l": "45", "2\u20133": "23", " 1 , 3 - 4 ": "134", "-2": "12", "4-": "45",
+                  "Odd,2": "1352", "": "12345", "3,1": "31"}
+        wrong = {"all": "cannot read", "1;2": "cannot read", "1 2": "cannot read", "one": "cannot read", "1,,2": "empty page",
+                 "-": "cannot read", "9": "has 5 pages", "4-9": "has 5 pages", "3-2": "has 5 pages", "0": "has 5 pages"}
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": "document.extract.text@1", "settings": {"pages": pages},
+            "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}} for pages in (*chosen, *wrong)))
+        for (pages, expected), reply in zip({**chosen, **wrong}.items(), replies):
+            with self.subTest(pages=pages):
+                if pages in wrong:
+                    self.assertIn(expected, reply["error"]["message"])
+                    self.assertNotIn("int()", reply["error"]["message"])
+                    continue
+                with open(reply["result"]["outputs"]["text"]["path"], encoding="utf-8") as f:
+                    self.assertEqual("".join(f.read().split()), expected)
+
     def text_of(self, page, crop=b""):
         source = os.path.join(self.tmp, "page.pdf")
         objects = [

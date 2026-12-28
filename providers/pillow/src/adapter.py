@@ -18,6 +18,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import PIL
 from PIL import (
+    ExifTags,
     Image,
     ImageChops,
     ImageCms,
@@ -35,6 +36,20 @@ PROVIDER = "pillow"
 
 # ---------------------------------------------------------------- helpers
 
+def _resolution(image):
+    """The pixels per inch across and down of a picture as it is shown, or None when the file does not say.
+
+    Ask before the pixels load: Pillow turns a TIFF then, and drops the tag that says so.
+    """
+    try:
+        across, down = (float(n) for n in image.info["dpi"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
+        return None
+    return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
+
+
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
         if require_single_frame and getattr(im, "n_frames", 1) > 1:
@@ -44,6 +59,7 @@ def _open(ref, *, require_single_frame=False):
         # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
         info["png_depth_loss"] = fmt == "PNG" and any(
             tile.args in ("RGB;16B", "RGBA;16B", "LA;16B") for tile in im.tile)
+        info["resolution"] = _resolution(im)
         im.load()
         copied = im.copy()
         copied.format = fmt
@@ -117,12 +133,14 @@ def _profile_options(image, fmt):
     return {"icc_profile": profile} if profile else {}
 
 
-def _save(image, output_dir, fmt="png", quality=90, name="image"):
+def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=None):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
     options = _profile_options(image, fmt)
     image = _for_export(image, fmt)
     if fmt in ("jpeg", "webp"):
         options["quality"] = quality
+    if resolution and fmt != "webp":        # WebP has no place for it
+        options["dpi"] = resolution
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
 
@@ -711,7 +729,7 @@ def _fit_text(text, size, stroke, room, gx, angle=0):
 
 
 def _place(side, length, margin, gravity):
-    """Where text starts along one side. The margin gives way before the text does."""
+    """Where text or an overlay starts along one side. The margin gives way before it does."""
     return min(margin, max(0, side - length) // 2) + round(max(0, side - length - 2 * margin) * gravity)
 
 
@@ -944,15 +962,17 @@ def composite_grid(image, s):
     return canvas
 
 
-def _write_tile(archive, name, tile, fmt):
+def _write_tile(archive, name, tile, fmt, resolution=None):
     buf = io.BytesIO()
     options = _profile_options(tile, fmt)
+    if resolution and fmt != "webp":
+        options["dpi"] = resolution
     _for_export(tile, fmt).save(buf, fmt.upper(), **options)
     info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
     archive.writestr(info, buf.getvalue())
 
 
-def geometry_slice(image, s, output_dir):
+def geometry_slice(image, s, output_dir, resolution=None):
     cols = max(1, int(s.get("columns", 2)))
     rows = max(1, int(s.get("rows", 2)))
     fmt = str(s.get("format", "png")).lower()
@@ -971,7 +991,7 @@ def geometry_slice(image, s, output_dir):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, x1, y1))
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
-                _write_tile(zf, name, tile, fmt)
+                _write_tile(zf, name, tile, fmt, resolution)
                 tiles.append({"file": name, "row": r_i + 1, "col": c_i + 1, "width": tile.width, "height": tile.height})
         info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
         zf.writestr(info, json.dumps({"columns": cols, "rows": rows, "tiles": tiles}, indent=2).encode("utf-8"))
@@ -1070,6 +1090,22 @@ def animated_extract_frames(inp_path, s, output_dir):
             "props": {"format": "zip", "frame_count": len(frames), "bytes": os.path.getsize(out)}}
 
 
+def _in_colors_of(layer, base):
+    """The layer in the colour space of the picture it is put on, whose profile the result keeps."""
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    own, wanted = _rgb_profile(layer) or srgb, _rgb_profile(base) or srgb
+    rgba = _to_rgb(layer).convert("RGBA")
+    if own == wanted:
+        return rgba
+    try:
+        own, wanted = (ImageCms.ImageCmsProfile(io.BytesIO(profile)) for profile in (own, wanted))
+        colors = ImageCms.profileToProfile(rgba.convert("RGB"), own, wanted)
+    except (ImageCms.PyCMSError, OSError):
+        return rgba         # a damaged profile says nothing about the colours
+    colors.putalpha(rgba.getchannel("A"))
+    return colors
+
+
 def composite_overlay(image, s):
     ov_path = str(s.get("overlay_path") or "").strip()
     pos = str(s.get("position", "bottom-right"))
@@ -1080,11 +1116,13 @@ def composite_overlay(image, s):
     base = image.convert("RGBA")
     if ov_path:
         with Image.open(ov_path) as ov_im:
-            ov = _to_8bit(ImageOps.exif_transpose(ov_im)).convert("RGBA")
+            ov = _in_colors_of(_to_8bit(ImageOps.exif_transpose(ov_im)), image)
     else:
         ov = base.copy()
     target_w = max(1, int(round(base.width * scale_frac)))
     target_h = max(1, int(round(ov.height * (target_w / max(1, ov.width)))))
+    if scale_frac <= 1 and target_h > base.height:      # as wide as asked, a tall logo would be cut off
+        target_w, target_h = max(1, round(target_w * base.height / target_h)), base.height
     ov = ov.resize((target_w, target_h), Image.Resampling.LANCZOS)
     if opacity < 1.0:
         alpha = ov.getchannel("A").point(lambda a: int(round(a * opacity)))
@@ -1094,8 +1132,7 @@ def composite_overlay(image, s):
         y = round((base.height - ov.height) / 2)
     else:
         gx, gy = GRAVITY.get(pos, (1.0, 1.0))
-        x = margin + round(max(0, base.width - ov.width - 2 * margin) * gx)
-        y = margin + round(max(0, base.height - ov.height - 2 * margin) * gy)
+        x, y = _place(base.width, ov.width, margin, gx), _place(base.height, ov.height, margin, gy)
     base.alpha_composite(ov, (x, y))
     return base if _has_alpha(image) else base.convert("RGB")
 
@@ -1108,7 +1145,7 @@ def composite_blend(image, s):
     base = image.convert("RGB")
     if top_path:
         with Image.open(top_path) as top_im:
-            layer = _to_8bit(ImageOps.exif_transpose(top_im)).convert("RGBA").resize(base.size, Image.Resampling.LANCZOS)
+            layer = _in_colors_of(_to_8bit(ImageOps.exif_transpose(top_im)), image).resize(base.size, Image.Resampling.LANCZOS)
             top = layer.convert("RGB")
     else:
         top = base.copy()
@@ -1644,6 +1681,7 @@ def invoke(params):
     source_format = (image.format or "").lower()
     # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
     image = ImageOps.exif_transpose(image)
+    resolution = image.info.pop("resolution", None)
     keeps_depth = capability in KEEPS_16_BIT or capability == "animation.sprite.unpack" or (
         capability == "image.format.convert" and settings["format"] in ("png", "tiff")) or (
         capability == "image.geometry.slice" and settings.get("format", "png") == "png")
@@ -1666,13 +1704,17 @@ def invoke(params):
         if _rgb_profile(image) and result.mode in ("RGB", "RGBA") and capability != "image.composite.grid":
             result.info.setdefault("icc_profile", _rgb_profile(image))
         fmt = "tiff" if result.mode == "LAB" else "png"
-        return {"outputs": {"image": _save(result, output_dir, fmt)}}
+        if resolution and capability == "image.geometry.rotate" and settings["degrees"] % 180:
+            # Only a quarter turn that is not cropped again swaps the sides. In between, uneven pixels fit neither way.
+            across, down = resolution
+            resolution = resolution if across == down else (down, across) if settings["degrees"] % 90 == 0 else None
+        return {"outputs": {"image": _save(result, output_dir, fmt, resolution=resolution)}}
 
     if capability == "image.format.convert":
-        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"])}}
+        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"], resolution=resolution)}}
 
     if capability == "image.geometry.slice":
-        return {"outputs": {"archive": geometry_slice(image, settings, output_dir)}}
+        return {"outputs": {"archive": geometry_slice(image, settings, output_dir, resolution)}}
 
     if capability == "animation.sprite.unpack":
         return {"outputs": {"frames": sprite_unpack(image, params["inputs"]["atlas"]["path"], output_dir)}}

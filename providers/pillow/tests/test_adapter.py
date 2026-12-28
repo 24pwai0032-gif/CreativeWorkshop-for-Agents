@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms, ImageEnhance
+from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageOps
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -405,6 +405,110 @@ class Adapter(unittest.TestCase):
                 settings = {"overlay_path": logo, "position": position, "scale": scale, "opacity": 1}
                 out = self.invoke("image.composite.overlay@1", settings, base)["result"]["outputs"]["image"]
                 self.assertEqual(_open_copy(out["path"]).getchannel("B").getbbox(), box)
+
+    def overlaid(self, base, overlay, **settings):
+        out = self.invoke("image.composite.overlay@1", {"overlay_path": overlay, "opacity": 1, **settings}, base)
+        return _open_copy(out["result"]["outputs"]["image"]["path"])
+
+    def test_overlay_is_never_cut_off_or_lost(self):
+        base = self.png("base.png", Image.new("RGB", (400, 200), "white"))
+        frame = Image.new("RGBA", (400, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(frame).rectangle((0, 0, 399, 199), outline="red", width=4)
+        frame = self.png("frame.png", frame)
+        logo, tall = (self.png(name, Image.new("RGB", size, "black")) for name, size in (("logo.png", (100, 100)), ("tall.png", (50, 400))))
+        corners = ("top-left", "top-right", "bottom-left", "bottom-right")
+        for position in (*corners, "center"):
+            with self.subTest(position=position):
+                whole = self.overlaid(base, frame, position=position, scale=1)       # with the usual margin of 16
+                for at in ((0, 0), (399, 0), (0, 199), (399, 199)):
+                    self.assertEqual(whole.getpixel(at), (255, 0, 0))
+                for overlay, scale, margin, size in ((tall, 0.25, 16, (25, 200)), (logo, 0.45, 40, (180, 180)),
+                                                     (logo, 0.1, 500, (40, 40)), (logo, 0.1, 16, (40, 40))):
+                    ink = ImageOps.invert(self.overlaid(base, overlay, position=position, scale=scale, margin=margin).convert("L")).getbbox()
+                    self.assertIsNotNone(ink)
+                    self.assertEqual((ink[2] - ink[0], ink[3] - ink[1]), size)
+        ink = ImageOps.invert(self.overlaid(base, logo, position="bottom-right", scale=0.1).convert("L")).getbbox()
+        self.assertEqual(ink, (344, 144, 384, 184))       # with room enough, the margin is as asked
+        ink = ImageOps.invert(self.overlaid(base, logo, position="top-left", scale=2).convert("L")).getbbox()
+        self.assertEqual(ink, (0, 0, 400, 200))            # larger than the picture on purpose
+
+    def test_an_added_picture_keeps_its_colours(self):
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        turned = srgb.replace(b"rXYZ", b"????", 1).replace(b"gXYZ", b"rXYZ", 1).replace(b"????", b"gXYZ", 1)     # its red is our green
+        red = Image.new("RGB", (40, 40), (255, 0, 0))
+        paths = {}
+        for name, profile in (("plain", None), ("srgb", srgb), ("turned", turned), ("damaged", srgb[:40] + b"\0" * 60)):
+            paths[name] = os.path.join(self.dir, name + ".png")
+            red.save(paths[name], **({"icc_profile": profile} if profile else {}))
+        for capability, setting, more in (("image.composite.overlay@1", "overlay_path", {"scale": 1, "opacity": 1}),
+                                          ("image.composite.blend@1", "top_path", {"mode": "lighten", "opacity": 1})):
+            for base, added, expected in (("turned", "plain", (0, 255, 0)), ("turned", "srgb", (0, 255, 0)), ("plain", "turned", (0, 255, 0)),
+                                          ("turned", "turned", (255, 0, 0)), ("plain", "srgb", (255, 0, 0)), ("plain", "plain", (255, 0, 0)),
+                                          ("plain", "damaged", (255, 0, 0))):
+                with self.subTest(capability=capability, base=base, added=added):
+                    if "blend" in capability and expected != (255, 0, 0):
+                        expected = (255, 255, 0)            # the lightest of both, and the base is red in its own space
+                    out = self.invoke(capability, {setting: paths[added], **more}, paths[base])["result"]["outputs"]["image"]
+                    for value, wanted in zip(_open_copy(out["path"]).getpixel((20, 20)), expected):
+                        self.assertAlmostEqual(value, wanted, delta=3)
+
+    def dpi_of(self, source):
+        """The resolution that a file states, in whole numbers. Pillow says 1 when a TIFF states none."""
+        dpi = _open_copy(source).info.get("dpi")
+        return tuple(round(float(n)) for n in dpi) if dpi and dpi[0] > 1 else None
+
+    def test_every_edit_keeps_the_print_size(self):
+        path = os.path.join(self.dir, "scan.png")
+        Image.radial_gradient("L").resize((300, 200)).convert("RGB").save(path, dpi=(300, 300))
+        edits = {"geometry.scale": {"factor": 2}, "geometry.resize": {"width": 30}, "geometry.rotate": {"degrees": 10, "expand": True},
+                 "geometry.crop": {"aspect": 1}, "geometry.flip": {}, "geometry.trim": {}, "geometry.auto-orient": {}, "geometry.pad": {},
+                 "adjust.invert": {}, "adjust.grayscale": {}, "adjust.posterize": {"bits": 4}, "adjust.auto-enhance": {},
+                 "adjust.brightness-contrast": {}, "adjust.curves": {}, "adjust.hue-saturation": {}, "adjust.levels": {}, "adjust.threshold": {},
+                 "adjust.tint": {}, "adjust.white-balance": {}, "filter.blur": {"radius": 2}, "filter.sharpen": {}, "filter.pixelate": {},
+                 "filter.vignette": {}, "color.convert-profile": {"target": "lab"}, "composite.border": {}, "composite.blend": {},
+                 "composite.grid": {}, "composite.mask": {}, "composite.overlay": {}, "composite.text": {}, "composite.watermark": {}}
+        for name, settings in edits.items():
+            with self.subTest(edit=name):
+                reply = self.invoke(f"image.{name}@1", settings, path)
+                self.assertIn("result", reply, reply)
+                self.assertEqual(self.dpi_of(reply["result"]["outputs"]["image"]["path"]), (300, 300))
+
+    def test_converted_and_sliced_pictures_keep_the_print_size(self):
+        for name in ("scan.png", "scan.jpg", "scan.tif"):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150))
+            for fmt in ("png", "jpeg", "tiff", "webp"):
+                with self.subTest(source=name, fmt=fmt):
+                    out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path)["result"]["outputs"]["image"]
+                    self.assertEqual(self.dpi_of(out["path"]), None if fmt == "webp" else (300, 150))
+            for fmt in ("png", "jpeg"):
+                archive = self.invoke("image.geometry.slice@1", {"format": fmt}, path)["result"]["outputs"]["archive"]["path"]
+                with zipfile.ZipFile(archive) as tiles:
+                    pictures = [tiles.read(tile) for tile in tiles.namelist() if not tile.endswith(".json")]
+                self.assertEqual([self.dpi_of(io.BytesIO(picture)) for picture in pictures], [(300, 150)] * 4)
+
+    def test_print_size_follows_a_turned_picture(self):
+        exif = Image.Exif()
+        exif[274] = 6       # stored on its side
+        for name in ("turned.jpg", "turned.tif", "turned.png"):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150), exif=exif)
+            out = self.invoke("image.format.convert@1", {"format": "png", "quality": 90}, path)["result"]["outputs"]["image"]
+            self.assertEqual(((out["props"]["width"], out["props"]["height"]), self.dpi_of(out["path"])), ((40, 60), (150, 300)), name)
+        path = os.path.join(self.dir, "flat.png")
+        Image.new("RGB", (60, 40), "red").save(path, dpi=(300, 150))
+        for degrees, expected in ((90, (150, 300)), (-90, (150, 300)), (180, (300, 150)), (0, (300, 150)), (30, None)):
+            out = self.invoke("image.geometry.rotate@1", {"degrees": degrees, "expand": True}, path)["result"]["outputs"]["image"]
+            self.assertEqual(self.dpi_of(out["path"]), expected, degrees)
+
+    def test_no_print_size_is_made_up(self):
+        for name, options in (("plain.png", {}), ("plain.jpg", {}), ("plain.tif", {}), ("unknown.jpg", {"dpi": (1, 1)})):
+            path = os.path.join(self.dir, name)
+            Image.new("RGB", (60, 40), "red").save(path, **options)
+            for fmt in ("png", "jpeg", "tiff"):
+                with self.subTest(source=name, fmt=fmt):
+                    out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path)["result"]["outputs"]["image"]
+                    self.assertIsNone(self.dpi_of(out["path"]))
 
     def test_transparent_padding_and_border_keep_partial_alpha(self):
         pixel = (220, 80, 40, 128)
