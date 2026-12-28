@@ -193,6 +193,22 @@ class WithGradient(DirectDraw):
         canvas.restoreState()
 
 
+class TextOutline(DirectDraw):
+    """Without the limit of SVG, sharp corners of letters such as M become long spikes."""
+
+    def __init__(self, text):
+        self._text = text
+
+    def getBounds(self):
+        return self._text.getBounds()
+
+    def drawDirectly(self, renderer):
+        renderer._canvas.saveState()
+        renderer._canvas.setMiterLimit(self._text._miter_limit)
+        renderer.drawNode(self._text)
+        renderer._canvas.restoreState()
+
+
 def _separate_paints(group):
     """Draw the outline of text, and whatever lets something shine through, on its own."""
     for i, item in enumerate(group.contents):
@@ -212,7 +228,7 @@ def _separate_paints(group):
                 # A String takes these from its dictionary only. 1: draw the outline of the letters
                 text.__dict__.update({name: value for name, value in outline.__dict__.items() if name.startswith("stroke")},
                                      fillColor=None, textRenderMode=1)
-                parts.append(text)
+                parts.insert(0 if item._outline_first else len(parts), TextOutline(text))
             group.contents[i] = Group(*parts)
         elif isinstance(getattr(item, "strokeColor", None), GradientColor) and _fades(item.strokeColor.gradient):
             parts = [WithGradient(item, item.strokeColor)]
@@ -303,8 +319,18 @@ class Renderer(SvgRenderer):
             _, styled = self._text_nodes.get(id(piece), (piece, node))
             piece._outline = Rect(0, 0, 1, 1)
             self.shape_converter.applyStyleOnShape(piece._outline, styled)
-            if self._resolve_gradient(_reference(self.attrConverter.findAttr(styled, "stroke"))) and piece._outline.strokeWidth:
+            find = self.attrConverter.findAttr
+            order = find(styled, "paint-order").split()
+            piece._outline_first = "stroke" in order and "fill" not in order[:order.index("stroke")]
+            limit = re.fullmatch(r"\d+\.?\d*|\.\d+", find(styled, "stroke-miterlimit"))
+            piece._miter_limit = max(1, float(limit[0])) if limit else 4
+            gradient = self._resolve_gradient(_reference(find(styled, "stroke")))
+            stops = gradient["stops"] if gradient else ()
+            visible = self.attrConverter.convertOpacity(find(styled, "stroke-opacity") or "1") * self.attrConverter.findOpacity(styled)
+            if len(stops) > 1 and visible and piece._outline.strokeWidth:
                 raise ValueError("not every PDF viewer can show a gradient in the outline of text. Run vector.text.to-path first")
+            if len(stops) == 1:
+                svglib._set_stroke(piece._outline, stops[0][1])
             gradient = self._resolve_gradient(_reference(self.attrConverter.findAttr(styled, "fill")))
             if gradient and gradient["stops"]:
                 piece.fillColor = self._gradient_color(bounds, gradient)
@@ -360,6 +386,7 @@ def _ink_bounds(shape):
         corners = [(x0, y0), (x0, y1), (x1, y0), (x1, y1)]
         return getPointsBounds(transformPoints(shape.transform, corners))
     bounds = shape.getBounds()
+    shape = getattr(shape, "_outline", shape)
     if bounds and getattr(shape, "strokeColor", None):
         # Lines can list their endpoints in either order.
         x0, y0, x1, y1 = bounds

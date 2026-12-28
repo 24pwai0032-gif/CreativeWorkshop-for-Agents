@@ -163,6 +163,19 @@ class SvglibTests(unittest.TestCase):
         self.assertIn("[4 2] 0 d", page)
         self.assertRegex(page, r"\b3 w\b")
         self.assertRegex(pdf, r"/CA \.3\b")
+        for style, limit in (("", "4"), ('stroke-miterlimit="7"', "7"), ('stroke-miterlimit="x"', "4")):
+            page, _ = self.drawn(f'<text y="50" stroke="green" {style}>M</text>')
+            self.assertIn(f"{limit} M", page)
+        # A label with a halo: the outline is below the letters.
+        for order, first in (('paint-order="stroke"', True), ('style="paint-order:markers stroke fill"', True), ('paint-order="fill stroke"', False),
+                             ("", False)):
+            page, _ = self.drawn(f'<text y="50" fill="red" stroke="white" stroke-width="3" {order}>a</text>')
+            self.assertEqual(page.index("1 Tr (a)") < page.index("Tm (a)"), first, order)
+        for artwork in ('stroke="url(#g)" stroke-opacity="0"', 'stroke="url(#g)" opacity="0"', 'stroke="url(#g)" stroke-width="0"',
+                        'stroke="url(#none)"'):
+            self.assertNotIn("1 Tr (a)", self.drawn(f'<text y="50" {artwork}>a</text>')[0], artwork)
+        page, _ = self.drawn('<linearGradient id="one"><stop stop-color="red"/></linearGradient><text y="50" stroke="url(#one)">a</text>')
+        self.assertIn("1 0 0 RG", page)
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">{self.GRADIENT}<text y="50" stroke="url(#g)">a</text></svg>'
         self.assertIn("vector.text.to-path", self.convert_text(svg)["error"]["message"])
 
@@ -171,6 +184,9 @@ class SvglibTests(unittest.TestCase):
             props = self.convert_text(f'<svg xmlns="http://www.w3.org/2000/svg">{self.GRADIENT}<rect x="10" y="10" width="50" height="50" fill="none" '
                                       f'stroke="url(#{gradient})" stroke-width="20"/></svg>')["result"]["outputs"]["document"]["props"]
             self.assertEqual((props["width"], props["height"]), (70, 70))
+        widths = [self.convert_text(f'<svg xmlns="http://www.w3.org/2000/svg"><text y="50" stroke-width="10" {stroke}>a</text></svg>')
+                  ["result"]["outputs"]["document"]["props"]["width"] for stroke in ("", 'stroke="red"')]
+        self.assertAlmostEqual(widths[1], widths[0] + 10, 2)
 
     def test_a_gradient_that_fades_out_affects_only_its_own_shape(self):
         for artwork in ('<rect width="50" height="50" fill="url(#fade)"/>', '<rect x="5" y="5" width="50" height="50" fill="#0f0" stroke="url(#fade)"/>',
