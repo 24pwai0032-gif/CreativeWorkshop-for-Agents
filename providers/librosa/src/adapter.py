@@ -16,10 +16,31 @@ import soundfile
 PROVIDER = "librosa"
 
 
+class Stop(Exception):
+    """The recording is fine but the settings cannot work with it."""
+
+    def __init__(self, message, fix):
+        super().__init__(message)
+        self.fix = fix
+
+
+def _listen(sound):
+    """One channel to listen to. Left and right can be mirror images of each other, and mixing those leaves
+    next to nothing, so the louder one is used then."""
+    y, sr = sound
+    if y.ndim == 1 or not y.size:
+        return y.reshape(-1), sr
+    mix = y.mean(axis=0)
+    levels = np.sqrt(np.mean(y ** 2, axis=1))
+    if np.sqrt(np.mean(mix ** 2)) < 0.25 * levels.max():
+        return y[int(levels.argmax())], sr
+    return mix, sr
+
+
 def _load(inp, out_dir):
     """The sound as mono at its own rate. Formats libsndfile can't open, such as M4A, AAC and WMA, go through ffmpeg first."""
     try:
-        return librosa.load(inp, sr=None, mono=True)
+        return _listen(librosa.load(inp, sr=None, mono=False))
     except soundfile.LibsndfileError:
         pass
     with tempfile.TemporaryDirectory(dir=out_dir) as work:
@@ -29,7 +50,7 @@ def _load(inp, out_dir):
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode or not os.path.isfile(wav):
             raise ValueError(f"no sound could be read from this file: {proc.stderr.strip()[-300:]}")
-        return librosa.load(wav, sr=None, mono=True)
+        return _listen(librosa.load(wav, sr=None, mono=False))
 
 
 def analyze_beats(inp, s, out_dir):
@@ -69,9 +90,17 @@ def analyze_pitch(inp, s, out_dir):
     fmin = float(s.get("min_hz", 65))
     fmax = float(s.get("max_hz", 2093))
     y, sr = _load(inp, out_dir)
+    fmax = min(fmax, sr / 2)        # a recording holds nothing above half its sample rate
+    if fmax < fmin * 1.06:
+        raise Stop(f"the pitch range from {fmin:g} to {fmax:g} Hz is empty or narrower than a semitone",
+                   f"choose a max_hz clearly above min_hz, and both below {sr / 2:g} Hz for this recording")
     # pyin needs one period of fmin to fit in a frame; 2048 is too short at 192 kHz.
     frame_length = max(2048, 2 ** int(np.ceil(np.log2(sr / fmin + 2))))
-    f0, voiced_flag, _ = librosa.pyin(y, fmin=fmin, fmax=fmax, sr=sr, frame_length=frame_length)
+    # How many semitones a second the pitch may move. Between two frames it cannot cross more than the whole range.
+    semitones = int(12 * np.log2(fmax / fmin))
+    speed = min(35.92, semitones * sr / (12 * (frame_length // 4)))
+    f0, voiced_flag, _ = librosa.pyin(y, fmin=fmin, fmax=fmax, sr=sr, frame_length=frame_length,
+                                      max_transition_rate=speed)
     times = librosa.times_like(f0, sr=sr, hop_length=frame_length // 4)
     voiced = [float(v) for v in f0 if np.isfinite(v)]
     median_hz = round(float(np.median(voiced)), 2) if voiced else None
@@ -197,6 +226,8 @@ def main():
                 resp = {"jsonrpc": "2.0", "id": rid, "result": method(req.get("params") or {})}
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"librosa does not implement {exc}", "check machine.yaml bindings")
+        except Stop as exc:
+            resp = _error(rid, "settings.invalid", str(exc), exc.fix)
         except Exception as exc:
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", "check that the input is a valid audio file")
         sys.stdout.write(json.dumps(resp) + "\n")
