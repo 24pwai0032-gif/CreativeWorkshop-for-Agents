@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import sys
 import unicodedata
 import zlib
@@ -421,9 +422,8 @@ def instance_static(inp, s, out_dir):
                                "bytes": os.path.getsize(out)}}}
 
 
-def _part(path, name, characters=None):
+def _prepare_part(font, name, characters=None):
     """A static font with curves that TrueType can hold, reduced to the characters when given."""
-    font = TTFont(path)
     if "fvar" in font:
         raise ValueError(f"the {name} font is variable. Pick one weight with font.instance.static first")
     if "glyf" not in font and "CFF " not in font:
@@ -435,7 +435,6 @@ def _part(path, name, characters=None):
         subsetter = ft_subset.Subsetter(options=options)
         subsetter.populate(unicodes=characters)
         subsetter.subset(font)
-    return font
 
 
 def _as_truetype(font):
@@ -460,44 +459,60 @@ def _as_truetype(font):
     builder.setupMaxp()
 
 
+def _in_ranges(available, wanted):
+    """Intersect requested ranges with the actual characters without expanding large ranges."""
+    if not wanted:
+        return available
+    selected = set()
+    for item in re.split(r"[,\s]+", wanted):
+        match = re.fullmatch(r"(?:U\+|0x)?([0-9a-f]{1,6})(?:-(?:U\+|0x)?([0-9a-f]{1,6}))?", item, re.I)
+        if match:
+            start = int(match[1], 16)
+            end = int(match[2] or match[1], 16)
+            if 0 <= start <= end <= 0x10FFFF:
+                if start == end:
+                    if start in available:
+                        selected.add(start)
+                else:
+                    selected.update(code for code in available if start <= code <= end)
+                continue
+        raise ValueError(f"unicodes must look like U+0600-06FF,U+0750-077F, not {wanted!r}")
+    return selected
+
+
 def merge_combine(inp, s, out_dir, other):
     fmt = str(s.get("format", "ttf"))
     wanted = str(s.get("unicodes", "") or "").strip()
-    try:
-        chosen = set(ft_subset.parse_unicodes(wanted)) if wanted else None
-    except ValueError:
-        raise ValueError(f"unicodes must look like U+0600-06FF,U+0750-077F, not {wanted!r}") from None
-    with TTFont(inp) as font, TTFont(other) as more:
-        have, offered = set(font.getBestCmap() or {}), set(more.getBestCmap() or {})
-    if not have:
-        raise ValueError("the main font has no characters that text can use")
-    extra = (offered if chosen is None else offered & chosen) - have
-    if not extra:
-        raise ValueError("the second font has none of the characters asked for that the main font lacks, "
-                         "so there is nothing to add")
-    main, added = _part(inp, "main"), _part(other, "second", extra)
-    for part in (main, added):
-        _as_truetype(part)
-        part.flavor = None
-        for tag in ("DSIG", "cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH", "kern") if part is added else ("DSIG",):
-            if tag in part:
-                del part[tag]
-    # Bring both to one grid. A bigger second script is one drawn on a coarser grid and then read on this one.
-    grid, scale = main["head"].unitsPerEm, float(s.get("scale", 1))
-    size = round(grid * scale)
-    if added["head"].unitsPerEm != size:
-        scale_upem(added, size)
-    added["head"].unitsPerEm = grid
-    paths = []
-    for number, part in enumerate((main, added)):
-        paths.append(os.path.join(out_dir, f".part{number}.ttf"))
-        part.save(paths[-1])
-        part.close()
-    options = MergeOptions()
-    options.drop_tables = ["DSIG", "vhea", "vmtx", "MATH", "FFTM", "PCLT", "meta"]
-    merged = Merger(options=options).merge(paths)
-    for path in paths:
-        os.remove(path)
+    with TTFont(inp, recalcTimestamp=False) as main, TTFont(other, recalcTimestamp=False) as added:
+        have = set(main.getBestCmap() or {})
+        if not have:
+            raise ValueError("the main font has no characters that text can use")
+        extra = _in_ranges(set(added.getBestCmap() or {}) - have, wanted)
+        if not extra:
+            raise ValueError("the second font has none of the characters asked for that the main font lacks, "
+                             "so there is nothing to add")
+        created = min(main["head"].created, added["head"].created)
+        modified = max(main["head"].modified, added["head"].modified)
+        _prepare_part(main, "main")
+        _prepare_part(added, "second", extra)
+        for part in (main, added):
+            _as_truetype(part)
+            part.flavor = None
+        # The second font's hints and legacy kerning refer to its original grid and glyph indices.
+        for tag in ("cvt ", "fpgm", "prep", "hdmx", "VDMX", "LTSH", "kern"):
+            if tag in added:
+                del added[tag]
+        grid = main["head"].unitsPerEm
+        size = round(grid * float(s.get("scale", 1)))
+        if added["head"].unitsPerEm != size:
+            scale_upem(added, size)
+        added["head"].unitsPerEm = grid
+        options = MergeOptions()
+        options.drop_tables = ["DSIG", "vhea", "vmtx", "MATH", "FFTM", "PCLT", "meta"]
+        merged = Merger(options=options).merge([main, added])
+    # The merger normally stamps the result with the wall clock.
+    merged["head"].created = created
+    merged["head"].modified = modified
     lost = (have | extra) - set(merged.getBestCmap() or {})
     if lost:
         raise RuntimeError(f"{len(lost)} characters did not fit in the combined font")
@@ -537,11 +552,14 @@ def invoke(params):
         return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
-    others = {name: item["path"] for name, item in params["inputs"].items() if name != "font"}
-    for item in params["inputs"].values():
-        _require_single(item["path"])
-    return {"outputs": HANDLERS[cap](params["inputs"]["font"]["path"],
-                                     params.get("settings") or {}, params["output_dir"], **others)}
+    inputs = params["inputs"]
+    _require_single(inputs["font"]["path"])
+    other = {}
+    if cap == "font.merge.combine":
+        other["other"] = inputs["other"]["path"]
+        _require_single(other["other"])
+    return {"outputs": HANDLERS[cap](inputs["font"]["path"], params.get("settings") or {},
+                                     params["output_dir"], **other)}
 
 
 def describe(_params):

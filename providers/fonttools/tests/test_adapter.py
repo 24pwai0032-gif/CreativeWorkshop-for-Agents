@@ -586,6 +586,36 @@ class FontToolsTests(unittest.TestCase):
         self.assertLessEqual({"liga", "init"}, features)
         self.assertIn("arab", scripts)
 
+    def test_combine_is_repeatable(self):
+        latin = self.drawn("Latin", {"A": 600})
+        greek = self.drawn("Greek", {"α": 500})
+        for index, path in enumerate((latin, greek)):
+            with TTFont(path, recalcTimestamp=False) as font:
+                font["head"].created = 3700000000 + index
+                font["head"].modified = 3800000000 + index
+                font.save(path)
+        for fmt in ("ttf", "woff", "woff2"):
+            with self.subTest(fmt=fmt):
+                paths = [self.combine(latin, greek, format=fmt)["path"] for _ in range(2)]
+                with TTFont(paths[0]) as merged:
+                    self.assertEqual(merged["head"].created, 3700000000)
+                    self.assertEqual(merged["head"].modified, 3800000001)
+                with open(paths[0], "rb") as first, open(paths[1], "rb") as second:
+                    self.assertEqual(first.read(), second.read())
+
+    def test_combine_limits_ranges_and_rejects_collections(self):
+        latin = self.drawn("Latin", {"A": 600})
+        greek = self.drawn("Greek", {"α": 500})
+        for codes in ("U+10FFFF-110000", "U+06FF-0600"):
+            self.assertIn("must look like", self.combine(latin, greek, unicodes=codes))
+        mixed = self.combine(latin, greek, unicodes="U+0000-10FFFF")
+        self.assertEqual(self.widths(mixed["path"]), {"A": 600, "α": 500})
+        path = os.path.join(self.tmp, "pair.ttc")
+        with TTCollection() as collection:
+            collection.fonts = [TTFont(latin), TTFont(greek)]
+            collection.save(path)
+        self.assertIn("collection of 2 fonts", self.combine(latin, path))
+
     def test_combine_settings(self):
         latin = self.drawn("Latin", {"A": 600})
         mixed = self.drawn("Mixed", {"\u0628": 700, "\u03b1": 400})

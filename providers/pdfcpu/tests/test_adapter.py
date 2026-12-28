@@ -359,6 +359,14 @@ class PdfcpuTests(unittest.TestCase):
             self.assertEqual(reply["result"]["outputs"]["document"]["props"]["changed_pages"], 1)
         self.assertIn("matches no page", self.resize(size="a5", pages="9")["error"]["message"])
 
+    def test_resize_uses_page_selection_syntax(self):
+        for selection in ("2,l", "even", "2, 4-"):
+            with self.subTest(selection=selection):
+                reply = self.resize(size="a5", pages=selection)
+                self.assertEqual([size[:2] for size in self.sizes(reply)],
+                                 [(216, 279), (210, 148), (106, 141), (210, 148)])
+        self.assertIn("cannot read the page selection", self.resize(pages="oops")["error"]["message"])
+
     def test_resize_to_a_custom_size(self):
         sizes = self.sizes(self.resize(size="custom", width=200, height=100))
         self.assertEqual({size[:2] for size in sizes}, {(200, 100)})

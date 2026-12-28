@@ -405,25 +405,15 @@ def _shown_size(page):
     return (high, wide) if int(node.get("/Rotate", 0)) % 180 else (wide, high)
 
 
-def _chosen(pages, count, out_dir):
-    """The page numbers that a selection means. pdfcpu picks them from blank pages that each have their own width."""
+def _selected_numbers(inp, pages, count, out_dir):
     if not pages:
-        return list(range(1, count + 1))
-    blank, picked = (os.path.join(out_dir, name) for name in ("blank.pdf", "picked.pdf"))
-    with pikepdf.new() as pdf:
-        for number in range(1, count + 1):
-            pdf.add_blank_page(page_size=(100 + number, 100))
-        pdf.save(blank)
-    _run(["trim", "--pages", pages, "--", blank, picked], out_dir)
-    numbers = []
-    if os.path.getsize(picked):
-        with pikepdf.open(picked) as pdf:
-            numbers = [round(float(page.mediabox[2])) - 100 for page in pdf.pages]
-    os.remove(blank)
-    os.remove(picked)
-    if not numbers:
+        return range(1, count + 1)
+    # Use the same page selector as resize. The JSON keys are one-based page numbers.
+    info = _run_on_pages(["info", "-j", "--pages", pages, "--", inp], pages, out_dir)
+    boundaries = json.loads(info[info.index("{"):])["infos"][0].get("pageBoundaries")
+    if not boundaries:
         raise ValueError(f"page selection {pages!r} matches no page in this PDF")
-    return numbers
+    return sorted(map(int, boundaries))
 
 
 def resize_pages(inp, s, out_dir):
@@ -435,31 +425,38 @@ def resize_pages(inp, s, out_dir):
     short, long = sorted(side * 72 / 25.4 for side in paper)
     with pikepdf.open(inp) as pdf:
         before = [_shown_size(page) for page in pdf.pages]
-    chosen = _chosen(pages, len(before), out_dir)
+    if not before:
+        raise ValueError("this PDF has no pages to resize")
+    chosen = _selected_numbers(inp, pages, len(before), out_dir)
 
-    def run(source, target, wide, selection):
-        across, up = (long, short) if wide else (short, long)
-        description = f"dimensions:{across:.3f} {up:.3f}, enforce:on, rotate:{'on' if turn else 'off'}"
-        _run(["resize", *(["--pages", selection] if selection else []), "--", description, source, target], out_dir)
+    def run(source, target, across, up, selection, rotate):
+        description = f"dimensions:{across:.3f} {up:.3f}, enforce:on, rotate:{'on' if rotate else 'off'}"
+        args = ["resize", *(["--pages", selection] if selection else []), "--", description, source, target]
+        _run_on_pages(args, selection, out_dir)
 
     out = os.path.join(out_dir, "document.pdf")
     if size == "custom" and orientation == "keep":
-        description = f"dimensions:{paper[0] * 72 / 25.4:.3f} {paper[1] * 72 / 25.4:.3f}, enforce:on, rotate:off"
-        _run(["resize", *(["--pages", pages] if pages else []), "--", description, inp, out], out_dir)
+        run(inp, out, paper[0] * 72 / 25.4, paper[1] * 72 / 25.4, pages, False)
     elif orientation != "keep":
-        run(inp, out, orientation == "landscape", pages)
+        wide = orientation == "landscape"
+        run(inp, out, long if wide else short, short if wide else long, pages, turn)
     else:
-        source = inp
-        for wide in (False, True):
-            group = [n for n in chosen if (before[n - 1][0] > before[n - 1][1]) == wide]
-            if group:
-                target = os.path.join(out_dir, f"step{int(wide)}.pdf")
-                run(source, target, wide, ",".join(map(str, group)))
-                if source != inp:
-                    os.remove(source)
-                source = target
-        os.replace(source, out)
+        portrait, landscape = [], []
+        for number in chosen:
+            width, height = before[number - 1]
+            (landscape if width > height else portrait).append(str(number))
+        if portrait and landscape:
+            with tempfile.TemporaryDirectory(dir=out_dir) as work:
+                step = os.path.join(work, "portrait.pdf")
+                run(inp, step, short, long, ",".join(portrait), False)
+                run(step, out, long, short, ",".join(landscape), False)
+        elif portrait:
+            run(inp, out, short, long, pages, False)
+        else:
+            run(inp, out, long, short, pages, False)
     with pikepdf.open(out) as pdf:
+        if len(pdf.pages) != len(before):
+            raise RuntimeError("resizing changed the page count")
         changed = sum(any(abs(a - b) > 1 for a, b in zip(old, _shown_size(page)))
                       for old, page in zip(before, pdf.pages))
     return _doc_out(out, out_dir, {"changed_pages": changed})

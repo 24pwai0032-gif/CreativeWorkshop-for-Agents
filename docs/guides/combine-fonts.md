@@ -9,8 +9,10 @@ bin/cw run font.merge.combine Brand.ttf --other Urdu.ttf --family "Brand Urdu" -
 
 On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
-Everything in the main font stays as it is. Only characters it lacks come from the
-other one, together with their joining forms, ligatures and marks.
+The main font supplies every character it already has. The other font fills the
+gaps, including joining forms, ligatures and marks. This works best for separate
+scripts. A word split across the two fonts can lose connections between letters.
+Use these fonts for horizontal text. Vertical metrics and math layout are omitted.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
