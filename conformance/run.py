@@ -38,6 +38,7 @@ FIXTURES = {
 }
 CAPABILITY_FIXTURES = {
     "image.composite.panorama": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-left.jpg"),
+    "image.analyze.codes": os.path.join(ROOT, "conformance", "fixtures", "image", "codes.png"),
     "video.timeline.split-scenes": os.path.join(ROOT, "conformance", "fixtures", "video", "scenes.mp4"),
     "document.pdf.bookmarks": os.path.join(ROOT, "conformance", "fixtures", "document", "headings.pdf"),
     "animation.sprite.unpack": os.path.join(ROOT, "conformance", "fixtures", "image", "sprites.png"),
