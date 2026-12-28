@@ -1859,6 +1859,69 @@ def video_timeline_cut_out(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def video_timeline_freeze_frame(inp, s, out_dir):
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.no-picture", "this file has no picture to hold", "choose a video")
+    fps = next((f for f in (info["tick_rate"], info["fps"]) if 1 <= f <= 120), 30)
+    wide, high = _even(_shown_width(info)), _even(info["height"])
+    look = (f"{_sdr(info)}{_square(info)}scale={wide}:{high}:flags=lanczos,setsar=1,"
+            f"fps={fps:g}:start_time=0,format=yuv420p")
+    count = int(re.findall(r"frame=\s*(\d+)", _run(["-i", inp, "-map", "0:V:0", "-vf", f"fps={fps:g}:start_time=0",
+                                                     "-f", "null", "-"]))[-1])
+    at, held = float(s.get("at", -1)), max(1, round(float(s.get("hold", 2)) * fps))
+    if at >= count / fps:
+        raise Stop("video.past-end", f"the video ends at {count / fps:.2f} s, before {at:g} s",
+                   "choose an earlier time, or -1 for the last picture")
+    # -1 stands for the last picture; the held picture itself is part of the hold.
+    still = count - 1 if at < 0 else min(count - 1, math.floor(at * fps + 1e-6))
+    zoom, gray = float(s.get("zoom", 1)), bool(s.get("gray", False))
+    clock = f"setpts=N/{fps:g}/TB"
+    parts = ["still"] + (["before"] if still else []) + (["after"] if still < count - 1 else [])
+    graph = [f"[0:V:0]{look},split={len(parts)}" + "".join(f"[{name}]" for name in parts)]
+    effects = ",format=gray,format=yuv420p" if gray else ""
+    if zoom > 1:
+        # The zoom works on whole pixels, so an enlarged picture keeps it from trembling.
+        big = max(1, min(4, 7680 // max(wide, high)))
+        effects += (f",scale={wide * big}:{high * big}:flags=bicubic,zoompan=z='1+{zoom - 1:.4f}*on/{max(1, held - 1)}':"
+                    f"x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d={held}:s={wide}x{high}:fps={fps:g}")
+    else:
+        effects += f",loop=loop={held - 1}:size=1:start=0"
+    graph.append(f"[still]trim=start_frame={still}:end_frame={still + 1},setpts=PTS-STARTPTS{effects},{clock},"
+                 "setsar=1,format=yuv420p[held]")
+    if still:
+        graph.append(f"[before]trim=end_frame={still},{clock}[first]")
+    if still < count - 1:
+        # The held picture is shown once, not a second time when the video goes on.
+        graph.append(f"[after]trim=start_frame={still + 1},{clock}[last]")
+    order = ("[first]" if still else "") + "[held]" + ("[last]" if still < count - 1 else "")
+    graph.append(f"{order}concat=n={len(parts)}:v=1:a=0[p]")
+    sound = info["has_audio"]
+    if sound:
+        # Silence while the picture stands, with short fades so that the sound does not click.
+        cut, rest = still / fps, (count - still - 1) / fps
+        graph.append(f"[0:a:0]aresample=async=1:first_pts=0,apad,atrim=end={count / fps:.6f},asplit=3[a][b][c]")
+        graph.append(f"[b]atrim=end=0.05,asetpts=PTS-STARTPTS,volume=0,apad,atrim=end={held / fps:.6f}[quiet]")
+        pieces = "[quiet]"
+        if still:
+            graph.append(f"[a]atrim=end={cut:.6f},afade=t=out:st={max(0, cut - 0.02):.6f}:d=0.02[one]")
+            pieces = "[one]" + pieces
+        else:
+            graph.append("[a]anullsink")
+        if rest > 0:
+            graph.append(f"[c]atrim=start={(still + 1) / fps:.6f},asetpts=PTS-STARTPTS,afade=t=in:d=0.02[two]")
+            pieces += "[two]"
+        else:
+            graph.append("[c]anullsink")
+        graph.append(f"{pieces}concat=n={len(parts)}:v=0:a=1[q]")
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", inp, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
+          "-r", f"{fps:g}", *_video_encode_args("mp4"), out], even_frame=False)
+    made = _video_out(out, "mp4")
+    made["props"]["held_at"] = round(still / fps, 3)
+    return {"video": made}
+
+
 def video_timeline_trim(inp, s, out_dir):
     start, end = _trim_times(inp, s)
     out = os.path.join(out_dir, "video.mp4")
@@ -4025,6 +4088,7 @@ HANDLERS = {
     "video.timeline.reverse": ("video", video_timeline_reverse),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
+    "video.timeline.freeze-frame": ("video", video_timeline_freeze_frame),
     "video.timeline.split-scenes": ("video", video_timeline_split_scenes),
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
