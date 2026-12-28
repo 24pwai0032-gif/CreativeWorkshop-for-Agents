@@ -77,6 +77,15 @@ test("search distinguishes reading, creating and editing the same kind of file",
     "remove background from video": "video.segment.remove-background",
     "separate vocals": "audio.separate.vocals",
     "combine fonts": "font.merge.combine",
+    "fix contrast": "color.accessibility.fix-contrast",
+    "laser cut layers": "3d.format.slices",
+    "PDF letterhead": "document.pdf.letterhead",
+    "attach files to PDF": "document.pdf.attach",
+    "review PDF content": "document.review.pdf-content-kit",
+    "prepare audio for editing": "audio.production.edit-handoff-kit",
+    "match colors between photos": "image.color.match",
+    "photo to 3D relief": "image.convert.relief",
+    "pack texture channels": "material.texture.channel-pack",
   })) {
     assert.equal(CWSearch.search(index, query)[0]?.item.id, id, query);
     assert.equal(CWSearch.search(index, query, u => u.status === "working")[0]?.item.id, id, query);
