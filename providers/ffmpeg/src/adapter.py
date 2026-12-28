@@ -2534,13 +2534,12 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     if not info["has_video"] or not info["width"] or not info["height"]:
         raise Stop("video.missing-picture", "No picture found in the input", "Choose a video")
 
-    duration = info["duration"]
-    if not duration or duration <= 0:
-        duration = _measure(inp)
-    still = info["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff", "gif") and (not duration or duration < 0.1)
+    still = info["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff", "gif") and info["duration"] < 0.1
     if still:
         raise Stop("video.not-a-video", "A still picture has no timeline to ramp", "Choose a video")
-    if not duration or duration < 0.1:
+    timing = _edit_video_info(inp)
+    duration = timing["duration"]
+    if duration < 0.1:
         raise Stop("video.too-short", "The video must be at least 0.1 seconds long",
                    "Use a longer video")
 
@@ -2579,25 +2578,35 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     for a, b, ostart, speed in reversed(mapped):
         expr = f"if(lt(T\\,{b:.6f})\\,{ostart:.6f}+(T-{a:.6f})/{speed:.6f}\\,{expr})"
 
-    keep_audio = bool(preserve_audio and info["has_audio"])
-    parts = [f"[0:V:0]setpts=({expr})/TB,fps={rate:.6f},format=yuv420p[vout]"]
+    keep_audio = preserve_audio and info["has_audio"]
+    parts = [f"[0:V:0]setpts=PTS-STARTPTS,setpts=({expr})/TB,fps={rate:.6f}:eof_action=pass,format=yuv420p[vout]"]
     if keep_audio:
-        n = len(pieces)
-        parts.append("[0:a:0]asplit=%d%s" % (n, "".join(f"[as{i}]" for i in range(n))))
+        # Give each tempo filter enough source on both sides to fill its processing windows.
+        # Keep only the intended interval after retiming, so filter delay cannot shrink the joins.
+        context = min(0.16, duration)
+        audio_pieces = ramps.join_constant_pieces(pieces)
+        n = len(audio_pieces)
+        align = _edit_audio_clock(timing, info["sample_rate"])
+        split = "".join(f"[as{i}]" for i in range(n))
+        # Reflect a little of the track past its end for the last tempo window.
+        # A silent tail stays silent. The extra material is only filter context.
+        parts.append(f"[0:a:0]{align},apad=whole_dur={duration:.6f},atrim=duration={duration:.6f},asplit[body][tail]")
+        parts.append(f"[tail]atrim=start={duration - context:.6f},areverse,asetpts=N/SR/TB[reflected]")
+        parts.append(f"[body][reflected]concat=n=2:v=0:a=1,asplit={n}{split}")
         labels = []
-        for i, (a, b, speed, _) in enumerate(pieces):
+        for i, (a, b, speed, length) in enumerate(audio_pieces):
+            start = max(0.0, a - context)
+            offset = (a - start) / speed
             parts.append(
-                f"[as{i}]atrim=start={a:.6f}:end={b:.6f},asetpts=PTS-STARTPTS,"
-                f"{_atempo_chain(speed)},asetpts=PTS-STARTPTS[a{i}]"
+                f"[as{i}]atrim=start={start:.6f}:end={b + context:.6f},asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},apad,atrim=start={offset:.6f},atrim=duration={length:.6f},"
+                f"asetpts=N/SR/TB[a{i}]"
             )
             labels.append(f"[a{i}]")
-        parts.append(
-            f"{''.join(labels)}concat=n={n}:v=0:a=1,apad,atrim=duration={out_len:.6f},"
-            f"asetpts=PTS-STARTPTS[aout]"
-        )
+        parts.append(f"{''.join(labels)}concat=n={n}:v=0:a=1[aout]")
 
     out = os.path.join(out_dir, "speed-ramp.mp4")
-    args = ["-i", inp, "-filter_complex", ";".join(parts), "-map", "[vout]"]
+    args = ["-copyts", "-start_at_zero", "-i", inp, "-filter_complex", ";".join(parts), "-map", "[vout]"]
     if keep_audio:
         args += ["-map", "[aout]"]
     else:

@@ -16,6 +16,6 @@ The output keeps the picture size, with odd sides rounded down to even numbers. 
 - Leave `easing` unset to use the preset timing. Set `linear`, `ease-in`, `ease-out`, or `ease-in-out` to change how the speed glides.
 - `custom` needs 2 to 32 keyframes with increasing `t` in seconds inside the clip, and `speed` from 0.1 to 8. Speed 1 is normal, 0.5 is half speed, and 2 is double speed.
 - Omit `fps` to keep the source frame rate, or 30 when that rate cannot be read. Set `fps` to write a constant rate.
-- Sound is kept by default, retimed with the picture, and its pitch stays the same. Set `--preserve_audio false` to drop it. A silent video stays silent.
+- Sound is kept by default and retimed against the picture timeline with its pitch preserved. Set `--preserve_audio false` to drop it. A silent video stays silent.
 
 The video must be at least 0.1 seconds long.

@@ -2388,25 +2388,23 @@ class SpeedRampTests(unittest.TestCase):
         self.assertIn("error", reply, reply)
         return reply["error"]["data"]["code"]
 
-    def stream_duration(self, path, kind):
-        text = subprocess.check_output([
-            "ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "stream=duration",
-            "-of", "csv=p=0", path], text=True).strip()
-        return float(text.splitlines()[0])
+    def video_duration(self, path):
+        progress = subprocess.check_output([
+            FFMPEG, "-v", "error", "-i", path, "-map", "0:v:0", "-progress", "pipe:1", "-f", "null", "-",
+        ], text=True)
+        return int(re.findall(r"^out_time_us=(\d+)$", progress, re.MULTILINE)[-1]) / 1_000_000
 
-    def pitch(self, path):
-        wav = os.path.join(self.tmp, "pitch.wav")
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", path, "-ac", "1", "-ar", "44100", wav],
-                       check=True, capture_output=True)
-        with wave.open(wav) as handle:
-            rate = handle.getframerate()
-            frames = handle.getnframes()
-            data = array.array("h", handle.readframes(frames))
-        start = int(0.8 * rate)
-        end = min(len(data), start + int(1.5 * rate))
-        segment = data[start:end]
+    def samples(self, path):
+        data = array.array("h", subprocess.check_output([
+            FFMPEG, "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1", "-ar", "44100", "-f", "s16le", "-",
+        ]))
+        if sys.byteorder == "big":
+            data.byteswap()
+        return data
+
+    def pitch(self, segment):
         crossings = sum(1 for i in range(1, len(segment)) if (segment[i - 1] < 0) != (segment[i] < 0))
-        return crossings / 2 / (len(segment) / rate)
+        return crossings * 44100 / (2 * len(segment))
 
     def test_bullet_time_makes_the_clip_longer(self):
         video = self.render(preset="bullet-time", strength=0.8)
@@ -2445,8 +2443,34 @@ class SpeedRampTests(unittest.TestCase):
     def test_audio_stays_in_sync_and_keeps_its_pitch(self):
         video = self.render(preset="custom", keyframes=[{"t": 0, "speed": 0.5}, {"t": 2, "speed": 0.5}])
         path = video["path"]
-        self.assertAlmostEqual(self.stream_duration(path, "v:0"), self.stream_duration(path, "a:0"), delta=0.15)
-        self.assertAlmostEqual(self.pitch(path), 440, delta=25)
+        samples = self.samples(path)
+        self.assertAlmostEqual(self.video_duration(path), len(samples) / 44100, delta=0.08)
+        self.assertAlmostEqual(self.pitch(samples[35280:101430]), 440, delta=25)
+
+    def test_short_and_extreme_ramps_keep_audible_sound_through_the_tail(self):
+        short = os.path.join(self.tmp, "tone-short.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.tone, "-t", "0.3", "-c:v", "libx264",
+                        "-c:a", "aac", short], check=True, capture_output=True)
+        for path, duration, speed in [(short, 0.3, 1), (self.tone, 2, 8), (self.tone, 2, 0.1)]:
+            with self.subTest(duration=duration, speed=speed):
+                result = self.render(path, preset="custom", keyframes=[{"t": 0, "speed": speed},
+                                                                        {"t": duration, "speed": speed}])
+                samples = self.samples(result["path"])
+                self.assertAlmostEqual(len(samples) / 44100, duration / speed, delta=0.05)
+                self.assertGreater(max(abs(sample) for sample in samples[-1323:-441]), 1600)
+        ramped = self.samples(self.render(short, preset="ramp-up")["path"])
+        self.assertGreater(max(abs(sample) for sample in ramped[-1323:-441]), 1600)
+
+    def test_ramp_ends_at_the_picture_when_the_audio_is_longer(self):
+        long_audio = os.path.join(self.tmp, "long-audio.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.silent, "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=44100:duration=4", "-c:v", "copy", "-c:a", "aac",
+                        long_audio], check=True, capture_output=True)
+        result = self.render(long_audio, preset="ramp-up")
+        path = result["path"]
+        video_duration = self.video_duration(path)
+        self.assertAlmostEqual(video_duration, len(self.samples(path)) / 44100, delta=0.08)
+        self.assertLess(video_duration, 2.0)
 
     def test_silent_video_stays_silent(self):
         video = self.render(self.silent, preset="bullet-time")

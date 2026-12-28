@@ -174,3 +174,15 @@ def segments(points, easing, duration, count):
         speed = (b - a) / out_len if out_len > 0 else 1.0
         pieces.append((a, b, speed, out_len))
     return pieces
+
+
+def join_constant_pieces(pieces):
+    """Stretch each continuous section of constant speed with one audio filter."""
+    joined = []
+    for a, b, speed, length in pieces:
+        if joined and math.isclose(joined[-1][2], speed, rel_tol=1e-9):
+            start, _, speed, prior_length = joined[-1]
+            joined[-1] = (start, b, speed, prior_length + length)
+        else:
+            joined.append((a, b, speed, length))
+    return joined
