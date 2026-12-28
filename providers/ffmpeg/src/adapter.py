@@ -261,9 +261,13 @@ def _audio_filter(inp, af, out_dir, name="audio"):
     return _audio_out(out, "wav")
 
 
+# Opus knows only these layouts. The 5.1 that films use, with side speakers, becomes the 5.1 with back speakers.
+OPUS_SOUND = ["-af", "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1", "-c:a", "libopus"]
+
+
 def _video_encode_args(fmt="mp4", crf=23, preset="fast"):
     if fmt == "webm":
-        return ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-cpu-used", "5", "-c:a", "libopus"]
+        return ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-cpu-used", "5"] + OPUS_SOUND
     extra = ["-movflags", "+faststart"] if fmt in ("mp4", "mov") else []
     return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k"] + extra
@@ -553,7 +557,7 @@ def audio_format_convert(inp, s, out_dir):
     bitrate = str(s.get("bitrate", "192k"))
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn", "-c:a", codec]
+    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec])
     if lossy:
         _encode_lossy(args, codec, bitrate, out)
     else:
