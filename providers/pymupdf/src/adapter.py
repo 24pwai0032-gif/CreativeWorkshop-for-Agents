@@ -699,7 +699,7 @@ def pdf_interleave(inp, s, out_dir, backs):
                 j = len(back) - 1 - i if order == "reversed" else i
                 pages.append(len(front) + j)
         result.select(pages)
-        result.save(out, deflate=True, no_new_id=True)
+        result.save(out, deflate=True, garbage=3, no_new_id=True)
         props = {"format": "pdf", "pages": len(result), "front_pages": len(front),
                  "back_pages": len(back), "bytes": os.path.getsize(out)}
     return {"document": {"path": out, "format": "pdf", "props": props}}
