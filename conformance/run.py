@@ -51,6 +51,7 @@ CAPABILITY_FIXTURES = {
     "document.extract.attachments": os.path.join(ROOT, "conformance", "fixtures", "document", "attachments.pdf"),
     "document.convert.markdown-to-pdf": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
     "video.analyze.track-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
+    "video.audio.sync": os.path.join(ROOT, "conformance", "fixtures", "video", "take.mp4"),
     "video.composite.replace-surface": os.path.join(ROOT, "conformance", "fixtures", "video", "sign.mp4"),
     "video.restore.remove-object": os.path.join(ROOT, "conformance", "fixtures", "video", "passer-by.mp4"),
     "video.effects.blur-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
@@ -65,6 +66,7 @@ CAPABILITY_FIXTURES = {
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "animation.sprite.unpack": {"atlas": os.path.join(ROOT, "conformance", "fixtures", "data", "sprites.json")},
     "document.pdf.mail-merge": {"data": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv")},
+    "video.audio.sync": {"audio": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac")},
     "video.effects.hide-areas": {"areas": os.path.join(ROOT, "conformance", "fixtures", "data", "areas.json")},
     "video.timeline.apply-edit-blueprint": {
         "blueprint": os.path.join(ROOT, "conformance", "fixtures", "data", "edit-blueprint.json"),
