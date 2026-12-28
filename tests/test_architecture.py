@@ -345,6 +345,21 @@ class Graphs(unittest.TestCase):
                          "wire.type-mismatch")
         self.assertFalse(error_code(lambda: pipeline.plan("video.subtitle.burn-in", [self.CLIP], {"subtitle": self.SRT})))
 
+    def test_sound_blueprint_can_feed_match_mix(self):
+        pipeline = self.s["pipeline"]
+        graph = {"name": "t", "inputs": {"clip": "Video"},
+                 "steps": {"blueprint": {"use": "video.analyze.sound-blueprint", "in": "$inputs.clip"},
+                            "mix": {"use": "video.audio.match-mix",
+                                     "in": {"video": "$inputs.clip", "reference": "$blueprint.blueprint"}}},
+                 "outputs": {"video": {"type": "Video", "from": "$mix.video"}}}
+        self.assertFalse(error_code(lambda: pipeline.compile(graph)))
+        with tempfile.TemporaryDirectory() as folder:
+            saved = os.path.join(folder, "sound-blueprint.json")
+            with open(saved, "w", encoding="utf-8") as f:
+                json.dump({"kind": "sound-blueprint", "version": 1}, f)
+            self.assertFalse(error_code(lambda: pipeline.plan("video.audio.match-mix", [self.CLIP], {"reference": saved})))
+            self.assertFalse(error_code(lambda: pipeline.plan("video.audio.match-mix", [self.CLIP], {"reference": self.CLIP})))
+
 
 class Errors(unittest.TestCase):
     def setUp(self):
