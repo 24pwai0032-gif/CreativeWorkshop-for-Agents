@@ -304,6 +304,20 @@ class PandocTests(unittest.TestCase):
             self.assertEqual(re.findall(r"<(ul|ol|li|h1|h2|blockquote)\b", page), ["ul", "li", "li", "h1", "ol", "li", "li", "h2", "blockquote"])
             self.assertLess(page.index("</ul>"), page.index("<h1"))
 
+    def test_first_block_after_metadata_or_reference_definition(self):
+        for prefix in ("---\ntitle: A\n---\n", "[tea]: /tea\n"):
+            for body, tag in (("- tea\n- milk\n", "<ul>"), ("> quote\n", "<blockquote>")):
+                with self.subTest(prefix=prefix, body=body):
+                    self.assertIn(tag, self.markdown_to(prefix + body))
+
+    def test_literal_dollars_do_not_hide_lists_or_split_math(self):
+        for prefix in ("Price `$$`", "Text\n\n~~~\n$$\n~~~\nPrice", "Price $$"):
+            with self.subTest(prefix=prefix):
+                self.assertIn("<ul>", self.markdown_to(prefix + "\n- tea\n- milk\n"))
+        page = self.markdown_to("Price `$$`\n\n$$\nx =\n- y\n$$\n\nBuy\n- tea\n- milk\n")
+        self.assertIn("\nx =\n- y\n", page)
+        self.assertEqual(page.count("<ul>"), 1)
+
     def test_a_number_inside_a_paragraph_is_not_a_list(self):
         text = "Written in\n1986. A good year for\nJ. Smith and\n(c) 2020 Others.\n"
         page = self.markdown_to(text)

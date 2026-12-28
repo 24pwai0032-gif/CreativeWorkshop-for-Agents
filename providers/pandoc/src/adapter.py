@@ -93,6 +93,42 @@ def _blocks_on_github(blocks, inside=b""):
             yield from _blocks_on_github(content, inside + b">")
 
 
+def _formula_lines(blocks):
+    """Protect display math that GFM split at a list or heading.
+
+    Intact formulas are already a single Math node. Only adjacent plain
+    dollar signs can form the delimiters of a split formula. Code spans,
+    fenced blocks and escaped dollars do not contribute delimiters.
+    """
+    def dollars(node):
+        if isinstance(node, list):
+            for child in node:
+                yield from dollars(child)
+        elif isinstance(node, dict) and "c" in node:
+            content = node["c"]
+            if node["t"] == "Span" and content[1] == [{"t": "Str", "c": "$"}]:
+                pos = dict(content[0][2]).get("data-pos", "")
+                match = re.search(r"(?:^|@)(\d+):(\d+)-\d+:(\d+)$", pos)
+                if match and int(match[3]) == int(match[2]) + 1:
+                    yield int(match[1]) - 1, int(match[2])
+            else:
+                yield from dollars(content)
+
+    protected = set()
+    previous = opening = None
+    for line, column in dollars(blocks):
+        if previous == (line, column - 1):
+            if opening is None:
+                opening = line
+            else:
+                protected.update(range(opening + 1, line + 1))
+                opening = None
+            previous = None
+        else:
+            previous = line, column
+    return protected
+
+
 def _with_empty_lines(source, folder):
     """Put an empty line above each list, heading and quote that has none.
 
@@ -106,17 +142,18 @@ def _with_empty_lines(source, folder):
     if proc.returncode:
         return source
     lines = data.split(b"\n")
-    before, open_formula = None, False
+    blocks = json.loads(proc.stdout)["blocks"]
+    protected = _formula_lines(blocks) if data.count(b"$$") >= 2 else set()
+    previous_kind, previous_quote = "", b""
     places = {}
-    for line, kind, quote in _blocks_on_github(json.loads(proc.stdout)["blocks"]):
-        if before and line > before[0]:
-            open_formula ^= b"\n".join(lines[before[0]:line]).count(b"$$") % 2 == 1
+    for line, kind, quote in _blocks_on_github(blocks):
         above = lines[line - 1].strip(b" \t\r>") if line else b""
         if kind == "Header" and not lines[line].lstrip(b" \t>").startswith(b"#"):       # underlined, and this is the second line
             above = b""
-        if above and not open_formula and (kind in ("Header", "BlockQuote") or kind.endswith("List") and not before[1].endswith("List")):
-            places[line] = quote[:-1] if kind == "BlockQuote" and not before[2] else quote
-        before = line, kind, quote
+        starts_list = kind.endswith("List") and not previous_kind.endswith("List")
+        if above and line not in protected and (kind in ("Header", "BlockQuote") or starts_list):
+            places[line] = quote[:-1] if kind == "BlockQuote" and not previous_quote else quote
+        previous_kind, previous_quote = kind, quote
     if not places:
         return source
     end = b"\r" if lines[0].endswith(b"\r") else b""
