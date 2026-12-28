@@ -3298,6 +3298,188 @@ class SpeedRampTests(unittest.TestCase):
         for setting in ("strength", "focus", "easing", "keyframes", "fps", "preserve_audio"):
             self.assertIn(setting + ":", text)
 
+class SoundBlueprintTests(unittest.TestCase):
+    """A reference video's sound is reverse-engineered into a blueprint, and matched onto another video's mix."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        run = lambda args: subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, capture_output=True)
+        picture = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=12:d=6"]
+        # louder and warmer: strong low tone, some mids, little highs, short pauses
+        warm = "0.55*sin(2*PI*90*t)+0.25*sin(2*PI*700*t)+0.04*sin(2*PI*9000*t)"
+        # quieter and brighter: little lows, strong highs
+        bright = "0.03*sin(2*PI*90*t)+0.08*sin(2*PI*700*t)+0.22*sin(2*PI*9000*t)"
+        gate = "*if(between(t,2.0,2.6)+between(t,4.2,4.7),0,1)"
+        cls.reference = os.path.join(cls.tmp, "reference.mp4")
+        cls.source = os.path.join(cls.tmp, "source.mp4")
+        cls.mono = os.path.join(cls.tmp, "mono.mp4")
+        cls.stereo = os.path.join(cls.tmp, "stereo.mp4")
+        cls.silent = os.path.join(cls.tmp, "silent.mp4")
+        run([*picture, "-f", "lavfi", "-i", f"aevalsrc='({warm}){gate}':s=48000:d=6", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", cls.reference])
+        run([*picture, "-f", "lavfi", "-i", f"aevalsrc='({bright}){gate}':s=48000:d=6", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", cls.source])
+        run([*picture, "-f", "lavfi", "-i", "sine=f=440:d=6", "-af", "volume=0.4", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "1", "-shortest", cls.mono])
+        run([*picture, "-f", "lavfi", "-i", "anoisesrc=d=6:c=pink:a=0.4:seed=3", "-f", "lavfi",
+             "-i", "anoisesrc=d=6:c=pink:a=0.4:seed=4", "-filter_complex",
+             "[1:a][2:a]join=inputs=2:channel_layout=stereo[a]", "-map", "0:v", "-map", "[a]",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.stereo])
+        run([*picture, "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.silent])
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def call(self, capability, inputs, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": capability, "settings": settings or {},
+            "inputs": {name: {"path": path} for name, path in inputs.items()},
+            "output_dir": out_dir,
+        }}
+        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        return json.loads(out.splitlines()[0])
+
+    def blueprint(self, video):
+        reply = self.call("video.analyze.sound-blueprint@1", {"video": video})
+        self.assertIn("result", reply, reply)
+        path = reply["result"]["outputs"]["blueprint"]["path"]
+        with open(path, encoding="utf-8") as stream:
+            return path, json.load(stream)
+
+    def matched(self, inputs, settings=None):
+        reply = self.call("video.audio.match-mix@1", inputs, settings)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["video"]
+
+    def probe(self, video):
+        text = subprocess.run([FFMPEG, "-hide_banner", "-i", video], capture_output=True, text=True).stderr
+        duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+        size = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", text)
+        seconds = int(duration.group(1)) * 3600 + int(duration.group(2)) * 60 + float(duration.group(3))
+        audio = re.search(r"Audio:.*?(\d+) Hz,\s*([^,]+)", text)
+        return {"duration": seconds, "width": int(size.group(1)), "height": int(size.group(2)),
+                "layout": audio.group(2).strip() if audio else None, "has_audio": audio is not None}
+
+    def video_hash(self, video):
+        return subprocess.run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_blueprint_has_the_expected_schema_and_sane_ranges(self):
+        path, data = self.blueprint(self.reference)
+        self.assertEqual(os.path.basename(path), "sound-blueprint.json")
+        self.assertEqual(data["kind"], "sound-blueprint")
+        self.assertEqual(data["version"], 1)
+        loud = data["loudness"]
+        for key in ("lufs", "true_peak_db", "lra", "rms_db", "crest_db"):
+            self.assertIn(key, loud)
+            self.assertIsInstance(loud[key], (int, float), key)
+        self.assertTrue(-70 < loud["lufs"] < 0, loud)
+        self.assertTrue(-70 < loud["rms_db"] < 0, loud)
+        self.assertLessEqual(loud["true_peak_db"], 3)
+        self.assertGreaterEqual(loud["crest_db"], 0)
+        self.assertGreaterEqual(loud["lra"], 0)
+        spec = data["spectrum"]
+        for key in ("low_db", "mid_db", "high_db", "tilt_db"):
+            self.assertTrue(-121 <= spec[key] <= 6, (key, spec[key]))
+        self.assertAlmostEqual(spec["tilt_db"], spec["high_db"] - spec["low_db"], places=2)
+        pace = data["pacing"]
+        self.assertGreater(pace["silence_segments"], 0)
+        self.assertTrue(0 < pace["silence_ratio"] < 1)
+        self.assertAlmostEqual(pace["silence_ratio"] + pace["active_ratio"], 1.0, places=3)
+        self.assertGreater(pace["average_pause_seconds"], 0.2)
+        self.assertIn(pace["style"], ("continuous", "steady", "paced", "sparse"))
+        self.assertEqual(data["stereo"]["channels"], 1)
+        self.assertEqual(data["stereo"]["layout"], "mono")
+        for key in ("loudness_class", "tone", "dynamics", "pacing"):
+            self.assertIsInstance(data["profile"][key], str)
+
+    def test_blueprint_tells_a_warm_loud_mix_from_a_bright_quiet_one(self):
+        _, warm = self.blueprint(self.reference)
+        _, bright = self.blueprint(self.source)
+        self.assertGreater(warm["loudness"]["lufs"], bright["loudness"]["lufs"] + 3)
+        self.assertGreater(warm["spectrum"]["low_db"] - warm["spectrum"]["high_db"],
+                           bright["spectrum"]["low_db"] - bright["spectrum"]["high_db"] + 6)
+        self.assertEqual(warm["profile"]["tone"], "warm")
+        self.assertEqual(bright["profile"]["tone"], "bright")
+
+    def test_match_moves_loudness_and_tone_toward_the_reference(self):
+        _, before = self.blueprint(self.source)
+        _, want = self.blueprint(self.reference)
+        out = self.matched({"video": self.source, "reference": self.reference})
+        _, after = self.blueprint(out["path"])
+        self.assertLess(abs(after["loudness"]["lufs"] - want["loudness"]["lufs"]),
+                        0.5 * abs(before["loudness"]["lufs"] - want["loudness"]["lufs"]))
+        gap = lambda d: (d["spectrum"]["low_db"] - d["spectrum"]["high_db"])
+        self.assertLess(abs(gap(after) - gap(want)), abs(gap(before) - gap(want)) - 6)
+        self.assertLessEqual(after["loudness"]["true_peak_db"], 0.0)
+
+    def test_strength_scales_how_far_the_mix_moves(self):
+        _, before = self.blueprint(self.source)
+        _, want = self.blueprint(self.reference)
+        zero = self.matched({"video": self.source, "reference": self.reference}, {"strength": 0})
+        full = self.matched({"video": self.source, "reference": self.reference}, {"strength": 1})
+        _, unchanged = self.blueprint(zero["path"])
+        _, moved = self.blueprint(full["path"])
+        self.assertLess(abs(unchanged["loudness"]["lufs"] - before["loudness"]["lufs"]), 0.2)
+        self.assertLess(abs(unchanged["spectrum"]["tilt_db"] - before["spectrum"]["tilt_db"]), 0.2)
+        self.assertLess(abs(moved["loudness"]["lufs"] - want["loudness"]["lufs"]),
+                        abs(before["loudness"]["lufs"] - want["loudness"]["lufs"]) * 0.4)
+
+    def test_match_accepts_a_saved_blueprint(self):
+        path, _ = self.blueprint(self.reference)
+        by_video = self.matched({"video": self.source, "reference": self.reference})
+        by_input = self.matched({"video": self.source, "blueprint": path})
+        by_reference = self.matched({"video": self.source, "reference": path})
+        _, a = self.blueprint(by_video["path"])
+        for other in (by_input, by_reference):
+            _, b = self.blueprint(other["path"])
+            self.assertAlmostEqual(a["loudness"]["lufs"], b["loudness"]["lufs"], delta=0.2)
+            self.assertAlmostEqual(a["spectrum"]["tilt_db"], b["spectrum"]["tilt_db"], delta=0.3)
+
+    def test_match_keeps_the_picture_duration_and_size(self):
+        out = self.matched({"video": self.source, "reference": self.reference})
+        before, after = self.probe(self.source), self.probe(out["path"])
+        self.assertEqual((before["width"], before["height"]), (after["width"], after["height"]))
+        self.assertAlmostEqual(before["duration"], after["duration"], delta=0.1)
+        self.assertEqual(self.video_hash(self.source), self.video_hash(out["path"]))
+        self.assertTrue(after["has_audio"])
+        self.assertAlmostEqual(out["props"]["duration"], before["duration"], delta=0.1)
+
+    def test_missing_audio_is_reported_clearly(self):
+        for capability, inputs in (
+            ("video.analyze.sound-blueprint@1", {"video": self.silent}),
+            ("video.audio.match-mix@1", {"video": self.silent, "reference": self.reference}),
+            ("video.audio.match-mix@1", {"video": self.source, "reference": self.silent}),
+        ):
+            reply = self.call(capability, inputs)
+            self.assertIn("error", reply, reply)
+            self.assertEqual(reply["error"]["data"]["code"], "video.sound-no-audio", reply)
+            self.assertIn("no audio stream", reply["error"]["message"])
+        reply = self.call("video.audio.match-mix@1", {"video": self.source})
+        self.assertEqual(reply["error"]["data"]["code"], "video.sound-reference-missing", reply)
+
+    def test_mono_and_stereo_inputs_keep_their_layout(self):
+        _, mono = self.blueprint(self.mono)
+        _, stereo = self.blueprint(self.stereo)
+        self.assertEqual(mono["stereo"]["layout"], "mono")
+        self.assertIsNone(mono["stereo"]["correlation"])
+        self.assertEqual(stereo["stereo"]["layout"], "stereo")
+        self.assertEqual(stereo["stereo"]["channels"], 2)
+        self.assertTrue(-1 <= stereo["stereo"]["correlation"] <= 1)
+        self.assertLess(stereo["stereo"]["correlation"], 0.5)
+        self.assertIsNotNone(stereo["stereo"]["side_to_mid_db"])
+        for video in (self.mono, self.stereo):
+            out = self.matched({"video": video, "reference": self.reference})
+            self.assertEqual(self.probe(out["path"])["layout"], self.probe(video)["layout"])
+
+    def test_blueprint_is_repeatable(self):
+        first, _ = self.blueprint(self.stereo)
+        second, _ = self.blueprint(self.stereo)
+        self.assertTrue(filecmp.cmp(first, second, shallow=False))
 
 if __name__ == "__main__":
     unittest.main()

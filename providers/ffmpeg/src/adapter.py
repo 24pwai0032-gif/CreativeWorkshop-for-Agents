@@ -26,6 +26,7 @@ import camera  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import sound_mix  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
@@ -3128,6 +3129,91 @@ def video_timeline_speed_ramp(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _sound_video_info(path, role):
+    if not os.path.isfile(path):
+        raise Stop("video.sound-missing", f"The {role} file does not exist", "Choose an existing video file")
+    info = _probe(path)
+    if not info["has_audio"]:
+        raise Stop("video.sound-no-audio", f"The {role} video has no audio stream",
+                   "Choose a video that has sound, or add sound to it first")
+    return info
+
+
+def video_analyze_sound_blueprint(inp, s, out_dir):
+    info = _sound_video_info(inp, "input")
+    blueprint = sound_mix.analyze(FFMPEG, inp, info)
+    path = os.path.join(out_dir, "sound-blueprint.json")
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(blueprint, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    props = {
+        "lufs": blueprint["loudness"]["lufs"],
+        "true_peak_db": blueprint["loudness"]["true_peak_db"],
+        "tone": blueprint["profile"]["tone"],
+        "loudness_class": blueprint["profile"]["loudness_class"],
+        "pacing": blueprint["pacing"]["style"],
+    }
+    return {"blueprint": {"path": path, "format": "json", "props": props}}
+
+
+def _sound_reference(reference, blueprint):
+    """Pick the reference profile: a saved blueprint wins when it is one, otherwise the reference video."""
+    if blueprint:
+        try:
+            return sound_mix.read_blueprint(blueprint)
+        except Exception:
+            if not reference:
+                raise Stop("video.sound-blueprint-invalid", "The blueprint is not a sound blueprint",
+                           "Supply the JSON written by video.analyze.sound-blueprint") from None
+    if not reference:
+        raise Stop("video.sound-reference-missing", "No reference video or sound blueprint was given",
+                   "Supply a reference video, or a sound blueprint from video.analyze.sound-blueprint")
+    try:
+        return sound_mix.read_blueprint(reference)
+    except Exception:
+        pass
+    info = _sound_video_info(reference, "reference")
+    return sound_mix.analyze(FFMPEG, reference, info)
+
+
+def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
+    strength = max(0.0, min(1.0, float(s.get("strength", 0.85))))
+    info = _sound_video_info(inp, "source")
+    if not info["has_video"]:
+        raise Stop("video.missing-picture", "No picture found in the source", "Choose a video")
+    target = _sound_reference(reference, blueprint)
+    source = sound_mix.analyze(FFMPEG, inp, info)
+    move = sound_mix.plan(source, target, strength)
+    fmt = {"vp8": "webm", "vp9": "webm", "prores": "mov"}.get(info["video_codec"], "mp4")
+    out = os.path.join(out_dir, f"matched-mix.{fmt}")
+    picture = ["-c:v", "copy"] if fmt != "mp4" or info["video_codec"] in ("h264", "hevc", "mpeg4", "av1") else \
+        ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    flags = ["-movflags", "+faststart"] if fmt != "webm" else []
+    audio_codec = ["-c:a", "libopus", "-b:a", "192k"] if fmt == "webm" else ["-c:a", "aac", "-b:a", "192k"]
+    channels = int(info.get("channels") or 2)
+    if strength == 0.0:
+        args = ["-i", inp, "-map", "0:v:0", "-map", "0:a:0"] + picture + ["-c:a", "copy"] + flags + [out]
+    else:
+        # Tone shaping changes loudness too, so measure the shaped sound before setting the final gain.
+        shaped = os.path.join(out_dir, "shaped.wav")
+        tone = sound_mix.eq_filters(move["eq_db"])
+        _run(["-i", inp, "-map", "0:a:0"] + (["-af", ",".join(tone)] if tone else [])
+             + ["-c:a", "pcm_f32le", shaped], even_frame=False)
+        shaped_lufs = sound_mix.loudness(FFMPEG, shaped)["lufs"]
+        move = sound_mix.plan(source, target, strength, shaped_lufs)
+        chain = sound_mix.process_filters(move, float(info["duration"] or 0.0))
+        args = ["-i", inp, "-map", "0:v:0", "-map", "0:a:0", "-af", chain] + picture + audio_codec + \
+            ["-ac", str(channels)] + flags + [out]
+    _run(args, even_frame=False)
+    result = _video_out(out, fmt)
+    result["props"].update({
+        "strength": strength,
+        "gain_db": move["gain_db"],
+        "eq_db": move["eq_db"],
+    })
+    return {"video": result}
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -3165,11 +3251,13 @@ HANDLERS = {
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
     "video.analyze.review-flags": ("video", video_analyze_review_flags),
     "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
+    "video.analyze.sound-blueprint": ("video", video_analyze_sound_blueprint),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
     "video.audio.mix-in": ("video", video_audio_mix_in),
     "video.audio.mute": ("video", video_audio_mute),
     "video.audio.replace": ("video", video_audio_replace),
+    "video.audio.match-mix": ("video", video_audio_match_mix),
     "video.color.adjust": ("video", video_color_adjust),
     "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
