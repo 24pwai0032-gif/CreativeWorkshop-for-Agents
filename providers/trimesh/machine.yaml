@@ -13,6 +13,9 @@ upstream:
     - repo: https://github.com/pyvista/fast-simplification
       version: "0.2.0"
       license: MIT
+    - repo: https://github.com/elalish/manifold
+      version: "4.0.0"
+      license: Apache-2.0
 integration: library
 
 runtime:
@@ -27,6 +30,7 @@ bindings:
   - 3d.analyze.inspect@1
   - 3d.analyze.measure@1
   - 3d.format.convert@1
+  - 3d.mesh.boolean@1
   - 3d.mesh.decimate@1
   - 3d.mesh.repair@1
   - 3d.mesh.transform@1

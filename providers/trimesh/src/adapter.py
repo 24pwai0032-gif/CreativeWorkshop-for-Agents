@@ -5,6 +5,7 @@ import os
 import sys
 
 import fast_simplification
+import manifold3d
 import numpy as np
 import trimesh
 
@@ -426,10 +427,74 @@ def image_convert_relief(inp, s, out_dir):
     return made
 
 
+def _offset(value):
+    try:
+        place = [float(part) for part in str(value).split(",")]
+    except ValueError:
+        place = []
+    if len(place) != 3 or not all(map(math.isfinite, place)):
+        raise ValueError(f"move must be three numbers x,y,z such as 0,0,10, not {value!r}")
+    return place
+
+
+def _solid(path, name, filename, scale=1.0, move=(0.0, 0.0, 0.0)):
+    """The model as a closed solid whose corners carry their colour, so that cut edges are coloured too."""
+    mesh = _load_mesh(path)
+    painted = mesh.visual.kind is not None
+    if mesh.visual.kind == "texture":
+        mesh.visual = mesh.visual.to_color()
+    shape = _welded(mesh)
+    if not (shape.is_watertight and shape.is_winding_consistent):
+        raise ValueError(f"{filename}: the {name} model is not a closed solid, so it has no inside to join or cut. "
+                         "Run 3d.mesh.repair on it first")
+    faces = np.asarray(mesh.faces)
+    if shape.volume < 0:        # written inside out
+        faces = faces[:, ::-1]
+    corners = np.hstack([np.asarray(mesh.vertices, float) * scale + move, mesh.visual.vertex_colors / 255.0])
+    data = manifold3d.Mesh64(vert_properties=np.ascontiguousarray(corners, np.float64),
+                             tri_verts=np.ascontiguousarray(faces, np.uint64))
+    data.merge()                # a texture or shading seam repeats corners; it is not a gap
+    solid = manifold3d.Manifold(data)
+    if solid.status() != manifold3d.Error.NoError or solid.is_empty():
+        raise ValueError(f"{filename}: the {name} model is not a clean solid. Run 3d.mesh.repair on it first")
+    return solid, painted
+
+
+def mesh_boolean(inp, s, out_dir, tool):
+    names = s.get("_input_names") or [os.path.basename(inp), os.path.basename(tool)]
+    first, first_has_color = _solid(inp, "first", names[0])
+    second, second_has_color = _solid(tool, "second", names[1], float(s.get("scale", 1)),
+                                     _offset(s.get("move", "0,0,0")))
+    operation = str(s.get("operation", "join"))
+    solid = {"join": first.__add__, "cut": first.__sub__, "overlap": first.__xor__}[operation](second)
+    if solid.is_empty():
+        raise ValueError("the second model covers the whole first model, so nothing is left. Make it smaller or move it"
+                         if operation == "cut" else
+                         "the two models do not overlap. Move the second one with 'move', and check that both use the "
+                         "same units")
+    if operation == "join" and sum(part.volume() > 0 for part in solid.decompose()) > 1:
+        raise ValueError("the result has separate parts. Move the second model so it joins the first")
+    data = solid.to_mesh64()
+    corners = np.asarray(data.vert_properties)
+    result = trimesh.Trimesh(corners[:, :3], np.asarray(data.tri_verts, np.int64), process=False)
+    if first_has_color or second_has_color:
+        result.visual.vertex_colors = np.rint(np.clip(corners[:, 3:7], 0, 1) * 255).astype(np.uint8)
+    else:
+        # Manifold duplicates corners at operand boundaries for per-vertex properties.
+        # Plain meshes have no colour seam to preserve. Share the indices before writing.
+        result.merge_vertices()
+    made = _export_mesh(result, out_dir, str(s.get("format", "glb")))
+    made["mesh"]["props"]["volume"] = round(float(solid.volume()), 6)
+    # Say so when the second model had no effect: a cut that misses returns the first model as it was.
+    made["mesh"]["props"]["models_touch"] = not (first ^ second).is_empty()
+    return made
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
     "3d.format.convert": format_convert,
+    "3d.mesh.boolean": mesh_boolean,
     "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.transform": mesh_transform,
@@ -441,9 +506,10 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
-    source = params["inputs"].get("mesh") or params["inputs"]["image"]
-    return {"outputs": HANDLERS[cap](source["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+    port = "image" if cap.startswith("image.") else "mesh"
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != port}
+    return {"outputs": HANDLERS[cap](params["inputs"][port]["path"],
+                                     params.get("settings") or {}, params["output_dir"], **others)}
 
 
 def describe(_params):
