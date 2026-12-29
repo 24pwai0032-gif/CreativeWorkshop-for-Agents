@@ -75,6 +75,7 @@ CAPABILITY_FIXTURES = {
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "font.merge.combine": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
+    "3d.uv.unwrap": {"painting": os.path.join(ROOT, "conformance", "fixtures", "image", "codes.png")},
     "image.composite.panorama": {"following": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-right.jpg")},
     "animation.sprite.unpack": {"atlas": os.path.join(ROOT, "conformance", "fixtures", "data", "sprites.json")},
     "document.pdf.mail-merge": {"data": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv")},
