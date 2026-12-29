@@ -87,6 +87,21 @@ class SvgValidateTests(unittest.TestCase):
         self.assertIn("svg.invalid-path", codes)
         self.assertIn("svg.invalid-transform", codes)
 
+    def path_issues(self, d):
+        report = self.invoke(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50"><path d="{d}"/></svg>')
+        return [i["message"] for i in report["issues"]]
+
+    def test_compact_arc_flags_are_valid(self):
+        for d in ("M0 0a1 1 0 0 1 10 10", "M0 0a1 1 0 01 10 10", "M0 0a1 1 0 0110 10", "M0 0a1 1 0 01.5.5",
+                  "M0 0A1,1,0,1,0-5-5 1 1 0 00 3 3z", "M1e1-2.5L3 4.5.5.5"):
+            with self.subTest(d=d):
+                self.assertEqual(self.path_issues(d), [])
+
+    def test_broken_arcs_are_reported(self):
+        for d in ("M0 0a1 1 0 2 1 10 10", "M0 0a1 1 0 0 1 10", "M0 0a1 1 0 01"):
+            with self.subTest(d=d):
+                self.assertEqual(len(self.path_issues(d)), 1)
+
     def test_security_checks_toggle(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50"><script>alert(1)</script><rect onclick="x()"/><a href="javascript:void(0)"/></svg>'
         flagged = self.invoke(svg, {"check_security": True})

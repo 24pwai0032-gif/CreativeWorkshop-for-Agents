@@ -9,6 +9,8 @@ SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 
 _NUM_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_FLAG_RE = re.compile(r"[01]")
+_SEPARATOR_RE = re.compile(r"[\s,]*")
 _URL_REF_RE = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)['\"]?\s*\)")
 _TRANSFORM_FUNC_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 _PATH_CMD_PARAMS = {
@@ -62,32 +64,32 @@ def _check_path_data(d_text):
     text = (d_text or "").strip()
     if not text:
         return None
-    tokens = re.findall(r"[a-zA-Z]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", text)
-    if not tokens:
-        return "path data contains no valid commands"
-    # Check for unexpected characters outside commands, numbers, whitespace, commas
-    cleaned = re.sub(r"[a-zA-Z0-9.+\-,\s]", "", text)
-    if cleaned:
-        return f"path data contains unexpected characters: {cleaned[:10]!r}"
-    if tokens[0] not in ("M", "m"):
-        return f"path data must start with M or m, got {tokens[0]!r}"
-    i = 0
-    while i < len(tokens):
-        cmd = tokens[i]
+    if text[0] not in "Mm":
+        return f"path data must start with M or m, got {text[0]!r}"
+    pos = 0
+    while pos < len(text):
+        cmd = text[pos]
         if cmd not in _PATH_CMD_PARAMS:
-            return f"unknown path command {cmd!r}"
+            kind = "unknown path command" if cmd.isalpha() else "path data contains unexpected characters:"
+            return f"{kind} {cmd!r}"
         need = _PATH_CMD_PARAMS[cmd]
-        i += 1
         nums = 0
-        while i < len(tokens) and not tokens[i].isalpha():
+        pos = _SEPARATOR_RE.match(text, pos + 1).end()
+        while pos < len(text) and not text[pos].isalpha():
+            # The two arc flags are one digit each and may touch the next number, as in "a1 1 0 01.5.5".
+            flag = cmd in "Aa" and nums % 7 in (3, 4)
+            found = (_FLAG_RE if flag else _NUM_RE).match(text, pos)
+            if not found:
+                if flag:
+                    return f"path command {cmd!r} needs arc flags of 0 or 1, got {text[pos]!r}"
+                return f"path data contains unexpected characters: {text[pos:pos + 10]!r}"
             nums += 1
-            i += 1
+            pos = _SEPARATOR_RE.match(text, found.end()).end()
         if need == 0:
             if nums > 0:
                 return f"path command {cmd!r} takes no parameters, got {nums}"
-        else:
-            if nums == 0 or (nums % need) != 0:
-                return f"path command {cmd!r} expects a multiple of {need} numbers, got {nums}"
+        elif nums == 0 or nums % need != 0:
+            return f"path command {cmd!r} expects a multiple of {need} numbers, got {nums}"
     return None
 
 
