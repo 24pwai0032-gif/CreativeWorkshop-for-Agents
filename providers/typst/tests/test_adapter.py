@@ -1,4 +1,5 @@
 """Provider tests for Typst adapter."""
+import base64
 import io
 import json
 import os
@@ -513,6 +514,30 @@ class FillDesignTests(unittest.TestCase):
         two = text.replace("{}", 'opacity="0"').replace("{n}</text>", '{n}<tspan x="10" y="70">{r}</tspan></text>')
         self.assertEqual(self.fill(two, "n,r\nMia,Guest")[1]["texts_made_smaller"], 0)
 
+    def test_thin_and_very_long_words(self):
+        thin = 'font-family="Montserrat, DejaVu Sans" font-weight="100"'
+        files, props = self.fill(f'<text x="20" y="60" font-size="8" {thin}>{{n}}</text>', "n\n" + "il " * 22, width=1000)
+        self.assertNotIn("warnings", props)
+        self.assertLessEqual(self.ink(next(iter(files.values())))[2], 985)
+        files, props = self.fill('<text x="10" y="60" font-size="60">{n}</text>', "n\n" + "x" * 150)
+        self.assertIn("no room", props["warnings"][0])
+        top, bottom = (self.ink(next(iter(files.values())))[side] for side in (1, 3))
+        self.assertLess(bottom - top, 12)                   # as small as allowed
+
+    def test_two_boxes_of_one_name(self):
+        text = "".join(f'<rect id="{{n}} box{more}" x="10" y="{y}" width="{wide}" height="40" opacity="0"/>'
+                       f'<text x="10" y="{y + 30}" font-size="24">{{n}}</text>' for more, y, wide in (("", 5, 60), ("_2", 55, 100)))
+        files, props = self.fill(text, "n\nMaximiliane")
+        self.assertEqual(props["texts_made_smaller"], 2)
+        for y, wide in ((0, 70), (50, 110)):
+            self.assertAlmostEqual(self.ink(files["Maximiliane.png"].crop((0, y, 200, y + 50)))[2], wide, delta=3)
+
+    def test_words_that_look_like_a_picture_and_damaged_pictures(self):
+        good = "data:image/png;base64," + base64.b64encode(self.saved(Image.new("RGB", (4, 4), "red"))).decode()
+        for link, colour in ((good, (255, 0, 0)), ("data:image/png;base64,iVBOR", (255, 255, 255)), ("data:image/png;base64,*", (255, 255, 255))):
+            files, _ = self.fill(f'<image href="{link}" width="200" height="100"/><text y="-9">{{n}}</text>', "n\npicture-9.png")
+            self.assertEqual(files["picture-9.png.png"].getpixel((100, 50)), colour)
+
     def test_equal_texts_in_different_places_are_measured_apart(self):
         text = '<text x="10" y="40" font-size="16">{n}</text>'
         files, props = self.fill(f'<g>{text}</g><g transform="translate(90 40)">{text}</g>', "n\nMaria Magdalena")
@@ -601,6 +626,8 @@ class FillDesignTests(unittest.TestCase):
             files, props = self.fill(named, "n\na")
             self.assertNotIn("warnings", props)
             self.assertEqual(files["a.png"].tobytes(), bold["a.png"].tobytes())
+        kept, _ = self.fill(text.format("serif", 'style="font-weight:700;font-family:DejaVuSansMono"'), "n\na")
+        self.assertEqual(kept["a.png"].tobytes(), bold["a.png"].tobytes())
         if "Liberation Sans" in typst.Fonts().families():
             for name in ("ArialMT", "Arial-BoldMT", "Arial-BoldItalicMT", "TimesNewRomanPS-BoldMT"):
                 self.assertNotIn("warnings", self.fill(text.format(name, 'class="a"'), "n\na")[1], name)

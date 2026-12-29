@@ -47,6 +47,7 @@ def _plain(name):
 def read_rows(text):
     """The list as (headings, rows), each row a dictionary with the plain headings."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    csv.field_size_limit(10_000_000)
     text = re.sub("^sep=.\n", "", text)                # Excel's note about the sign between the cells
     text = re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", " ", text)
     first = re.sub(r'"[^"]*"', "", text).split("\n", 1)[0]
@@ -183,8 +184,9 @@ class Design:
         self.width, self.height = sides
         if not (self.width > 0 and self.height > 0 and math.isfinite(self.width * self.height)):
             raise ValueError("the design does not say how large it is. Give the svg a width and a height")
+        inner = {text for child in self.root for svg in child.iter(SVG + "svg") for text in svg.iter(SVG + "text")}
         for text in self.root.iter(SVG + "text"):
-            for element in text.iter():
+            for element in text.iter() if text not in inner else ():
                 for name, side in (("x", self.width if len(view) != 4 else view[2]), ("y", self.height if len(view) != 4 else view[3])):
                     if re.fullmatch(r"\s*[-+.\d]+%\s*", element.get(name, "")):
                         element.set(name, f"{float(element.get(name).strip()[:-1]) / 100 * side:.10g}")
@@ -222,7 +224,7 @@ class Design:
             if kind.removesuffix(slanted) not in WEIGHTS:
                 name, kind, slanted = family, "", ""
             name = re.sub(r"(PS)?(MT)?$", "", name)
-            return name, str(WEIGHTS.get(kind.removesuffix(slanted), "")), slanted
+            return name, str(WEIGHTS[kind.removesuffix(slanted)]) if kind else "", slanted
 
         def better(families):
             """(installed name, weight, slant): the last two only where the name of the font has them."""
@@ -449,7 +451,7 @@ def _reach(printer, pages, design):
     for start in range(0, len(pages), AT_ONCE):
         for data in printer.make(pages[start:start + AT_ONCE], (3 * design.width, 3 * design.height), ppi, clear=True):
             with Image.open(io.BytesIO(data)) as image:
-                box = image.convert("RGBA").getchannel("A").point(lambda value: 255 * (value > 40)).getbbox()
+                box = image.convert("RGBA").getchannel("A").point(lambda value: 255 * (value > 8)).getbbox()
                 wide, tall = image.width / 3, image.height / 3
             boxes.append(box and (box[0] / wide - 1, box[1] / tall - 1, box[2] / wide - 1, box[3] / tall - 1))
     return boxes
@@ -514,15 +516,13 @@ def _fit(printer, design, pages, box_of):
                                and box[2] <= limit[2] + near and box[3] <= limit[3] + near)
 
     page = (0.02, 0, 0.98, 1)
-    limits = [box_of.get(key[0]) or page for key, _ in jobs]
+    limits = [page] * len(jobs)
     if box_of:
         for index, letters in enumerate(look(jobs)):
-            box = limits[index]
-            if box is not page and letters:
-                if letters[0] > box[2] or letters[2] < box[0] or letters[1] > box[3] or letters[3] < box[1]:
-                    limits[index] = page                # another text with the same heading, somewhere else
-                else:                                   # further lines below the box
+            for box in box_of.get(jobs[index][0][0], ()) if letters else ():
+                if letters[0] <= box[2] and letters[2] >= box[0] and letters[1] <= box[3] and letters[3] >= box[1]:
                     limits[index] = (box[0], min(box[1], letters[1]), box[2], max(box[3], letters[3]))
+                    break                               # further lines can be below the box
     over = [each for each in zip(jobs, limits, look(jobs, [1] * len(jobs))) if not inside(each[2], each[1])]
     # Where even two letters stand out, as by design, longer words may stand out as far.
     over = [(job, both(limit, letters) if limit[0] == page[0] and limit[2] == page[2] else limit, box)
@@ -532,10 +532,16 @@ def _fit(printer, design, pages, box_of):
         return 0, notes
     todo, full = [job for job, *_ in over], [box for *_, box in over]
     over = [(job, limit) for job, limit, _ in over]
-    least = look(todo, [SMALLEST] * len(todo))
-    bounds = []
+    # Thin letters can be too faint to see at the smallest size: then measure a larger one.
+    small, least = [SMALLEST] * len(todo), look(todo, [SMALLEST] * len(todo))
+    for size in (0.4, 0.6, 0.8):
+        faint = [index for index, box in enumerate(least) if box is None]
+        for index, box in zip(faint, look([todo[index] for index in faint], [size] * len(faint)) if faint else ()):
+            small[index], least[index] = size, box
+    bounds, tight = [], set()
     for (key, places), (_, limit), box in zip(todo, over, least):
         if not inside(box, limit):
+            tight.add(len(bounds))
             words = " ".join("".join(places[0][2].itertext()).split())
             notes.append(f"Row {places[0][0]}: there is no room for {words[:60]!r}")
             limit = both(limit, box)
@@ -543,11 +549,13 @@ def _fit(printer, design, pages, box_of):
 
     def fitting(index, size, box):
         """The size that just fits. Each side moves evenly with the size, so this one and the smallest tell it."""
+        if index in tight or least[index] is None:
+            return SMALLEST
         best = size
         for side, sign in enumerate((-1, -1, 1, 1)):
-            small, large, limit = least[index][side], box[side], bounds[index][side]
-            if sign * (large - limit) > 0 and sign * (large - small) > 1e-9:
-                best = min(best, SMALLEST + (size - SMALLEST) * (limit - small) / (large - small))
+            near_end, large, limit = least[index][side], box[side], bounds[index][side]
+            if sign * (large - limit) > 0 and sign * (large - near_end) > 1e-9:
+                best = min(best, small[index] + (size - small[index]) * (limit - near_end) / (large - near_end))
         return max(SMALLEST, best)
 
     sizes = [fitting(index, 1.0, box) for index, box in enumerate(full)]
@@ -557,9 +565,10 @@ def _fit(printer, design, pages, box_of):
         wrong = [(index, box) for index, box in zip(wrong, boxes) if not inside(box, bounds[index])]
         for index, box in wrong:
             sizes[index] = max(SMALLEST, 0.995 * fitting(index, sizes[index], box))
-        wrong = [index for index, _ in wrong]
+        wrong = [index for index, _ in wrong if sizes[index] > SMALLEST]
         if not wrong:
             break
+    notes += [f"Row {todo[index][1][0][0]}: some words may still be too long" for index in wrong]
     changed = 0
     for (_, places), factor in zip(todo, sizes):
         for _, _, text in places if factor < 0.99 else ():
@@ -600,7 +609,9 @@ def write(template, text, photos, s, out_dir):
 
     def shelve(link):
         """Pictures wait in files next to the pages: a long list would hold each one a thousand times."""
-        match = re.match(r"\s*data:image/(png|jpe?g);base64,", link)
+        match = re.fullmatch(r"\s*data:image/(png|jpe?g);base64,([A-Za-z0-9+/\s]+={0,2}\s*)", link)
+        if match and len("".join(match[2].split())) % 4:
+            match = None                # damaged: it is left out, as in a browser
         return links.setdefault(link, f"picture-{len(links)}.{match[1]}") if match else link
     for element in design.root.iter(SVG + "image"):
         for name in ("href", XLINK + "href"):
@@ -646,7 +657,7 @@ def write(template, text, photos, s, out_dir):
 
     drafts = (ET.tostring(root) for _, root, _ in pages)
     weights = {name.encode(): len(link) * 3 // 4 for link, name in links.items()}
-    if weights and sum(weights[name] for page in drafts for name in re.findall(rb"picture-\d+\.\w+", page)) > MOST_BYTES:
+    if weights and sum(weights.get(name, 0) for page in drafts for name in re.findall(rb"picture-\d+\.\w+", page)) > MOST_BYTES:
         raise ValueError("all pages together would hold more than 400 MB of pictures. "
                          "Make the pictures in the design smaller, or split the list")
 
@@ -660,7 +671,9 @@ def write(template, text, photos, s, out_dir):
             box_of = {}
             if boxes:
                 shapes = [(name, shown) for element, name in boxes.items() if (shown := _only(design.root, element, solid=True))]
-                box_of = {name: box for (name, _), box in zip(shapes, _reach(printer, [shown for _, shown in shapes], design)) if box}
+                for (name, _), box in zip(shapes, _reach(printer, [shown for _, shown in shapes], design)):
+                    if box:
+                        box_of.setdefault(name, []).append(box)
             smaller, notes = _fit(printer, design, pages, box_of)
 
         def store(name, body):
