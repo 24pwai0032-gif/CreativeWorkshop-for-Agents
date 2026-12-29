@@ -80,6 +80,16 @@ class TestPiexifAdapter(unittest.TestCase):
             made.seek(1)
             self.assertGreater(made.convert("RGB").getpixel((9, 9))[1], 240)
 
+        # Some programs cut the second picture off and leave the note about it.
+        with Image.open(path) as image, open(path, "rb") as f:
+            image.seek(1)
+            cut = f.read(image.offset)
+        with open(path, "wb") as f:
+            f.write(cut)
+        out, _, _ = adapter._strip_metadata(path, self.tmp.name, True, True)
+        with Image.open(out) as made:
+            self.assertEqual(made.size, view.size)
+
     def test_a_title_keeps_the_table_of_pictures_right(self):
         """Every entry of the table has to point at one whole JPEG, wherever the old EXIF block was."""
         exif = piexif.dump({"0th": {piexif.ImageIFD.Make: "Phone"}})

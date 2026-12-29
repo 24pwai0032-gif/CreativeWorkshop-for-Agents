@@ -89,6 +89,16 @@ class Adapter(unittest.TestCase):
             with self.subTest("stereo", capability=capability):
                 self.assertIn("single-frame", self.invoke(capability, settings, stereo)["error"]["data"]["message"])
 
+        # Some programs cut the second picture off and leave the note about it.
+        with Image.open(stereo) as image, open(stereo, "rb") as f:
+            image.seek(1)
+            cut = f.read(image.offset)
+        with open(stereo, "wb") as f:
+            f.write(cut)
+        for capability in ("image.geometry.auto-orient", "image.compress.web-budget"):
+            with self.subTest("cut off", capability=capability):
+                self.assertNotIn("error", self.invoke(capability, {}, stereo))
+
         # An animation still has frames to lose.
         moving = os.path.join(self.dir, "moving.gif")
         photo.save(moving, save_all=True, append_images=[Image.new("RGB", (60, 40), "lime")])

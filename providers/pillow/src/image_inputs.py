@@ -34,7 +34,10 @@ def _several_frames(image):
     kinds = [entry["Attribute"]["MPType"] for entry in image.mpinfo.get(0xB002, ())]
     try:
         for n in range(1, image.n_frames):
-            image.seek(n)
+            try:
+                image.seek(n)
+            except (OSError, ValueError, SyntaxError, EOFError):
+                continue                    # listed, but cut off: there is nothing to lose
             smaller = image.width < width and image.height < height
             kind = kinds[n] if n < len(kinds) else "Unknown"
             if not (kind.startswith("Large Thumbnail") or kind == "Undefined" and smaller):
