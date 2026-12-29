@@ -1230,6 +1230,40 @@ class Adapter(unittest.TestCase):
         self.assertEqual(self.from_frames("image.animated.assemble", frames)["image"]["props"]["frames"], 3)
         self.assertEqual(self.from_frames("animation.sprite.pack", frames)["sprite_sheet"]["props"]["frames"], 3)
 
+    def test_zip_frames_refuse_images_with_multiple_frames_or_pages(self):
+        for fmt, extension in (("GIF", "gif"), ("TIFF", "tiff"), ("PNG", "png"), ("WEBP", "webp")):
+            data = io.BytesIO()
+            Image.new("RGB", (8, 8), "red").save(
+                data, fmt, save_all=True, append_images=[Image.new("RGB", (8, 8), "blue")], duration=100)
+            with Image.open(io.BytesIO(data.getvalue())) as image:
+                self.assertEqual(image.n_frames, 2)
+            name = f"walk/1.{extension}"
+            frames = self.frames_zip([], [(name, data.getvalue())])
+            for capability in ("image.animated.assemble", "animation.sprite.pack"):
+                with self.subTest(format=fmt, capability=capability):
+                    result = self.call({"method": "invoke", "params": {
+                        "capability": capability, "settings": {}, "inputs": {"frames": {"path": frames}},
+                        "output_dir": self.dir}})[0]
+                    self.assertIn("error", result)
+                    self.assertIn(name, result["error"]["message"])
+                    self.assertIn("single-frame", result["error"]["message"])
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "animation.gif")))
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "spritesheet.png")))
+
+    def test_zip_frames_still_accept_single_frame_gif_tiff_png_and_webp(self):
+        pictures = []
+        for fmt, extension, color in (("GIF", "gif", "red"), ("TIFF", "tiff", "blue"),
+                                       ("PNG", "png", "green"), ("WEBP", "webp", "yellow")):
+            data = io.BytesIO()
+            Image.new("RGB", (8, 8), color).save(data, fmt)
+            pictures.append((f"{len(pictures) + 1}.{extension}", data.getvalue()))
+        frames = self.frames_zip([], pictures)
+        animation = self.from_frames("image.animated.assemble", frames)["image"]
+        with Image.open(animation["path"]) as image:
+            self.assertEqual(image.n_frames, 4)
+        sheet = self.from_frames("animation.sprite.pack", frames)["sprite_sheet"]
+        self.assertEqual([entry["name"] for entry in sheet["props"]["atlas"]], [name for name, _ in pictures])
+
     def test_animations_play_at_the_requested_speed(self):
         frames = self.frames_zip([(f"{i}.png", Image.new("RGB", (8, 8), (i * 4, 0, 255 - i * 4))) for i in range(60)])
         for fmt, fps, total in (("gif", 12, 5000), ("gif", 24, 2500), ("gif", 30, 2000), ("gif", 60, 1200),

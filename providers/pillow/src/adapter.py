@@ -1396,6 +1396,9 @@ def _load_frames_from_zip(zip_path):
             if data.startswith(b"\0\5\x16\7"):  # Finder data that macOS zips beside each picture, as "._1.png"
                 continue
             with Image.open(io.BytesIO(data)) as im:
+                if _several_frames(im):
+                    raise ValueError(f"ZIP entry {name!r} must be a single-frame image to avoid losing pages, frames or views. "
+                                     "Extract its frames into separate images before packing or assembling")
                 im.load()
                 frames.append((name, _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")))
     if not frames:
