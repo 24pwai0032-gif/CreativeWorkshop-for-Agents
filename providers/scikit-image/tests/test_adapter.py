@@ -54,6 +54,54 @@ class ScikitImageTests(AdapterTestCase):
         pw = self.invoke("image.geometry.perspective@1", {"corners": "", "width": 120, "height": 80})["result"]["outputs"]["image"]
         self.assertEqual((pw["props"]["width"], pw["props"]["height"]), (120, 80))
 
+    def test_compressed_tiff_is_read_like_a_plain_one(self):
+        scene = Image.open(IMG).convert("RGB").resize((96, 64))
+        plain = os.path.join(self.tmp, "plain.tif")
+        scene.save(plain)
+
+        def made(capability, path, port="image"):
+            reply = self.invoke(capability, {}, path)
+            self.assertIn("result", reply, reply.get("error", {}).get("message"))
+            return reply["result"]["outputs"][port]
+
+        for compression in ("tiff_lzw", "tiff_adobe_deflate", "packbits", "jpeg"):
+            with self.subTest(compression=compression):
+                path = os.path.join(self.tmp, compression + ".tif")
+                scene.save(path, compression=compression)
+                for capability in ("image.filter.denoise@1", "image.filter.edge-detect@1", "image.geometry.perspective@1"):
+                    out = Image.open(made(capability, path)["path"])
+                    self.assertEqual(out.size, (96, 64))
+                    if compression != "jpeg":       # the others store every pixel exactly
+                        self.assertEqual(out.tobytes(), Image.open(made(capability, plain)["path"]).tobytes())
+                self.assertIn("sharpness_score", made("image.analyze.sharpness@1", path, "report")["props"])
+
+        # A phone holds the picture sideways and notes the turn. It is turned once, not twice.
+        for turn in (3, 6, 8):
+            with self.subTest(turn=turn):
+                paths = []
+                for name, options in (("stored", {}), ("packed", {"compression": "tiff_lzw"})):
+                    paths.append(os.path.join(self.tmp, f"{name}{turn}.tif"))
+                    scene.save(paths[-1], exif=self.turned(turn), **options)
+                stored, packed = (Image.open(made("image.filter.denoise@1", path)["path"]) for path in paths)
+                self.assertEqual(packed.size, (96, 64) if turn == 3 else (64, 96))
+                self.assertEqual(packed.tobytes(), stored.tobytes())
+
+        # Fine grays, a palette and a clear colour survive the other reader.
+        deep, loose = os.path.join(self.tmp, "deep.tif"), os.path.join(self.tmp, "loose.tif")
+        grays = Image.linear_gradient("L").resize((64, 64)).convert("I;16").point(lambda v: v * 257)
+        grays.save(deep, compression="tiff_lzw")
+        grays.save(loose)
+        self.assertEqual(Image.open(made("image.filter.denoise@1", deep)["path"]).tobytes(),
+                         Image.open(made("image.filter.denoise@1", loose)["path"]).tobytes())
+        few = os.path.join(self.tmp, "few.tif")
+        scene.quantize(16).save(few, compression="tiff_lzw")
+        self.assertEqual(Image.open(made("image.filter.denoise@1", few)["path"]).mode, "RGB")
+
+    def turned(self, orientation):
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = orientation
+        return exif
+
     def straighten(self, photo, *corners):
         return self.call(*({"method": "invoke", "params": {
             "capability": "image.geometry.perspective@1", "settings": {"corners": text},
