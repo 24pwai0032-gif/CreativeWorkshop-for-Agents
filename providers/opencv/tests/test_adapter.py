@@ -1158,4 +1158,7 @@ class BrightenFaces(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, HERE)
+    from test_repair_frames import RepairFrames  # noqa: F401
+
     unittest.main()
