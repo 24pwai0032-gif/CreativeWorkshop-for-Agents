@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Titles behind people keep the exact colours of full-range video. Blues became slightly weaker before.
+- Setup works from PowerShell 7 on Windows.
 
 ## 0.2.0 (2026-12-29)
 

@@ -410,8 +410,9 @@ class RemoveObject(unittest.TestCase):
         result, frames = self.run_on(video, box=shares, at=18 / self.FPS)
         self.assertNotIn("code", result)
         self.assertTrue(result["props"]["has_audio"])
-        for i in (0, 18, 35):
-            self.assertLess(np.abs(frames[i].astype(float) - empty[i])[where[i]].mean(), 9)
+        wrong = [np.abs(frame.astype(float) - behind)[hole].mean() for frame, behind, hole in zip(frames, empty, where, strict=True)]
+        self.assertLess(np.mean(wrong), 9)
+        self.assertLess(max(wrong), 14)
 
     def test_someone_else_in_the_shot_stays(self):
         video, _, _, box = self.shot("two.avi", path=lambda u: 60 + 130 * u, other=lambda u: 300 + 130 * u)
