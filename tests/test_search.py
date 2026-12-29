@@ -16,6 +16,8 @@ FIRST = {
     "resize a photo": "image.geometry.resize",
     "convert nef to png": "image.format.develop-raw",
     "develop raw photo": "image.format.develop-raw",
+    "certificates from a list": "design.template.render",
+    "fill a design from a csv": "design.template.render",
     "make image smaller": ("image.geometry.resize", "image.compress.optimize", "image.compress.lossy",
                            "image.web.hero-compress", "image.compress.web-budget"),
     "merge pdfs": "document.pdf.merge",
