@@ -405,13 +405,24 @@ def color_match(inp, s, out_dir, reference):
 
 def enhance_low_light(inp, s, out_dir):
     rgb, alpha = _load_rgb(inp)
-    seen = None
-    if alpha is not None and alpha.min() < 1 and alpha.any():
-        rgb = _spread(rgb, alpha)
+    if alpha is not None and not alpha.any():
+        made = _save_png(rgb, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
+        made["image"]["props"].update(changed=False, brightness_before=0.0, brightness_after=0.0)
+        return made
+    seen = hidden = None
+    if alpha is not None and alpha.min() < 1:
+        # Use nearby colours for filtering, but leave the original hidden pixels in the file.
+        if alpha.min() == 0:
+            hidden = rgb[alpha == 0]
+            rgb = _spread(rgb, alpha)
         seen = alpha > (0.5 if alpha.max() > 0.5 else 0)
     # The photo stays in its own colour space, as sRGB cannot hold all colours of a phone or a camera.
     rgb = rgb.astype(np.float32)
     result = low_light.brighten(rgb, seen, float(s.get("strength", 1)), float(s.get("clean", 0.5)))
+    if hidden is not None:
+        rgb[alpha == 0] = hidden
+        if result is not None:
+            result[alpha == 0] = hidden
     changed = result is not None and float(np.abs(result - rgb).max()) >= 0.5 / 255
     result = result if changed else rgb
     made = _save_png(result, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))

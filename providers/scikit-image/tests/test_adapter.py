@@ -443,6 +443,19 @@ class LowLightTests(AdapterTestCase):
         self.assertGreater(len(np.unique(line)), 8)
         self.assertTrue((result.max(2) >= np.round(np.clip(photo, 0, 1).max(2) * 255) / 255 - 1.01 / 255).all())
 
+    def test_hidden_colours_are_left_alone(self):
+        pixels = np.full((32, 32, 4), [32, 45, 26, 0], dtype=np.uint8) / 255
+        clear, facts, _ = self.brighten(self.save(pixels))
+        np.testing.assert_array_equal(clear, pixels)
+        self.assertFalse(facts["changed"])
+        self.assertEqual((facts["brightness_before"], facts["brightness_after"]), (0, 0))
+
+        pixels[10:20, 10:20] = (0.2, 0.2, 0.2, 1)
+        for strength in (0, 1):
+            result, facts, _ = self.brighten(self.save(pixels), strength=strength)
+            np.testing.assert_array_equal(result[:10], pixels[:10])
+            self.assertEqual(facts["changed"], bool(strength))
+
     def test_see_through_parts_profile_and_direction(self):
         dark = self.dark(3)
         alpha = np.ones((320, 480, 1))
