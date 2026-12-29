@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h1 align="center">200+ creative tools for Claude and AI agents</h1>
+<h1 align="center">300+ creative tools for Claude and AI agents</h1>
 
 <div align="center">
 
