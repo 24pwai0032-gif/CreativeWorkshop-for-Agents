@@ -517,7 +517,7 @@ class FillDesignTests(unittest.TestCase):
     def test_thin_and_very_long_words(self):
         thin = 'font-family="Montserrat, DejaVu Sans" font-weight="100"'
         files, props = self.fill(f'<text x="20" y="60" font-size="8" {thin}>{{n}}</text>', "n\n" + "il " * 22, width=1000)
-        self.assertNotIn("warnings", props)
+        self.assertNotIn("no room", str(props.get("warnings")))     # that the font is missing may be said
         self.assertLessEqual(self.ink(next(iter(files.values())))[2], 985)
         files, props = self.fill('<text x="10" y="60" font-size="60">{n}</text>', "n\n" + "x" * 150)
         self.assertIn("no room", props["warnings"][0])
