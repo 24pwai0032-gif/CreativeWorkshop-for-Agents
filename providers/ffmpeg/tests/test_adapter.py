@@ -34,6 +34,8 @@ import subtitle_sync  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+# The macOS build writes DASH but cannot read it
+DASH_READER = re.search(r"^ D\S* +dash ", subprocess.run([FFMPEG, "-hide_banner", "-demuxers"], capture_output=True, text=True).stdout, re.M)
 
 
 def face(path, start=0.0, end=4.0, size=60):
@@ -3719,11 +3721,32 @@ class PackageStreamTests(unittest.TestCase):
             return json.load(stream)
 
     def decode(self, path, fmt, audio=False):
+        if fmt == "dash" and not DASH_READER:
+            return self.decode_pieces(path, audio)
         maps = ["-map", "0:v"]
         if audio:
             maps += ["-map", "0:a"]
         return subprocess.run([FFMPEG, "-v", "error", "-xerror", "-f", fmt, "-i", path,
                                *maps, "-f", "null", "-"], capture_output=True, check=True)
+
+    def decode_pieces(self, manifest, audio):
+        """Join the pieces that the manifest lists for each version, as a player does, and decode them."""
+        folder, kinds = os.path.dirname(manifest), set()
+        for group in ET.parse(manifest).findall(".//{*}AdaptationSet"):
+            for version in group.findall("{*}Representation"):
+                names = version.find("{*}SegmentTemplate")
+                count = sum(1 + int(run.get("r", 0)) for run in names.findall(".//{*}S"))
+                first = int(names.attrib["startNumber"])
+                pieces = [names.attrib["initialization"]] + [
+                    names.attrib["media"].replace("$Number%05d$", f"{number:05d}") for number in range(first, first + count)]
+                joined = b""
+                for piece in pieces:
+                    with open(os.path.join(folder, piece.replace("$RepresentationID$", version.attrib["id"])), "rb") as stream:
+                        joined += stream.read()
+                subprocess.run([FFMPEG, "-v", "error", "-xerror", "-f", "mp4", "-i", "-", "-f", "null", "-"],
+                               input=joined, capture_output=True, check=True)
+                kinds.add(group.attrib["contentType"])
+        self.assertEqual(kinds, {"video", "audio"} if audio else {"video"})
 
     def test_hls_zip_has_master_playlist_and_segments(self):
         archive = self.render(format="hls")
