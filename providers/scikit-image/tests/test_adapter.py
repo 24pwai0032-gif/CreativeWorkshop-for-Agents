@@ -707,6 +707,159 @@ class DeblurTests(AdapterTestCase):
         self.assertIn("too large for a picture of 150 x 110", self.restored(path, size=50))
 
 
+class StraightenTests(AdapterTestCase):
+    """Scenes with a horizon, walls or lines of text, turned by a known amount, have to come back level."""
+
+    @classmethod
+    def setUpClass(cls):
+        import random
+        import numpy as np
+        sys.path.insert(0, os.path.dirname(ADAPTER))
+        import straighten
+        cls.np, cls.module = np, straighten
+        dice = random.Random(4)
+        sea = Image.new("RGB", (720, 480), (150, 190, 235))
+        pen = ImageDraw.Draw(sea)
+        pen.rectangle([0, 270, 720, 480], fill=(25, 75, 115))
+        for _ in range(30):                                  # clouds and glints: nothing in them is straight
+            x, y, r = dice.randrange(720), dice.randrange(210), dice.randrange(12, 50)
+            pen.ellipse([x - r, y - r // 2, x + r, y + r // 2], fill=(240, 240, 245))
+        for _ in range(200):
+            x, y = dice.randrange(720), dice.randrange(285, 480)
+            pen.line([(x, y), (x + dice.randrange(4, 12), y + dice.randrange(-1, 2))], fill=(90, 130, 170))
+        house = Image.new("RGB", (560, 700), (150, 190, 230))
+        pen = ImageDraw.Draw(house)
+        pen.rectangle([100, 90, 460, 700], fill=(170, 150, 130))
+        for row in range(6):
+            for column in range(4):
+                pen.rectangle([130 + column * 80, 120 + row * 95, 175 + column * 80, 185 + row * 95], fill=(40, 50, 70))
+        page = Image.new("RGB", (600, 780), (250, 248, 240))
+        pen = ImageDraw.Draw(page)
+        for line in range(28):
+            x = 60
+            while x < 500:
+                word = dice.randrange(15, 70)
+                for letter in range(x, min(x + word, 540), 7):
+                    pen.rectangle([letter, 62 + line * 24 + dice.randrange(4), letter + 4, 72 + line * 24], fill=(30, 30, 30))
+                x += word + 10
+        rings = Image.new("RGB", (500, 380), (200, 200, 200))
+        pen = ImageDraw.Draw(rings)
+        for _ in range(30):
+            x, y, r = dice.randrange(500), dice.randrange(380), dice.randrange(10, 70)
+            pen.ellipse([x - r, y - r, x + r, y + r], outline=(20, 20, 20), width=3)
+        cls.scenes = {"sea": sea, "house": house, "page": page, "rings": rings}
+
+    def leaning(self, name, degrees, **save):
+        """The scene turned counter-clockwise, cut inside its corners so that no border gives the turn away."""
+        scene = self.scenes[name]
+        wide, high = self.module._inner(*scene.size, degrees)
+        left, top = (scene.width - wide) // 2, (scene.height - high) // 2
+        path = os.path.join(self.tmp, f"{name}{degrees}.png")
+        scene.rotate(degrees, Image.Resampling.BICUBIC).crop((left + 2, top + 2, left + wide - 2, top + high - 2)).save(path, **save)
+        return path
+
+    def lean(self, path, limit=45, lines="both"):
+        return self.module.lean(self.np.asarray(Image.open(path).convert("L")) / 255, limit, lines)
+
+    def made(self, path, **settings):
+        return self.invoke("image.geometry.straighten@1", settings, path)["result"]["outputs"]["image"]
+
+    def test_the_lean_is_measured(self):
+        for name, degrees in (("sea", 0), ("sea", 0.7), ("sea", -9.4), ("house", 2.3), ("house", -14), ("house", 31),
+                              ("page", -0.7), ("page", 5), ("page", -22)):
+            with self.subTest(scene=name, degrees=degrees):
+                # A scene turned counter-clockwise leans by the same amount the other way.
+                self.assertAlmostEqual(self.lean(self.leaning(name, degrees)), -degrees, delta=0.15)
+
+    def test_a_crooked_picture_comes_back_level(self):
+        for name, degrees in (("sea", 6.5), ("house", -4)):
+            with self.subTest(scene=name):
+                path = self.leaning(name, degrees)
+                out = self.made(path)
+                self.assertAlmostEqual(out["props"]["turned"], -degrees, delta=0.15)
+                self.assertTrue(out["props"]["lines_found"])
+                self.assertNotIn("warnings", out["props"])
+                self.assertAlmostEqual(self.lean(out["path"]), 0, delta=0.15)
+                # Turned back, it is the middle of the scene again.
+                level = Image.open(out["path"])
+                scene = self.scenes[name]
+                left, top = (scene.width - level.width) // 2, (scene.height - level.height) // 2
+                middle = scene.crop((left, top, left + level.width, top + level.height))
+                off = ImageStat.Stat(ImageChops.difference(level.convert("RGB"), middle)).mean
+                before = ImageStat.Stat(ImageChops.difference(Image.open(path).resize(level.size), middle)).mean
+                self.assertLess(max(off), 6)
+                self.assertLess(max(off), max(before) / 3)
+
+    def test_what_happens_to_the_corners(self):
+        path = self.leaning("house", -4)
+        size = Image.open(path).size
+        cut, mirrored, clear = (Image.open(self.made(path, corners=corners)["path"]) for corners in ("crop", "mirror", "transparent"))
+        self.assertEqual(cut.size, self.module._inner(*size, 4))
+        self.assertAlmostEqual(cut.width / cut.height, size[0] / size[1], delta=0.01)
+        self.assertEqual((cut.mode, mirrored.mode, mirrored.size), ("RGB", "RGB", size))
+        for picture in (cut, mirrored):                      # sky in every corner, nothing dark mixed in
+            for x, y in ((0, 0), (picture.width - 1, 0), (0, picture.height - 1)):
+                self.assertTrue(all(abs(got - sky) <= 3 for got, sky in zip(picture.getpixel((x, y)), (150, 190, 230))), (x, y))
+        self.assertEqual(clear.mode, "RGBA")
+        self.assertGreater(clear.width, size[0])
+        self.assertGreater(clear.height, size[1])
+        opacity = clear.getchannel("A")
+        self.assertEqual([opacity.getpixel(at) for at in ((0, 0), (clear.width - 1, 0), (clear.width // 2, clear.height // 2))], [0, 0, 255])
+
+    def test_a_picture_without_lines_stays_as_it_is(self):
+        noise = os.path.join(self.tmp, "noise.png")
+        Image.effect_noise((400, 300), 60).convert("RGB").save(noise)
+        rings = os.path.join(self.tmp, "rings.png")
+        self.scenes["rings"].save(rings)
+        tiny = os.path.join(self.tmp, "tiny.png")
+        Image.new("RGB", (3, 2), (10, 200, 90)).save(tiny)
+        for path in (noise, rings, tiny):
+            with self.subTest(path=os.path.basename(path)):
+                out = self.made(path)
+                self.assertEqual((out["props"]["turned"], out["props"]["lines_found"]), (0, False))
+                self.assertIn("left as it is", out["props"]["warnings"][0])
+                self.assertEqual(Image.open(out["path"]).tobytes(), Image.open(path).tobytes())
+
+    def test_a_lean_beyond_the_limit_is_part_of_the_picture(self):
+        path = self.leaning("house", 20)
+        self.assertIsNone(self.lean(path, limit=10))
+        self.assertAlmostEqual(self.lean(path, limit=25), -20, delta=0.15)
+        self.assertAlmostEqual(self.lean(path, limit=20), -20, delta=0.15)
+        kept = self.made(path, max_tilt=10)
+        self.assertEqual((kept["props"]["turned"], Image.open(kept["path"]).size), (0, Image.open(path).size))
+
+    def test_level_and_upright_lines_can_be_chosen(self):
+        # A fence seen from the side: the rails run down to the right, the posts stand straight.
+        fence = Image.new("RGB", (640, 420), (190, 205, 190))
+        pen = ImageDraw.Draw(fence)
+        for y in (90, 180, 270):
+            pen.polygon([(0, y), (640, y + 45), (640, y + 57), (0, y + 12)], fill=(90, 60, 40))
+        for x in range(50, 640, 110):
+            pen.rectangle([x, 40, x + 14, 400], fill=(70, 45, 30))
+        path = os.path.join(self.tmp, "fence.png")
+        fence.save(path)
+        slope = math.degrees(math.atan(45 / 640))
+        self.assertAlmostEqual(self.lean(path, lines="level"), slope, delta=0.15)
+        self.assertAlmostEqual(self.lean(path, lines="upright"), 0, delta=0.15)
+        self.assertAlmostEqual(self.made(path, lines="level")["props"]["turned"], slope, delta=0.15)
+        self.assertEqual(self.made(path, lines="upright")["props"]["turned"], 0)
+
+    def test_transparency_profile_and_print_size_stay(self):
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        path = self.leaning("house", 5, icc_profile=icc, dpi=(300, 300))
+        cutout = Image.open(path).convert("RGBA")
+        cutout.putalpha(Image.linear_gradient("L").resize(cutout.size))
+        cutout.save(path, icc_profile=icc, dpi=(300, 300))
+        out = Image.open(self.made(path, corners="mirror")["path"])
+        self.assertEqual((out.mode, out.size, out.info["icc_profile"]), ("RGBA", cutout.size, icc))
+        self.assertAlmostEqual(out.info["dpi"][0], 300, delta=0.01)
+        low, high = out.getchannel("A").getextrema()
+        self.assertLess(low, 20)
+        self.assertGreater(high, 235)
+        # The hidden colour of clear pixels never shows: the sky stays sky where it is nearly transparent.
+        self.assertTrue(all(abs(got - sky) <= 3 for got, sky in zip(out.getpixel((5, 5))[:3], (150, 190, 230))))
+
+
 class SurfaceMapTests(AdapterTestCase):
     """Shapes whose slopes are known, painted as height."""
 
