@@ -12,8 +12,9 @@ from PIL import ExifTags, Image, ImageCms
 from scipy import ndimage
 from skimage import color, exposure, feature, filters, io, measure, metrics, restoration, transform, util
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # it runs isolated: name our own folder
 import low_light  # noqa: E402
+import screen_print  # noqa: E402
 
 PROVIDER = "scikit-image"
 # Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
@@ -540,6 +541,7 @@ HANDLERS = {
     "image.analyze.sharpness": analyze_sharpness,
     "image.color.match": color_match,
     "image.composite.mockup": composite_mockup,
+    "image.convert.screen-print": screen_print.separate,
     "image.filter.denoise": filter_denoise,
     "image.restore.deblur": restore_deblur,
     "image.filter.edge-detect": filter_edge_detect,
