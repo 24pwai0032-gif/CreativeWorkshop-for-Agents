@@ -16,11 +16,17 @@ def _resolution(image):
     return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
 
 
+def _several_frames(image):
+    """Whether it is an animation or has several pages. JPEGs from many phones hold a second picture, such as a depth
+    map or a larger view. Pillow calls them MPO, and the first picture is the photo, so they do not count."""
+    return image.format != "MPO" and getattr(image, "n_frames", 1) > 1
+
+
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
-        if require_single_frame and getattr(im, "n_frames", 1) > 1:
+        if require_single_frame and _several_frames(im):
             raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
-        fmt = im.format
+        fmt = "JPEG" if im.format == "MPO" else im.format
         info = dict(im.info)
         # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
         info["png_depth_loss"] = fmt == "PNG" and any(

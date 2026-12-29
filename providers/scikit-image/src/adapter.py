@@ -464,7 +464,8 @@ def composite_clean_plate(inp, s, out_dir, middle, last):
 
     def read(path, shape=None):
         with Image.open(path) as frame:
-            if getattr(frame, "n_frames", 1) > 1:
+            # JPEGs from many phones hold a second picture, such as a depth map. The first one is the photo.
+            if frame.format != "MPO" and getattr(frame, "n_frames", 1) > 1:
                 raise ValueError("Choose one still image from each moment")
         rgb, alpha = _load_rgb(path)
         if alpha is not None and alpha.min() < 1:

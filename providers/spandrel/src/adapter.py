@@ -117,7 +117,8 @@ def upscale(params):
     if scale not in (2, 3, 4):
         raise ValueError("Choose an upscale factor of 2, 3 or 4")
     with Image.open(params["inputs"]["image"]["path"]) as image:
-        frames = getattr(image, "n_frames", 1)
+        # JPEGs from many phones hold a second picture, such as a depth map. The first one is the photo.
+        frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
         if frames > 1:
             raise Refusal(f"this is an animation with {frames} frames, and only a still picture can be upscaled",
                           "take the frames out with image.animated.extract-frames and upscale those")
@@ -128,7 +129,7 @@ def upscale(params):
                           f"{MAX_SIDE} pixels a side and {MAX_PIXELS // 1_000_000} megapixels this utility makes",
                           "use a smaller scale, or crop the picture first")
         image.load()
-        kind = image.format
+        kind = "JPEG" if image.format == "MPO" else image.format
         icc = image.info.get("icc_profile")
         image = ImageOps.exif_transpose(image)
         exif = image.getexif()

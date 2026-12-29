@@ -30,7 +30,7 @@ from PIL import (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
+from image_inputs import _open, _several_frames, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 
 PROVIDER = "pillow"
@@ -1469,7 +1469,7 @@ def compress_web_budget(image_ref, s, output_dir):
     strict_lossless = bool(s.get("strict_lossless", False))
 
     with Image.open(file_path) as source:
-        if getattr(source, "n_frames", 1) > 1:
+        if _several_frames(source):
             raise ValueError("WebP budget compression requires a single-frame image to avoid losing frames")
         img = ImageOps.exif_transpose(source)
     original_dimensions = img.size
