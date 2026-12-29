@@ -641,7 +641,7 @@ class OutputFinalization(unittest.TestCase):
         path = os.path.join(self.work, "cw-out", "photo.first.png")
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"replacement")
-        self.assertIn(path, response["structuredContent"]["fix"])
+        self.assertIn(repr(os.path.realpath(path)), response["structuredContent"]["fix"])
 
     def test_concurrent_successful_exports_get_distinct_names(self):
         image = self.file("image.png", b"image")
