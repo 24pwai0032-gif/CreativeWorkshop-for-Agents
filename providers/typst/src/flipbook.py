@@ -9,6 +9,14 @@ from photo_calendar import PAPERS, _photos, _quoted
 
 EDGE = 8            # millimetres that most printers leave white
 
+# Words in bold, made smaller until they and the longest of them fit the leaf.
+FITTED = """#let fitted(words, wide, high, size) = context {
+  let longest = words.split().sorted(key: word => word.len()).last()
+  let size = size
+  while size > 2pt and (measure(block(width: wide, text(size: size, weight: "bold", words))).height > high or measure(text(size: size, weight: "bold", longest)).width > wide) { size *= 0.92 }
+  text(size: size, weight: "bold", words)
+}"""
+
 
 def _shape(path):
     """Width and height of a JPEG or PNG picture, the way it is shown."""
@@ -87,7 +95,7 @@ def write(frames, s, out_dir, undated):
             raise ValueError(f"a leaf of {width:.0f} by {height:.0f} mm does not fit on this paper. Choose a smaller leaf_width or larger paper")
         leaves = ([None] if title else []) + chosen
         left, top = (page_w - columns * width) / 2, (page_h - rows * height) / 2
-        parts = [undated, f"#set page(width: {page_w}mm, height: {page_h}mm, margin: 0mm)", "#set text(size: 7pt)"]
+        parts = [undated, f"#set page(width: {page_w}mm, height: {page_h}mm, margin: 0mm)", "#set text(size: 7pt)", FITTED]
 
         def put(x, y, what):
             return f"#place(dx: {x:.3f}mm, dy: {y:.3f}mm, {what})"
@@ -102,7 +110,7 @@ def write(frames, s, out_dir, undated):
                 x, y = left + place % columns * width, top + place // columns * height
                 if leaves[leaf] is None:
                     parts.append(put(x + binding, y, f"box(width: {width - binding:.3f}mm, height: {height:.3f}mm, inset: 3mm, clip: true, "
-                                                     f"align(center + horizon, text(size: {min(width - binding, height) * 0.4:.1f}pt, weight: \"bold\", {_quoted(title)})))"))
+                                                     f"align(center + horizon, fitted({_quoted(title)}, {width - binding - 6:.3f}mm, {height - 6:.3f}mm, {min(width - binding, height) * 0.4:.1f}pt)))"))
                 else:
                     parts.append(put(x + binding, y, f"image({_quoted(leaves[leaf])}, width: {width - binding:.3f}mm, height: {height:.3f}mm, fit: \"cover\")"))
                 if s.get("numbers", True):

@@ -354,6 +354,21 @@ class FlipbookTests(unittest.TestCase):
         self.assertIn("does not fit on this paper", self.tall())
         self.assertIn("less than 20 mm", self.make(3, leaf_width=40, binding=30))
 
+    def test_a_long_title_is_made_smaller_to_fit(self):
+        import flipbook
+        import typst
+        source = os.path.join(self.tmp, "title.typ")
+        heights = []
+        for words in ("The jump", "A long title about a summer holiday in the mountains with everybody we know", "Donaudampfschifffahrtsgesellschaft"):
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(f'{flipbook.FITTED}\n#context [#metadata(measure(block(width: 30mm, fitted("{words}", 30mm, 16mm, 13pt)))) <size>]')
+            found = json.loads(typst.query(source, "<size>", field="value", one=True))
+            heights.append(float(found["height"].removesuffix("pt")) * 25.4 / 72)
+        self.assertLess(heights[0], 5)
+        self.assertTrue(5 < heights[1] <= 16, heights)
+        self.assertLess(heights[2], heights[0])
+        self.assertEqual(self.make(5, title="word " * 60)["props"]["leaves"], 6)
+
     def tall(self):
         with zipfile.ZipFile(self.frames, "w") as archive:
             for n in range(3):
