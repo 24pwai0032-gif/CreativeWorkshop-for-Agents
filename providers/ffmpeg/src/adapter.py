@@ -1511,6 +1511,14 @@ def video_frames_thumbnail(inp, s, out_dir):
         args += ["-vf", ",".join(vf_parts)]
     args += ["-frames:v", "1", out]
     _run(args)
+    if not os.path.isfile(out) and 0 <= t < info["duration"]:
+        # No picture starts at or after this time, but the video has not ended: its last picture is still on screen.
+        look = [part for part in vf_parts if not part.startswith("trim=")]
+        for back in (1, 10, None):          # read the end only, and all of it when the last picture stays longer
+            _run([*(["-sseof", f"-{back}"] if back else []), *_picture(inp, info), "-map", "0:V:0",
+                  *(["-vf", ",".join(look)] if look else []), "-update", "1", out])
+            if os.path.isfile(out):
+                break
     if not os.path.isfile(out):
         raise ValueError(f"no frame at {t}s; the video is {info['duration']:.2f}s long")
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
