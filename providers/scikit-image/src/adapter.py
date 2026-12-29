@@ -543,6 +543,24 @@ def restore_deblur(inp, s, out_dir):
     return _save_png(result, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
 
 
+def geometry_straighten(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import straighten
+    rgb, alpha = _load_rgb(inp)
+    corners = str(s.get("corners", "crop"))
+    found = straighten.lean(color.rgb2gray(_spread(rgb, alpha)), float(s.get("max_tilt", 15)), str(s.get("lines", "both")))
+    turned = round(found, 2) if found is not None else 0.0
+    if turned:
+        rgb, opacity = straighten.level(rgb, alpha, found, corners)
+        alpha = opacity if alpha is not None or corners == "transparent" else None
+    result = _save_png(rgb, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
+    # Counter-clockwise, as image.geometry.rotate counts, so the same number repeats the turn by hand.
+    result["image"]["props"].update({"turned": turned + 0.0, "lines_found": found is not None})
+    if found is None:
+        result["image"]["props"]["warnings"] = ["No clear level or upright lines were found, so the picture was left as it is."]
+    return result
+
+
 def convert_paint_by_numbers(inp, s, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))    # python -I leaves the adapter's own folder out
@@ -577,6 +595,7 @@ HANDLERS = {
     "image.restore.deblur": restore_deblur,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
+    "image.geometry.straighten": geometry_straighten,
     "material.texture.maps": texture_maps,
 }
 

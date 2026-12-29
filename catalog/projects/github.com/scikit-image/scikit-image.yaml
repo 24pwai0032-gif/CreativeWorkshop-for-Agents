@@ -22,6 +22,7 @@ selected_for:
 - image.filter.denoise
 - image.filter.edge-detect
 - image.geometry.perspective
+- image.geometry.straighten
 could_add:
 - image.adjust.local-contrast
 - image.adjust.match-histogram
