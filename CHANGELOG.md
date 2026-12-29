@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Titles behind people keep the exact colours of full-range video. Blues became slightly weaker before.
 - Setup works from PowerShell 7 on Windows.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.

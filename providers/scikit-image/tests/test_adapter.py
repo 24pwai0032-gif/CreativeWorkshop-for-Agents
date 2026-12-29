@@ -11,6 +11,7 @@ import unittest
 from xml.etree import ElementTree
 
 import numpy as np
+import skimage
 from PIL import ExifTags, Image, ImageChops, ImageCms, ImageDraw, ImageOps, ImageStat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))       # tests run isolated: name our own folder
@@ -41,6 +42,27 @@ class AdapterTestCase(unittest.TestCase):
             "capability": cap, "settings": settings or {},
             "inputs": {"image": {"path": path, "format": "png"}}, "output_dir": out_dir,
         }})[0]
+
+
+class BracketInFolderTests(unittest.TestCase):
+    def test_pictures_are_read_when_the_install_folder_has_brackets(self):
+        source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+        with tempfile.TemporaryDirectory() as folder:
+            site = os.path.join(folder, "Projects [old]")
+            os.mkdir(site)
+            try:        # the same installed library, reached through a folder with brackets in its name
+                os.symlink(os.path.dirname(skimage.__file__), os.path.join(site, "skimage"), target_is_directory=True)
+            except OSError:
+                self.skipTest("cannot make a link here")
+            picture = os.path.join(folder, "picture.png")
+            Image.new("RGB", (8, 6), "red").save(picture)
+            script = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import adapter; "
+                      "assert adapter.skimage.__file__.startswith(sys.argv[1]); "
+                      "print(adapter._load_rgb(sys.argv[3])[0].shape)")
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", script, site, source, picture],
+                                  capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("(6, 8, 3)", done.stdout)
 
 
 class ScikitImageTests(AdapterTestCase):
