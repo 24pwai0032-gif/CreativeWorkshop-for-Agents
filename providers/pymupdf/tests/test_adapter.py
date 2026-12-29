@@ -2566,6 +2566,35 @@ class CrossStitchTests(AdapterTestCase):
         self.assertEqual((tidy["colors"], tidy["tidied"]), (2, 1))
         self.assertEqual(self.stitch(image, width_stitches=40, tidy=False)["document"]["props"]["colors"], 3)
 
+    def test_sixteen_bit_grays_keep_their_shades(self):
+        deep = Image.new("I;16", (256, 64))
+        deep.putdata([x * 257 for _ in range(64) for x in range(256)])
+        plain = Image.new("L", (256, 64))
+        plain.putdata([x for _ in range(64) for x in range(256)])
+        one, two = (self.stitch(image, width_stitches=40, colors=6)["preview"]["path"] for image in (deep, plain))
+        with Image.open(one) as first, Image.open(two) as second:
+            self.assertEqual(first.tobytes(), second.tobytes())
+
+    def test_an_animation_is_refused_and_a_phone_photo_is_not(self):
+        frames = [Image.new("RGB", (40, 40), color) for color in ("red", "blue")]
+        for name, save in (("moving.gif", {"save_all": True}), ("phone.jpg", {"format": "MPO", "save_all": True})):
+            path = os.path.join(self.tmp, name)
+            frames[0].save(path, append_images=frames[1:], **save)
+            reply = self.call({"method": "invoke", "params": {"capability": "image.convert.cross-stitch@1", "settings": {},
+                               "inputs": {"image": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            if name == "moving.gif":
+                self.assertIn("several frames", reply["error"]["message"])
+            else:
+                self.assertIn("result", reply)
+
+    def test_the_look_on_the_first_page_keeps_its_shape(self):
+        for size in ((200, 200), (400, 100), (100, 300)):
+            out = self.stitch(Image.new("RGB", size, "#3060a0"), width_stitches=20)
+            with fitz.open(out["document"]["path"]) as doc:
+                x0, y0, x1, y1 = doc[0].get_image_info()[0]["bbox"]
+                self.assertAlmostEqual((x1 - x0) / (y1 - y0), size[0] / size[1], delta=0.02)
+                self.assertTrue(doc[0].rect.contains(fitz.Rect(x0, y0, x1, y1)))
+
     def test_thread_to_buy(self):
         sys.path.insert(0, os.path.dirname(ADAPTER))
         import cross_stitch

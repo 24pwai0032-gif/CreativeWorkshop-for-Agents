@@ -73,7 +73,15 @@ def _drop_background(grid, pixels):
 def pattern(path, s):
     """The stitches as rows of colour numbers, None for bare fabric, and the colours from most to least used."""
     with Image.open(path) as source:
-        picture = ImageOps.exif_transpose(source).convert("RGBA")
+        # A phone photo (MPO) may hold a preview or a depth map as a second picture.
+        if source.format != "MPO" and getattr(source, "n_frames", 1) > 1:
+            raise ValueError("this file has several frames or pages. Save the one to stitch as its own picture")
+        picture = ImageOps.exif_transpose(source)
+    if picture.mode.startswith("I;16"):         # convert() would clip 16-bit grays to white
+        picture = picture.convert("I").point(lambda value: (value + 128) / 257).convert("L")
+    elif picture.mode in ("I", "F"):
+        raise ValueError("its pixels are measurements, not a picture. Save it as an ordinary PNG first")
+    picture = picture.convert("RGBA")
     wide = int(s.get("width_stitches", 80))
     high = round(wide * picture.height / picture.width)
     if not 1 <= high <= 600:
@@ -224,7 +232,8 @@ def write(path, s, out_dir):
                  + (f" Pages share {SHARED} stitches; do not stitch them twice." if len(down) * len(across) > 1 else "")]
         for number, line in enumerate(facts):
             page.insert_text((MARGIN, MARGIN + 28 + 13 * number), line, fontsize=9.5)
-        page.insert_image(fitz.Rect(MARGIN, MARGIN + 100, size[0] - MARGIN, size[1] - MARGIN), filename=look)
+        scale = min((size[0] - 2 * MARGIN) / image.width, (size[1] - 2 * MARGIN - 100) / image.height)
+        page.insert_image(fitz.Rect(MARGIN, MARGIN + 100, MARGIN + image.width * scale, MARGIN + 100 + image.height * scale), filename=look)
         line_high, table_top = 17, MARGIN + 44
         fit = int((size[1] - MARGIN - table_top) // line_high)
         for number, color in enumerate(colors):
