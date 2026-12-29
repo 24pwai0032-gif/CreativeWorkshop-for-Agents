@@ -1041,6 +1041,31 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertAlmostEqual(flash, expected, delta=0.1)
                     self.assertAlmostEqual(beep, expected, delta=0.1)
 
+    def test_sound_that_starts_later_keeps_its_place_when_extracted(self):
+        for name in ("late.mp4", "late.ts", "late.mkv"):
+            clip = self.flash_and_beep(name)
+            for fmt in ("wav", "mp3"):
+                with self.subTest(name=name, format=fmt):
+                    audio = self.invoke("video.audio.extract@1", "video", clip, {"format": fmt})["result"]["outputs"]["audio"]["path"]
+                    heard = subprocess.check_output([FFMPEG, "-v", "error", "-i", audio, "-ar", "8000", "-ac", "1", "-f", "u8", "-"])
+                    # The beep is at 2 seconds in the video, so captions made from this sound fit the picture.
+                    self.assertAlmostEqual(next(n for n, level in enumerate(heard) if level > 150) / 8000, 2, delta=0.1)
+                    self.assertAlmostEqual(len(heard) / 8000, 4, delta=0.15)
+        only_sound = os.path.join(self.tmp, "beep.m4a")
+        audio = self.invoke("video.audio.extract@1", "video", only_sound)["result"]["outputs"]["audio"]["path"]
+        heard = subprocess.check_output([FFMPEG, "-v", "error", "-i", audio, "-ar", "8000", "-ac", "1", "-f", "u8", "-"])
+        self.assertAlmostEqual(next(n for n, level in enumerate(heard) if level > 150) / 8000, 0.5, delta=0.1)
+
+    def test_sound_that_starts_later_stays_with_the_picture_played_backwards(self):
+        for name in ("late.mp4", "late.ts"):
+            clip = self.flash_and_beep(name)
+            for mode, expected in (("reverse", 0), ("boomerang", 2)):
+                with self.subTest(name=name, mode=mode):
+                    video = self.invoke("video.timeline.reverse@1", "video", clip, {"mode": mode})["result"]["outputs"]["video"]["path"]
+                    flash, beep = self.flash_and_beep_times(video)
+                    self.assertAlmostEqual(flash, expected, delta=0.1)
+                    self.assertAlmostEqual(beep, expected, delta=0.1)
+
     def test_stack_ends_with_the_picture_when_sound_is_longer_or_shorter(self):
         short = os.path.join(self.tmp, "stack-short.mp4")
         subprocess.run([
