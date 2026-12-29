@@ -22,6 +22,7 @@ from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import combine_layout  # noqa: E402
+import glyph_sheet  # noqa: E402
 import icon_font  # noqa: E402
 
 PROVIDER = "fonttools"
@@ -560,6 +561,7 @@ HANDLERS = {
     "font.edit.rename": edit_rename,
     "font.inspect.coverage": inspect_coverage,
     "font.inspect.metadata": inspect_metadata,
+    "font.inspect.glyph-sheet": glyph_sheet.render_glyph_sheet,
     "font.instance.static": instance_static,
     "font.merge.combine": merge_combine,
     "font.subset.characters": subset_characters,

@@ -749,5 +749,8 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("font.instance.static", self.combine(latin, variable))
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_glyph_sheet import GlyphSheetTests  # noqa: E402, F401
+
 if __name__ == "__main__":
     unittest.main()
