@@ -114,7 +114,30 @@ def _families(parts):
 
 
 def _choose(wanted, offered, family, places, apart):
-    """The photo for each place, as a grid of numbers, -1 where the picture is empty."""
+    """The photo for each place, as a grid of numbers, -1 where the picture is empty, and how many are too close.
+
+    A square of apart + 1 places a side needs that many different photos. From there on the distance is always kept.
+    """
+    spots = np.flatnonzero(places)
+    # In a mixed order, as going row by row leaves the worst photos to the bottom.
+    grid, close = _fill_places(wanted, offered, family, places, apart, np.random.default_rng(0).permutation(spots))
+    side = apart + 1
+    different = np.unique(family)
+    if close and len(different) >= side ** 2:
+        # A mixed order can surround a place with all the photos. Row by row, only half as many are around it.
+        grid, close = _fill_places(wanted, offered, family, places, apart, spots)
+    if close and len(different) >= side ** 2:
+        # Share out the photos, from dark to bright, to the places of a square that repeats: none can meet itself.
+        light = np.array([offered[family == n].mean() for n in different])
+        share = np.empty(len(offered), int)
+        for turn, n in enumerate(different[np.argsort(light, kind="stable")]):
+            share[family == n] = turn % side ** 2
+        grid, close = _fill_places(wanted, offered, family, places, apart, spots, share)
+    return grid, close
+
+
+def _fill_places(wanted, offered, family, places, apart, order, share=None):
+    """Give the places their photos in this order. With `share`, every place only gets photos of its own share."""
     down, across = places.shape
     grid, families = np.full(places.shape, -1), np.full(places.shape, -1)
     uses = np.zeros(len(offered))
@@ -123,8 +146,7 @@ def _choose(wanted, offered, family, places, apart):
     # How far each place around a place is away from it, in steps in any direction.
     steps = np.abs(np.arange(-apart, apart + 1))
     steps = np.maximum(steps[:, None], steps)
-    # In a mixed order, as going row by row would leave the worst photos to the bottom.
-    order = np.random.default_rng(0).permutation(np.flatnonzero(places))
+    close = 0
     for start in range(0, len(order), 1000):
         spots = order[start:start + 1000]
         goal = _lab(wanted[spots // across, spots % across]).reshape(len(spots), -1)
@@ -138,11 +160,14 @@ def _choose(wanted, offered, family, places, apart):
             taken = around >= 0
             np.minimum.at(near, around[taken], away[taken])
             near = near[family]
+            if share is not None:
+                near[share != y % (apart + 1) * (apart + 1) + x % (apart + 1)] = -1
             # With too few photos they have to come closer to each other: then the farthest ones are free.
             photo = int(np.where(near == near.max(), likeness + AGAIN * uses, np.inf).argmin())
             grid[y, x], families[y, x] = photo, family[photo]
             uses[photo] += 1
-    return grid
+            close += near[photo] <= apart
+    return grid, int(close)
 
 
 def _slopes(length):
@@ -216,7 +241,7 @@ def build(source, photos, settings, out_dir, prepare):
     rise, run = _slopes(tall), _slopes(wide)
     with zipfile.ZipFile(photos) as archive:
         items, parts, skipped = _collect(archive, wide / tall, prepare)
-        grid = _choose(wanted, parts, _families(parts), places, int(settings.get("apart", 4)))
+        grid, close = _choose(wanted, parts, _families(parts), places, int(settings.get("apart", 4)))
         used = np.unique(grid[grid >= 0])
         for n in used:
             photo = np.asarray(_photo(archive, items[n], (wide, tall), prepare), np.float32)
@@ -230,4 +255,5 @@ def build(source, photos, settings, out_dir, prepare):
     canvas.save(out, **({} if kind == "png" else {"quality": 92, "subsampling": 0}))
     return {"path": out, "format": kind, "props": {
         "width": canvas.width, "height": canvas.height, "format": kind, "places": int(places.sum()),
-        "photos": len(items), "photos_used": len(used), "photos_skipped": skipped}}
+        "photos": len(items), "photos_used": len(used), "photos_skipped": skipped,
+        "photos_too_close": close}}

@@ -25,10 +25,33 @@ UNREADABLE = (OSError, ValueError, SyntaxError, RuntimeError, EOFError, zlib.err
 
 
 def is_photo(image):
-    """One still picture of a size that can be handled. JPEGs from many phones hold a second picture, such as a depth
-    map or a larger view. Pillow calls them MPO, and the first picture is the photo."""
-    still = image.format == "MPO" or getattr(image, "n_frames", 1) == 1
-    return still and image.width * image.height <= 50_000_000
+    """One still picture of a size that can be handled."""
+    return image.width * image.height <= 50_000_000 and not _several_frames(image)
+
+
+def _several_frames(image):
+    """Whether using only the first picture would lose a frame, a page or a view.
+
+    Many phones add previews and depth maps to a JPEG, which Pillow then calls an MPO. So it does the two views of a
+    stereo photo. An extra picture only belongs to the photo if the file calls it a preview, or says nothing about it
+    and it is smaller on both sides.
+    """
+    if getattr(image, "n_frames", 1) == 1:
+        return False
+    if image.format != "MPO":
+        return True
+    width, height = image.size
+    kinds = [entry["Attribute"]["MPType"] for entry in image.mpinfo.get(0xB002, ())]
+    try:
+        for n in range(1, image.n_frames):
+            image.seek(n)
+            kind = kinds[n] if n < len(kinds) else "Unknown"
+            smaller = image.width < width and image.height < height
+            if not (kind.startswith("Large Thumbnail") or kind == "Undefined" and smaller):
+                return True
+        return False
+    finally:
+        image.seek(0)
 
 
 def entries(archive):

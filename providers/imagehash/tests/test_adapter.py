@@ -50,6 +50,13 @@ class ImageHashTests(unittest.TestCase):
         report = self.find_duplicates([("phone.jpg", double), ("saved.jpg", self.photo(picture, "JPEG", quality=90))])
         self.assertEqual((report["images"], len(report["groups"]), report["skipped"]), (2, 1, []))
 
+    def test_the_two_views_of_a_stereo_photo_are_not_compared(self):
+        with Image.open(IMG) as picture:
+            picture = picture.convert("RGB")
+        stereo = self.photo(picture, "MPO", save_all=True, append_images=[ImageOps.mirror(picture)])
+        report = self.find_duplicates([("stereo.jpg", stereo), ("saved.jpg", self.photo(picture, "JPEG", quality=90))])
+        self.assertEqual((report["images"], report["groups"], report["skipped"]), (1, [], ["stereo.jpg"]))
+
     def photo(self, image, fmt="PNG", **options):
         data = io.BytesIO()
         image.save(data, format=fmt, **options)
@@ -363,6 +370,40 @@ class PhotoMosaic(unittest.TestCase):
         photos = self.plain((120, 120, 120), (125, 120, 120), (120, 120, 126), (114, 120, 120))
         _, props = self.build(Image.new("RGB", (200, 200), (120, 120, 120)), photos, apart=0)
         self.assertEqual(props["photos_used"], 4)
+
+    def too_close(self, mosaic, apart):
+        """The places with the same photo within this distance, counted by eye."""
+        rows = self.grid(mosaic)
+        return [(x, y) for y, row in enumerate(rows) for x, colour in enumerate(row)
+                if any(rows[b][a] == colour for b in range(max(0, y - apart), min(len(rows), y + apart + 1))
+                       for a in range(max(0, x - apart), min(len(row), x + apart + 1)) if (a, b) != (x, y))]
+
+    def test_photos_keep_their_distance_when_there_are_just_enough(self):
+        grey = Image.new("RGB", (200, 200), (148, 148, 148))
+        photos = self.plain(*[(n, n, n) for n in (0, 156, 213, 255)])
+        mosaic, props = self.build(grey, photos, photos_across=5, size=200, apart=1)
+        self.assertEqual(self.too_close(self.shrink(mosaic, 40), 1), [])
+        self.assertEqual((props["photos_too_close"], props["photos_used"]), (0, 4))
+        # from the fewest that can do it up to more than can be around one place
+        busy = Image.radial_gradient("L").convert("RGB")
+        for apart in (1, 2, 3):
+            side = apart + 1
+            for count in (side ** 2, side ** 2 + 1, 2 * apart * side, 2 * apart * side + 1, (2 * apart + 1) ** 2):
+                with self.subTest(apart=apart, photos=count):
+                    photos = self.plain(*[(n * 5, n * 5, 40 * (n % 5)) for n in range(count)])
+                    mosaic, props = self.build(busy, photos, photos_across=17, size=17 * self.TILE, apart=apart)
+                    self.assertEqual((props["photos_too_close"], self.too_close(mosaic, apart)), (0, []))
+
+    def test_tells_how_often_photos_come_too_close(self):
+        photos = self.plain(*[(n, n, n) for n in (0, 156, 255)])        # two by two places need four
+        mosaic, props = self.build(Image.new("RGB", (200, 200), (148, 148, 148)), photos, apart=1)
+        close = self.too_close(mosaic, 1)
+        self.assertTrue(close)
+        self.assertTrue(len(close) / 2 <= props["photos_too_close"] <= len(close), (close, props))
+
+    def shrink(self, mosaic, tile):
+        """The mosaic as if its photos had the usual size."""
+        return mosaic.resize([side * self.TILE // tile for side in mosaic.size], Image.Resampling.NEAREST)
 
     def test_two_photos_are_enough(self):
         mosaic, props = self.build(Image.new("RGB", (300, 300), "gray"), self.plain("black", "white"), apart=20)

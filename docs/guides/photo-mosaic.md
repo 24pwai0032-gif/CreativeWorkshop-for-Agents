@@ -13,7 +13,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
 Put them into one ZIP; folders inside are fine. 100 photos or more, with bright, dark and colourful ones among them, give the best result. A ZIP can hold up to 2,000 files and 2 GiB, so shrink very large photos first. JPEG, PNG, WebP, TIFF, BMP and AVIF can be read. HEIC photos from an iPhone have to be saved as JPEG first. Animations, damaged files and photos above 50 megapixels are left out, and the result says how many.
 
-Each place gets the photo that looks most like it. A photo that has been used often has to fit better to be chosen again, and the same photo, or a copy of it, comes back after four other places at the earliest. `--apart` changes that number. With few photos they have to come closer.
+Each place gets the photo that looks most like it. A photo that has been used often has to fit better to be chosen again, and the same photo, or a copy of it, comes back after four other places at the earliest. `--apart` changes that number. This needs enough different photos: 25 for the default of 4, and 100 for `--apart 9`, which is the number plus one, times itself. With fewer they come closer, and `photos_too_close` in the result says for how many places.
 
 ## The large picture
 
