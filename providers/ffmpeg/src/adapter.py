@@ -22,6 +22,7 @@ from fontTools.ttLib import TTFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
+import bleep as bleeps  # noqa: E402
 import camera  # noqa: E402
 import color_look  # noqa: E402
 import color_scopes  # noqa: E402
@@ -444,6 +445,85 @@ def audio_analyze_waveform(inp, s, out_dir):
     out = os.path.join(out_dir, "waveform.png")
     _run(["-i", inp, "-lavfi", f"showwavespic=s={w}x{h}:colors=0x{color}", "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
+
+
+def _transcript_words(path, length):
+    """The words of a transcript as (text, start, end). It must belong to this recording."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        words = [(word["text"], word["start"], word["end"]) for part in data["segments"] for word in part["words"]]
+        for text, start, end in words:
+            if not isinstance(text, str) or not all(type(t) in (int, float) and math.isfinite(t) for t in (start, end)):
+                raise ValueError("a word needs a text and two times")
+            if not 0 <= start <= end:
+                raise ValueError("a word ends before it starts")
+        last = max([end for _, _, end in words], default=0)
+        whole = data.get("duration", length)
+        fits = last <= length + 0.5 and abs(whole - length) <= 0.5
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise Stop("audio.no-transcript", "the transcript has no words with their times",
+                   "make it with audio.transcribe.speech from this same recording") from None
+    if not fits:
+        raise Stop("audio.other-transcript", f"the transcript covers {max(last, whole):.1f} s but the recording "
+                   f"lasts {length:.1f} s, so its times would hide the wrong moments",
+                   "make a new transcript of this recording with audio.transcribe.speech")
+    return words
+
+
+def audio_edit_bleep(inp, s, out_dir, transcript=None):
+    info = _probe(inp)
+    if not info["has_audio"]:
+        raise Stop("audio.no-sound", "no sound was found in this file", "give a file that has sound")
+    wanted = bleeps.terms(str(s.get("words", "")))
+    empty = [term for term, pattern in wanted if pattern is None]
+    if empty:
+        raise Stop("audio.unclear-words", f"{empty[0]!r} holds no letter or number, so it would fit any word",
+                   "write out at least a part of the word, such as damn*")
+    try:
+        times = bleeps.moments(str(s.get("times", "")))
+    except ValueError as exc:
+        raise Stop("audio.unclear-times", str(exc), "write times as start-end, such as 12.5-13.2, 1:04-1:05.5") from None
+    if not transcript and (wanted or not times):
+        raise Stop("audio.no-transcript", "finding words needs a transcript of the recording",
+                   "make one with audio.transcribe.speech and give it as transcript, or give the moments as times")
+    out = os.path.join(out_dir, "audio.wav")
+    done = False
+    _run(["-i", inp, "-map", "0:a:0", "-c:a", info["wav_codec"], "-rf64", "auto", out])
+    try:
+        with open(out, "r+b") as file:
+            wav = bleeps.Wav(file, info["wav_codec"])
+            length = wav.frames / wav.rate
+            late = next((start for start, _ in times if start >= length), None)
+            if late is not None:
+                raise Stop("audio.unclear-times", f"{late:g} s is past the end of the recording ({length:.2f} s)",
+                           "check the times")
+            words = _transcript_words(transcript, length) if transcript else []
+            found, missing = bleeps.find([word[0] for word in words], wanted)
+            if not found and not times:
+                raise Stop("audio.nothing-to-hide", "none of the words were found in the transcript" if wanted else
+                           "no words or times to hide were given, and the transcript has no word written with stars",
+                           "look in the transcript for how the word is spelled, use a star for its endings, or give times")
+            margin = float(s.get("margin", 0.05))
+            hidden = bleeps.merge(
+                [(max(0.0, words[i][1] - margin), min(length, words[i][2] + margin), [words[i][0]]) for i in found]
+                + [(start, min(length, end), []) for start, end in times])
+            spans = [wav.span(start, end) for start, end, _ in hidden]
+            bleeps.hide(wav, spans, int(s.get("pitch", 1000)) if s.get("sound", "beep") == "beep" else None,
+                        float(s.get("volume", -3)))
+            data = {"count": len(spans), "seconds": round(sum(b - a for a, b in spans) / wav.rate, 3), "hidden": [
+                {"start": round(a / wav.rate, 4), "end": round(b / wav.rate, 4), "words": " ".join(texts)}
+                for (a, b), (_, _, texts) in zip(spans, hidden)], "not_found": missing}
+        done = True
+    finally:
+        if not done:
+            os.remove(out)
+    report = os.path.join(out_dir, "report.json")
+    with open(report, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return {"audio": _audio_out(out), "report": {"path": report, "format": "json", "props": {
+        "format": "json", "count": data["count"], "seconds": data["seconds"], "not_found": len(missing)}}}
 
 
 def audio_edit_fade(inp, s, out_dir):
@@ -4476,6 +4556,7 @@ HANDLERS = {
     "audio.analyze.silence": ("audio", audio_analyze_silence),
     "audio.analyze.spectrogram": ("audio", audio_analyze_spectrogram),
     "audio.analyze.waveform": ("audio", audio_analyze_waveform),
+    "audio.edit.bleep": ("audio", audio_edit_bleep),
     "audio.edit.concat": ("audio", audio_edit_concat),
     "audio.edit.fade": ("audio", audio_edit_fade),
     "audio.edit.pitch-shift": ("audio", audio_edit_pitch_shift),
