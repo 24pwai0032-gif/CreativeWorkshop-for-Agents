@@ -37,6 +37,7 @@ FIXTURES = {
     "Any": os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"),
 }
 CAPABILITY_FIXTURES = {
+    "document.generate.labels": os.path.join(ROOT, "conformance", "fixtures", "data", "addresses.csv"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
     "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
     "video.composite.green-screen": os.path.join(ROOT, "conformance", "fixtures", "video", "green-screen.mp4"),
@@ -78,6 +79,8 @@ CAPABILITY_FIXTURES = {
 }
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
+    # the sample font names itself for old Macs only; nearly every font, and this copy, also does for Windows
+    "document.generate.labels": {"font": os.path.join(ROOT, "conformance", "fixtures", "font", "windows-names.ttf")},
     "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "font.merge.combine": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},

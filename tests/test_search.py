@@ -80,6 +80,8 @@ FIRST = {
     "black and white photo": ("image.adjust.grayscale", "image.adjust.threshold"),
     "image.filter.blur": "image.filter.blur",
     "seamless background pattern": "color.generate.pattern",
+    "print address labels": "document.generate.labels",
+    "name badges from a list": "document.generate.labels",
 }
 NOT_BUILT = ("translate a pdf", "convert docx to pdf")
 
