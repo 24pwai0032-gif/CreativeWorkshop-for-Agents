@@ -1755,8 +1755,10 @@ def invoke(params):
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
             capability in IMAGE_TO_IMAGE and capability != "image.color.convert-profile"
             or capability == "animation.sprite.unpack"
-            or capability == "image.geometry.slice" and settings.get("format", "png") != "jpeg"
-            or capability == "image.format.convert" and settings["format"] in ("png", "webp"))):
+            or capability == "image.geometry.slice"
+            # Only a TIFF keeps the inks and their profile. A JPEG is written as RGB like the others, and
+            # has to read the inks through the profile too, or the same file gets other colours as a JPEG.
+            or capability == "image.format.convert" and settings["format"] != "tiff")):
         image = _to_rgb(image)
 
     if capability in IMAGE_TO_IMAGE:
