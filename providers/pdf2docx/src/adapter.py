@@ -256,11 +256,13 @@ class _NoteReader(fitz.mupdf.FzDevice2):
 
     def __init__(self):
         super().__init__()
-        self.notes, self.open = [], []
+        self.notes, self.open, self.outer = [], [], set()       # `outer` are notes with another one inside
         for name in ("fill_text", "stroke_text", "ignore_text", "begin_metatext", "end_metatext"):
             getattr(self, f"use_virtual_{name}")()
 
     def begin_metatext(self, _, kind, text):
+        if kind == fitz.mupdf.FZ_METATEXT_ACTUALTEXT:
+            self.outer |= {(words, number) for other, words, number in self.open if other == kind}
         self.open.append((kind, text, len(self.notes)))
 
     def end_metatext(self, _):
@@ -311,7 +313,7 @@ def _apart(shapes):
         if left - reached > 0.5 * size:
             return True
         reached = max(reached, right)
-    return max(middles) - min(middles) > 1.5 * size
+    return max(middles) - min(middles) > 1.1 * size
 
 
 def _drawn_letters(page):
@@ -332,7 +334,8 @@ def _drawn_letters(page):
     for text, note in zip(trace, notes):
         if note and text["type"] != INVISIBLE:
             shapes.setdefault(note, []).extend((fitz.Rect(char[3]) * shown, text["size"]) for char in text["chars"])
-    useful = {note for note, own in shapes.items() if own and _usable(note[0]) and not _apart(own)}
+    useful = {note for note, own in shapes.items() if own and note not in reader.outer
+              and _usable(note[0]) and not _apart(own)}
     letters, noted = [], None
     for text, note in zip(trace, notes):
         note = note if note in useful else None
@@ -664,9 +667,11 @@ class _Page(RawPageFitz):
 
     def _read_from_the_right(self, blocks, upright):
         """Put lines with right-to-left letters in the order of typing. The library mixes up their words."""
-        if not any(id(line) in upright and _right_to_left(line) for block in blocks for line in block["lines"]):
-            return
         shown, letters = self.page_engine.rotation_matrix, _drawn_letters(self.page_engine)
+        # Not from the library's lines: of a phrase with one note, it can keep nothing but the full stop.
+        if not any(_direction(letter.text) in ARABIC for letter in letters) and not any(
+                id(line) in upright and _right_to_left(line) for block in blocks for line in block["lines"]):
+            return
         named, known = {}, {}       # letters and the library's lines by their places
         for letter in letters:
             for point in letter.points:
@@ -709,7 +714,7 @@ class _Page(RawPageFitz):
         if not upright:
             return
         latin = _mostly_latin(texts)
-        moved, count = set(), 0
+        moved, count = set(), -1
         for block in blocks:
             own = not _mostly_latin(_texts(block))
             for line in block["lines"]:

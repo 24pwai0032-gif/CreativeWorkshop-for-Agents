@@ -168,7 +168,7 @@ class Pdf2DocxTests(unittest.TestCase):
         link, = [link for p in document.paragraphs for link in p.hyperlinks]
         self.assertEqual((link.text.strip(), link.address), ("terms of use", "https://example.com/a?b=1&c=2"))
         self.assertEqual(str(link.runs[0].font.color.rgb), "0000FF")
-    def from_letters(self, *lines, draw=""):
+    def from_letters(self, *lines, draw="", after="", step=2):
         """Convert a page with lines, each as (x, y, letters from left to right, size). Lam and alef are one shape.
 
         A letter can be a pair, of the name that the font has for its shape and a note that says which letter it is.
@@ -179,11 +179,12 @@ class Pdf2DocxTests(unittest.TestCase):
             draw += f"\nBT /F1 {size} Tf {x} {y} Td"
             for shape in re.findall("\u0644\u0627|.", line) if isinstance(line, str) else line:
                 name, note = shape if isinstance(shape, tuple) else (shape, "")
-                show = " ".join(f"0 {-2 * size} Td" if part == "\n" else f"<{codes.setdefault(part, len(codes) + 65):02x}> Tj"
+                show = " ".join(f"0 {-step * size} Td" if part == "\n" else f"<{codes.setdefault(part, len(codes) + 65):02x}> Tj"
                                 for part in re.findall("\u0644\u0627|(?s:.)", name))
                 words = note.encode("utf-16-be", "surrogatepass").hex()
                 draw += f" /Span<</ActualText<FEFF{words}>>>BDC {show} EMC" if note else f" {show}"
             draw += " ET"
+        draw += after
         names = "\n".join(f"<{code:02x}> <{shape.encode('utf-16-be').hex()}>" for shape, code in codes.items())
         letters = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
                    "1 begincodespacerange <00> <ff> endcodespacerange\n"
@@ -240,8 +241,27 @@ class Pdf2DocxTests(unittest.TestCase):
                 self.assertEqual(self.words(self.from_letters((40, 200, line, 20))), read)
 
     def test_a_short_note_over_two_lines_costs_no_letters(self):
-        document = self.from_letters((40, 200, [("دمحم\nیلع", "محمدعلی")], 20))
-        self.assertEqual(self.words(document).split(), ["محمد", "علی"])
+        for step in (1.2, 2):
+            with self.subTest(step=step):
+                document = self.from_letters((40, 200, [("دمحم\nیلع", "محمدعلی")], 20), step=step)
+                self.assertEqual(self.words(document).split(), ["محمد", "علی"])
+
+    def test_a_note_about_a_phrase_with_punctuation_costs_no_words(self):
+        """The library keeps only the full stop of such a phrase, so nothing in its text says that there is Arabic."""
+        for sign in ".،!:؟۔":
+            with self.subTest(sign=sign):
+                document = self.from_letters((40, 200, [(sign + "یلع دمحم", "محمد علی" + sign)], 20))
+                self.assertEqual(self.words(document), "محمد علی" + sign)
+        document = self.from_letters((40, 200, [*"He said ", ("یلع دمحم", "محمد علی"), "."], 20))
+        self.assertEqual(self.words(document), "He said محمد علی.")
+
+    def test_a_note_inside_a_note_repeats_no_letters(self):
+        for inner in (0, 1, 2):
+            with self.subTest(inner=inner):
+                line = [(letter, letter) if n == inner else letter for n, letter in enumerate("یلع")]
+                document = self.from_letters((40, 200, line, 20), after=" EMC",
+                                             draw="/Span<</ActualText<FEFF0639064406CC>>>BDC")
+                self.assertEqual(self.words(document), "علی")
 
     def test_a_damaged_note_about_a_letter_is_ignored(self):
         document = self.from_letters((40, 200, ["د", "م", ("ح", "\ud800"), "م"], 20))
