@@ -43,6 +43,7 @@ CAPABILITY_FIXTURES = {
     "image.organize.deduplicate": os.path.join(ROOT, "conformance", "fixtures", "archive", "photos.zip"),
     "image.analyze.duplicates": os.path.join(ROOT, "conformance", "fixtures", "archive", "photos.zip"),
     "image.composite.panorama": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-left.jpg"),
+    "font.generate.handwriting": os.path.join(ROOT, "conformance", "fixtures", "image", "handwriting.png"),
     "image.analyze.codes": os.path.join(ROOT, "conformance", "fixtures", "image", "codes.png"),
     "video.timeline.split-scenes": os.path.join(ROOT, "conformance", "fixtures", "video", "scenes.mp4"),
     "document.pdf.bookmarks": os.path.join(ROOT, "conformance", "fixtures", "document", "headings.pdf"),
