@@ -870,6 +870,57 @@ class Adapter(unittest.TestCase):
                     self.assertIn("single-frame", result["error"]["data"]["message"])
                     self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
 
+    def test_picture_edits_reject_animations_before_writing(self):
+        frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue")]
+        for ext in ("gif", "webp"):
+            path = os.path.join(self.dir, f"moving.{ext}")
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100)
+            for capability, settings in (("image.adjust.grayscale", {}), ("image.filter.blur", {"radius": 2}),
+                                         ("image.filter.glitch", {}), ("image.composite.border", {})):
+                with self.subTest(ext=ext, capability=capability):
+                    result = self.invoke(capability, settings, path)
+                    self.assertNotIn("result", result)
+                    self.assertIn("single-frame", result["error"]["data"]["message"])
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
+
+    def mpo(self, size, kind=0):
+        """A 32 by 16 photo with a second picture. The kind is the type that the file gives the second one."""
+        path = os.path.join(self.dir, "phone.jpg")
+        turned = Image.Exif()
+        turned[274] = 6
+        Image.new("RGB", (32, 16), "red").save(path, "MPO", save_all=True, append_images=[Image.new("RGB", size, "blue")], exif=turned)
+        with open(path, "rb") as f:
+            data = f.read()
+        entry = data.index(b"MPF\0") + 4 + 50 + 16       # behind the table's head and the entry of the photo itself
+        self.assertEqual(data[entry - 16:entry - 12], (0x030000).to_bytes(4, "little"))
+        with open(path, "wb") as f:
+            f.write(data[:entry] + kind.to_bytes(4, "little") + data[entry + 4:])
+        with Image.open(path) as photo:
+            self.assertEqual((photo.format, photo.n_frames), ("MPO", 2))
+        return path
+
+    def test_pictures_accept_phone_photos_with_a_preview(self):
+        for name, size, kind in (("small picture", (8, 4), 0), ("preview as large as the photo", (32, 16), 0x010001)):
+            path = self.mpo(size, kind)
+            for capability, settings in (("image.adjust.invert", {}), ("image.geometry.auto-orient", {}),
+                                         ("image.format.convert", {"format": "png", "quality": 90})):
+                with self.subTest(name, capability=capability):
+                    out = self.invoke(capability, settings, path)["result"]["outputs"]["image"]
+                    self.assertEqual((out["props"]["width"], out["props"]["height"]), (16, 32))    # turned as it says
+
+    def test_pictures_reject_a_second_view(self):
+        views = (("same size", (32, 16), 0), ("one side as long", (32, 8), 0), ("larger", (64, 32), 0),
+                 ("stereo", (8, 4), 0x020002), ("panorama", (8, 4), 0x020001), ("unknown", (8, 4), 0x050000))
+        for name, size, kind in views:
+            path = self.mpo(size, kind)
+            for capability, settings in (("image.adjust.invert", {}), ("image.geometry.auto-orient", {}),
+                                         ("image.format.convert", {"format": "png", "quality": 90})):
+                with self.subTest(name, capability=capability):
+                    result = self.invoke(capability, settings, path)
+                    self.assertNotIn("result", result)
+                    self.assertIn("single-frame", result["error"]["data"]["message"])
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
+
     def test_format_conversion_rejects_multipage_tiff_before_writing(self):
         path = os.path.join(self.dir, "pages.tiff")
         pages = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]

@@ -1731,7 +1731,7 @@ def invoke(params):
 
     if capability not in IMAGE_TO_IMAGE and capability not in SPECIAL:
         raise LookupError(capability)
-    single_frame = (capability in ("image.format.convert", "image.filter.glitch", "animation.sprite.unpack")
+    single_frame = (capability in ("image.format.convert", "animation.sprite.unpack") or capability in IMAGE_TO_IMAGE
                     or capability.startswith("image.geometry."))
     image = _open(params["inputs"]["image"], require_single_frame=single_frame)
     source_format = (image.format or "").lower()
