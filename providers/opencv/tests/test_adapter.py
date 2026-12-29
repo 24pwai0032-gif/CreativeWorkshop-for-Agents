@@ -943,7 +943,10 @@ class BrightenFaces(unittest.TestCase):
 
     @staticmethod
     def mean_l(picture, region):
-        return float(cv2.cvtColor(picture[region], cv2.COLOR_BGR2LAB)[..., 0].mean())
+        rgb = picture[region][..., :3]
+        if rgb.dtype == np.uint8:
+            return float(cv2.cvtColor(rgb, cv2.COLOR_BGR2LAB)[..., 0].mean())
+        return float(cv2.cvtColor(rgb.astype(np.float32) / np.iinfo(rgb.dtype).max, cv2.COLOR_BGR2LAB)[..., 0].mean() * 2.55)
 
     def test_face_gets_brighter_while_background_stays_unchanged(self):
         before = cv2.imread(self.portrait)
@@ -1047,6 +1050,76 @@ class BrightenFaces(unittest.TestCase):
         self.assertEqual(out.shape, rgba.shape)
         np.testing.assert_array_equal(out[..., 3], rgba[..., 3])
         np.testing.assert_array_equal(out[:40, :40], rgba[:40, :40])
+
+    def test_sixteen_bit_png_without_faces_stays_unchanged(self):
+        cases = (
+            ("solid-rgba16.png", np.full((64, 64, 4), (32768, 32768, 32768, 65535), np.uint16)),
+            ("partial-rgba16.png", np.full((64, 64, 4), (32768, 24576, 40960, 32768), np.uint16)),
+            ("solid-rgb16.png", np.full((64, 64, 3), (32768, 24576, 40960), np.uint16)),
+        )
+        for name, before in cases:
+            with self.subTest(name=name):
+                path = self._save(name, before)
+                out = self.run_brighten(path)["image"]
+                after = cv2.imread(out["path"], cv2.IMREAD_UNCHANGED)
+                self.assertEqual(out["props"]["faces"], 0)
+                self.assertEqual(after.dtype, np.uint16)
+                self.assertEqual(after.shape, before.shape)
+                np.testing.assert_array_equal(after, before)
+
+    def test_sixteen_bit_portrait_and_partial_transparency(self):
+        bgr8 = cv2.imread(self.portrait)
+        bgr16 = bgr8.astype(np.uint16) * 257
+
+        alpha8_full = np.zeros((320, 420), np.uint8)
+        alpha8_full[60:260, 110:310] = 255
+        alpha8_half = np.zeros((320, 420), np.uint8)
+        alpha8_half[60:260, 110:310] = 128
+
+        alpha16_full = np.zeros((320, 420), np.uint16)
+        alpha16_full[60:260, 110:310] = 65535
+        alpha16_half = np.zeros((320, 420), np.uint16)
+        alpha16_half[60:260, 110:310] = 32768
+
+        rgba8_full = np.dstack([bgr8, alpha8_full])
+        rgba8_half = np.dstack([bgr8, alpha8_half])
+        rgba16_full = np.dstack([bgr16, alpha16_full])
+        rgba16_half = np.dstack([bgr16, alpha16_half])
+
+        out8_full = cv2.imread(self.run_brighten(self._save("p8-full.png", rgba8_full), amount=0.6)["image"]["path"],
+                               cv2.IMREAD_UNCHANGED)
+        out8_half = cv2.imread(self.run_brighten(self._save("p8-half.png", rgba8_half), amount=0.6)["image"]["path"],
+                               cv2.IMREAD_UNCHANGED)
+        res16_full = self.run_brighten(self._save("p16-full.png", rgba16_full), amount=0.6)["image"]
+        res16_half = self.run_brighten(self._save("p16-half.png", rgba16_half), amount=0.6)["image"]
+        out16_full = cv2.imread(res16_full["path"], cv2.IMREAD_UNCHANGED)
+        out16_half = cv2.imread(res16_half["path"], cv2.IMREAD_UNCHANGED)
+
+        for res, before, after in ((res16_full, rgba16_full, out16_full), (res16_half, rgba16_half, out16_half)):
+            self.assertEqual(res["props"]["faces"], 1)
+            self.assertEqual(after.dtype, np.uint16)
+            self.assertEqual(after.shape, before.shape)
+            np.testing.assert_array_equal(after[..., 3], before[..., 3])
+            np.testing.assert_array_equal(after[:40, :40], before[:40, :40])
+        np.testing.assert_array_equal(out8_half[..., 3], rgba8_half[..., 3])
+        np.testing.assert_array_equal(out8_half[:40, :40], rgba8_half[:40, :40])
+
+        base_l = self.mean_l(bgr16, self.face_box)
+        l8_full = self.mean_l(out8_full, self.face_box)
+        l8_half = self.mean_l(out8_half, self.face_box)
+        l16_full = self.mean_l(out16_full, self.face_box)
+        l16_half = self.mean_l(out16_half, self.face_box)
+
+        self.assertGreater(l16_half, base_l + 2.0)
+        self.assertLess(l16_half, l16_full - 2.0)
+        self.assertGreater(l8_half, base_l + 2.0)
+        self.assertLess(l8_half, l8_full - 2.0)
+        self.assertAlmostEqual(l16_full, l8_full, delta=1.0)
+        self.assertAlmostEqual(l16_half, l8_half, delta=1.0)
+
+    def test_unsupported_bit_depth_is_rejected(self):
+        hdr = self._save("float32.tiff", np.full((64, 64, 3), 0.5, np.float32))
+        self.assertEqual(self.run_brighten(hdr)["code"], "input.unsuitable")
 
     def test_missing_or_unreadable_file_is_reported(self):
         self.assertEqual(self.run_brighten(os.path.join(self.dir, "gone.png"))["code"], "input.unreadable")

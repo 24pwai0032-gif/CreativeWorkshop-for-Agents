@@ -12,8 +12,37 @@ GUIDE_SIDE = 640        # guided filter runs on a compact copy of the face crop 
 SHADOW_GAMMA = 0.55     # fallback lift used only for detection when a backlit face hides in deep shadow
 
 
+class Unsuitable(ValueError):
+    """A readable picture whose sample format cannot be written back cleanly."""
+
+
+def _channel_max(image):
+    return float(np.iinfo(image.dtype).max)
+
+
+def _to_uint8(bgr):
+    if bgr.dtype == np.uint8:
+        return bgr
+    return np.rint(bgr.astype(np.float32) * (255.0 / _channel_max(bgr))).astype(np.uint8)
+
+
+def _align_alpha(bgr, unchanged):
+    """Match an IMREAD_UNCHANGED alpha channel to EXIF-oriented BGR without mixing orientations or bit depths."""
+    if unchanged.dtype != bgr.dtype:
+        raise Unsuitable(f"colour ({bgr.dtype}) and alpha ({unchanged.dtype}) channel depths do not match")
+    if unchanged.shape[:2] == bgr.shape[:2] and np.array_equal(unchanged[..., :3], bgr):
+        return unchanged[..., 3]
+    for flip in (False, True):
+        base = cv2.flip(unchanged, 1) if flip else unchanged
+        for rot in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            candidate = base if rot is None else cv2.rotate(base, rot)
+            if candidate.shape[:2] == bgr.shape[:2] and np.array_equal(candidate[..., :3], bgr):
+                return candidate[..., 3]
+    raise Unsuitable("the photo's alpha channel could not be aligned with its oriented colour channels")
+
+
 def _read_photo(path):
-    """(BGR image, optional alpha channel, optional ICC profile). Respects JPEG orientation and keeps PNG alpha."""
+    """(BGR image, optional alpha channel, optional ICC profile). Keeps 8/16-bit depth, orientation, and PNG alpha."""
     if not os.path.isfile(path):
         raise photos.Unreadable(f"photo not found: {path}")
     with open(path, "rb") as f:
@@ -21,22 +50,29 @@ def _read_photo(path):
     if not data:
         raise photos.Unreadable(f"{os.path.basename(path)} is empty")
     raw = np.frombuffer(data, np.uint8)
-    bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    bgr = cv2.imdecode(raw, cv2.IMREAD_ANYDEPTH | cv2.IMREAD_COLOR)
     if bgr is None:
         raise photos.Unreadable(f"{os.path.basename(path)} is not a picture that can be read. Save it as JPEG or PNG first")
-    unchanged = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+    if bgr.dtype not in (np.uint8, np.uint16):
+        raise Unsuitable(
+            f"{os.path.basename(path)} uses unsupported {bgr.dtype} samples; "
+            "save it as an 8-bit or 16-bit PNG, JPEG or TIFF first"
+        )
     alpha = None
-    if unchanged is not None and unchanged.ndim == 3 and unchanged.shape[2] == 4 and unchanged.shape[:2] == bgr.shape[:2]:
-        alpha = unchanged[..., 3]
+    if data[:2] != b"\xff\xd8":     # JPEG never carries alpha, and IMREAD_UNCHANGED ignores EXIF rotation
+        unchanged = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+        if unchanged is not None and unchanged.ndim == 3 and unchanged.shape[2] == 4:
+            alpha = _align_alpha(bgr, unchanged)
     return bgr, alpha, photos.profile(data)
 
 
 def _detect_faces(bgr, confidence, detector_factory):
     """Detect faces and 5 facial landmarks (eyes, nose, mouth corners) in full-resolution pixel coordinates."""
-    height, width = bgr.shape[:2]
+    bgr_8 = _to_uint8(bgr)
+    height, width = bgr_8.shape[:2]
     scale = min(1.0, LOOK / max(width, height))
     small = (max(1, round(width * scale)), max(1, round(height * scale)))
-    resized = bgr if scale == 1.0 else cv2.resize(bgr, small, interpolation=cv2.INTER_AREA)
+    resized = bgr_8 if scale == 1.0 else cv2.resize(bgr_8, small, interpolation=cv2.INTER_AREA)
     detector = detector_factory(small, confidence)
     found = detector.detect(resized)[1]
     if (found is None or len(found) == 0) and float(cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY).mean()) < 150.0:
@@ -181,7 +217,8 @@ def _apply_fill_light(bgr, mask, amount, warmth):
 
     roi = bgr[y0:y1, x0:x1]
     m = mask[y0:y1, x0:x1]
-    lab = cv2.cvtColor(roi.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB)
+    scale = _channel_max(bgr)
+    lab = cv2.cvtColor(roi.astype(np.float32) / scale, cv2.COLOR_BGR2LAB)
     l_norm = np.clip(lab[..., 0] / 100.0, 0.0, 1.0)
 
     # Smooth, strictly monotonic fill curve: lifts shadows and midtones while rolling off to zero at black and highlights.
@@ -199,7 +236,7 @@ def _apply_fill_light(bgr, mask, amount, warmth):
         lab[..., 2] = np.clip(lab[..., 2] + warmth * 6.0 * mid_w, -127.0, 127.0)
         lab[..., 1] = np.clip(lab[..., 1] + warmth * 1.5 * mid_w, -127.0, 127.0)
 
-    edited_roi = np.rint(np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0.0, 1.0) * 255.0).astype(np.uint8)
+    edited_roi = np.rint(np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0.0, 1.0) * scale).astype(bgr.dtype)
     result = bgr.copy()
     result_roi = result[y0:y1, x0:x1]
     np.copyto(result_roi, edited_roi, where=(m > 0.0)[..., None])
@@ -231,13 +268,14 @@ def brighten(path, settings, out_dir, detector_factory):
         all_faces = _detect_faces(bgr, confidence, detector_factory)
         selected = _select_faces(all_faces, face_selector)
         if selected and (amount > 0.0 or warmth != 0.0):
-            gray_norm = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+            scale = _channel_max(bgr)
+            gray_norm = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / scale
             full_mask = np.zeros(bgr.shape[:2], np.float32)
             for face in selected:
                 (y0, y1, x0, x1), face_mask = _single_face_mask(gray_norm, face, feather, protect_features)
                 full_mask[y0:y1, x0:x1] = np.maximum(full_mask[y0:y1, x0:x1], face_mask)
             if alpha is not None:
-                full_mask *= alpha.astype(np.float32) / 255.0
+                full_mask *= alpha.astype(np.float32) / scale
             result = _apply_fill_light(bgr, full_mask, amount, warmth)
         else:
             result = bgr

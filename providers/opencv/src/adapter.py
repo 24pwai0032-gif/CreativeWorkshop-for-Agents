@@ -221,6 +221,9 @@ def brighten_faces(path, settings, out_dir):
         return {"image": portrait.brighten(path, settings, out_dir, _detector)}
     except photos.Unreadable as exc:
         raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
+    except portrait.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "save the photo as an 8-bit or 16-bit PNG, JPEG or TIFF first") from exc
     except ValueError as exc:
         raise ProviderError("input.invalid", str(exc),
                             "check the settings with: bin/cw describe image.adjust.brighten-faces") from exc
