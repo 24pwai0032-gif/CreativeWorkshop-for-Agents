@@ -456,6 +456,13 @@ def analyze_compare(inp, s, out_dir):
                                  "mse": report["mse"], "identical": report["identical"]}}}
 
 
+def texture_maps(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import surface_maps
+    rgb, _ = _load_rgb(inp)
+    return surface_maps.write(rgb, s, out_dir)
+
+
 def _plate_strip(a, b, c, tolerance):
     """Select an observed RGB triple before smoothing out small exposure differences."""
     def distance(x, y):
@@ -508,16 +515,26 @@ def composite_clean_plate(inp, s, out_dir, middle, last):
     return _save_png(first, None, out_dir, icc=icc, dpi=_resolution(inp))
 
 
+def restore_deblur(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import deblur
+    rgb, alpha = _load_rgb(inp)
+    result = deblur.sharpen(rgb if alpha is None else _spread(rgb, alpha), s)
+    return _save_png(result, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
+
+
 HANDLERS = {
     "image.composite.clean-plate": composite_clean_plate,
     "image.analyze.compare": analyze_compare,
     "image.analyze.sharpness": analyze_sharpness,
     "image.color.match": color_match,
     "image.composite.mockup": composite_mockup,
-    "image.enhance.low-light": enhance_low_light,
     "image.filter.denoise": filter_denoise,
+    "image.restore.deblur": restore_deblur,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
+    "material.texture.maps": texture_maps,
+    "image.enhance.low-light": enhance_low_light,
 }
 
 
