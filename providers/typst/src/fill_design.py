@@ -15,19 +15,23 @@ from PIL import Image, ImageCms, ImageOps
 
 SVG, XLINK = "{http://www.w3.org/2000/svg}", "{http://www.w3.org/1999/xlink}"
 LABEL = "{http://www.inkscape.org/namespaces/inkscape}label"
-MOST_ROWS, MOST_PIXELS, MOST_BYTES = 1000, 100_000_000, 400_000_000
+FORMATS = ("JPEG", "PNG", "WEBP", "AVIF", "TIFF", "BMP", "GIF")
+MOST_ROWS, MOST_PIXELS, MOST_BYTES = 500, 100_000_000, 400_000_000
 AT_ONCE = 25                # pages made in one go, so that a long list does not fill the memory
 UNITS = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "mm": 96 / 25.4, "cm": 96 / 2.54, "in": 96}
 FIELD = re.compile(r"\{([^{}]{1,100})\}")
 MARK = re.compile(r"\{([^{}]{1,100})\}([ _-]?box)?")
 SMALLEST = 0.2              # of the size in the design
-LOOK = 200                  # pixels across the design when the space that words take is measured
+SEEN = "display:inline;visibility:visible;filter:none;clip-path:none;mask:none"
+LOOK = 300                  # pixels across the design when the space that words take is measured
 STAMP = (2020, 1, 1, 0, 0, 0)
 RESERVED = {"con", "prn", "aux", "nul", *(f"{port}{n}" for port in ("com", "lpt") for n in range(1, 10))}
 SIMILAR = {                 # fonts of the same widths, for computers without the first ones
     "arial": "Liberation Sans", "helvetica": "Liberation Sans", "helvetica neue": "Liberation Sans",
     "times new roman": "Liberation Serif", "times": "Liberation Serif", "courier new": "Liberation Mono",
     "courier": "Liberation Mono", "calibri": "Carlito", "cambria": "Caladea"}
+WEIGHTS = {"thin": 100, "extralight": 200, "light": 300, "": 400, "regular": 400, "roman": 400, "medium": 500,
+           "semibold": 600, "demibold": 600, "bold": 700, "extrabold": 800, "black": 900, "heavy": 900}
 GENERIC = {"serif": ("Times New Roman", "Liberation Serif", "Noto Serif", "DejaVu Serif"),
            "sans-serif": ("Arial", "Liberation Sans", "Helvetica", "Noto Sans", "DejaVu Sans"),
            "monospace": ("Courier New", "Liberation Mono", "Menlo", "DejaVu Sans Mono")}
@@ -43,7 +47,9 @@ def _plain(name):
 def read_rows(text):
     """The list as (headings, rows), each row a dictionary with the plain headings."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-    first = text.split("\n", 1)[0]
+    text = re.sub("^sep=.\n", "", text)                # Excel's note about the sign between the cells
+    text = re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", " ", text)
+    first = re.sub(r'"[^"]*"', "", text).split("\n", 1)[0]
     lines = [row for row in csv.reader(io.StringIO(text), delimiter=max(",;\t", key=first.count))
              if any(cell.strip() for cell in row)]
     if not lines:
@@ -87,7 +93,13 @@ class Photos:
         if sum(entry.file_size for entry in entries) > MOST_BYTES:
             raise ValueError("the photos are larger than 400 MB in total. Make them smaller first")
         for entry in entries:
-            whole = _plain(entry.filename.replace("\\", "/"))
+            name = entry.filename
+            if not entry.flag_bits & 0x800:         # the Finder writes UTF-8 without saying so
+                try:
+                    name = name.encode("cp437").decode("utf-8")
+                except UnicodeError:
+                    pass
+            whole = _plain(name.replace("\\", "/"))
             short = whole.rpartition("/")[2]
             for name in {whole, short, whole.rpartition(".")[0], short.rpartition(".")[0]} - {""}:
                 self.names.setdefault(name, []).append(entry)
@@ -105,7 +117,7 @@ class Photos:
         entry = found[0]
         if entry.filename not in self.ready:
             try:
-                with self.archive.open(entry) as stream, Image.open(stream) as image:
+                with self.archive.open(entry) as stream, Image.open(stream, formats=FORMATS) as image:
                     if image.width * image.height > MOST_PIXELS:
                         raise ValueError("it is too large")
                     self.ready[entry.filename] = _data_link(image)
@@ -157,7 +169,10 @@ class Design:
             raise ValueError(f"the design is not a readable SVG: {exc}") from exc
         if self.root.tag != SVG + "svg":
             raise ValueError("the design has to be an SVG file")
-        view = [float(part) for part in re.split(r"[\s,]+", self.root.get("viewBox", "").strip()) if part]
+        try:
+            view = [float(part) for part in re.split(r"[\s,]+", self.root.get("viewBox", "").strip()) if part]
+        except ValueError:
+            view = []
         sides = []
         for side, index in (("width", 2), ("height", 3)):
             text = self.root.get(side, "")
@@ -168,6 +183,11 @@ class Design:
         self.width, self.height = sides
         if not (self.width > 0 and self.height > 0 and math.isfinite(self.width * self.height)):
             raise ValueError("the design does not say how large it is. Give the svg a width and a height")
+        for text in self.root.iter(SVG + "text"):
+            for element in text.iter():
+                for name, side in (("x", self.width if len(view) != 4 else view[2]), ("y", self.height if len(view) != 4 else view[3])):
+                    if re.fullmatch(r"\s*[-+.\d]+%\s*", element.get(name, "")):
+                        element.set(name, f"{float(element.get(name).strip()[:-1]) / 100 * side:.10g}")
         self.view = view if len(view) == 4 and view[2] > 0 and view[3] > 0 else [0, 0, self.width, self.height]
         self.root.set("width", f"{self.width:.10g}")
         self.root.set("height", f"{self.height:.10g}")
@@ -182,7 +202,7 @@ class Design:
                 if child.tag not in (SVG + "image", SVG + "feImage"):
                     continue
                 link = (child.get("href") or child.get(XLINK + "href") or "").strip()
-                if link and not link.startswith(("data:", "#")) and not FIELD.fullmatch(link):
+                if link and not link.startswith("data:") and not (child.tag == SVG + "image" and FIELD.fullmatch(link)):
                     self.notes.append(f"The design links to a picture that is missing: {link[:100]}")
                     parent.remove(child)
 
@@ -190,9 +210,22 @@ class Design:
         """Name an installed font for each one that is missing, and say so. Otherwise a font with serifs comes in."""
         installed = {name.casefold(): name for name in installed}
         plain = next((name for name in GENERIC["sans-serif"] if name.casefold() in installed), "Libertinus Serif")
+        without_spaces = {name.replace(" ", ""): real for name, real in installed.items()}
+        similar = {name.replace(" ", ""): other.replace(" ", "").casefold() for name, other in SIMILAR.items()}
         missing = {}
 
+        def split(family):
+            """The parts of a name such as OpenSans-BoldItalic, with which some programs name one font of a family."""
+            name, _, kind = family.partition("-")
+            kind = kind.removesuffix("MT").lower()
+            slanted = next((end for end in ("italic", "oblique", "ital") if kind.endswith(end)), "")
+            if kind.removesuffix(slanted) not in WEIGHTS:
+                name, kind, slanted = family, "", ""
+            name = re.sub(r"(PS)?(MT)?$", "", name)
+            return name, str(WEIGHTS.get(kind.removesuffix(slanted), "")), slanted
+
         def better(families):
+            """(installed name, weight, slant): the last two only where the name of the font has them."""
             wanted = []
             for family in families.split(","):
                 family = family.strip().strip("\"'").strip()
@@ -200,13 +233,22 @@ class Design:
                 known = [family, SIMILAR.get(name, ""), *GENERIC.get(name, ())]
                 found = next((installed[one.casefold()] for one in known if one.casefold() in installed), None)
                 if found:
-                    return found
+                    return found, "", ""
+                name, weight, slanted = split(family)
+                closed = name.replace(" ", "").casefold()               # such names have no spaces
+                for one in (closed, similar.get(closed, "")):
+                    if one in without_spaces:
+                        return without_spaces[one], weight, slanted and "italic"
                 wanted.append(family)
             missing.update((family.casefold(), family) for family in wanted[:1] if family and family.casefold() not in GENERIC)
-            return plain
+            return plain, "", ""
 
         def in_css(css):
-            return re.sub(r"(font-family\s*:\s*)([^;{}]+)", lambda match: f"{match[1]}'{better(match[2])}'", css, flags=re.I)
+            def name(match):
+                family, weight, slant = better(match[1].replace("!important", ""))
+                return (f"font-family:'{family}'" + (f";font-weight:{weight}" if weight else "")
+                        + (f";font-style:{slant}" if slant else ""))
+            return re.sub(r"font-family\s*:\s*([^;{}]+)", name, css, flags=re.I)
 
         for element in self.root.iter():
             if element.tag == SVG + "style" and element.text:
@@ -214,7 +256,11 @@ class Design:
             if element.get("style"):
                 element.set("style", in_css(element.get("style")))
             if element.get("font-family"):
-                element.set("font-family", better(element.get("font-family")))
+                family, weight, slant = better(element.get("font-family"))
+                element.set("font-family", family)
+                for name, value in (("font-weight", weight), ("font-style", slant)):
+                    if value and not element.get(name):
+                        element.set(name, value)
         if not self.root.get("font-family") and "font-family" not in self.root.get("style", ""):
             self.root.set("font-family", plain)
         self.notes += [f"Font not installed, another one is used: {name}" for name in missing.values()]
@@ -223,16 +269,27 @@ class Design:
         """(shapes for pictures, shapes that words have to fit into) as {element: heading}."""
         places, boxes = {}, {}
         for element in self.root.iter():
-            if not isinstance(element.tag, str) or element.tag.removeprefix(SVG) not in ("image", "rect", "circle", "ellipse", "path"):
+            if not isinstance(element.tag, str):
                 continue
-            names = [element.get(LABEL), _decoded(element.get("id") or "")]
+            # Figma and Illustrator put a number behind a name that is there twice.
+            own = re.sub(r"(?<=\}|x)_\d+_?$", "", _decoded(element.get("id") or ""))
+            names = [element.get(LABEL), element.get("data-name"), own]
             if element.tag == SVG + "image":
                 names = [element.get("href"), element.get(XLINK + "href"), *names]
             match = next((match for name in names if name and (match := MARK.fullmatch(name.strip()))), None)
-            if match and match[2]:
+            if not match or element.tag.removeprefix(SVG) in ("text", "tspan", "textPath"):     # named after their words
+                continue
+            if match[2]:
                 boxes[element] = _plain(match[1])
-            elif match and element.tag != SVG + "path":
-                places[element] = _plain(match[1])
+                continue
+            # A layer with an effect is a group around the shape.
+            if any(True for _ in element.iter(SVG + "text")):
+                continue
+            shapes = [shape for shape in element.iter() if shape.tag in (SVG + "image", SVG + "rect", SVG + "circle", SVG + "ellipse")]
+            if len(shapes) == 1:
+                places[shapes[0]] = _plain(match[1])
+            else:
+                self.notes.append(f"The layer {match[0]} is not one circle, ellipse or rectangle, so no photo is put there")
         return places, boxes
 
     def texts(self):
@@ -305,7 +362,8 @@ def _put_photo(parent, element, link, turn):
     if width <= 0 or height <= 0:
         raise ValueError(f"the {kind} for a picture has no size in the design")
     group = ET.Element(SVG + "g", {name: element.get(name) for name in
-                                   ("transform", "clip-path", "mask", "filter", "opacity") if element.get(name)})
+                                   ("transform", "clip-path", "mask", "filter", "opacity", "display", "visibility", "id")
+                                   if element.get(name)})
     outline = f"cw-outline-{turn}"
     clip = ET.SubElement(ET.SubElement(group, SVG + "defs"), SVG + "clipPath", {"id": outline})
     shape = {name: element.get(name) for name in ("x", "y", "width", "height", "cx", "cy", "r", "rx", "ry") if element.get(name)}
@@ -314,9 +372,13 @@ def _put_photo(parent, element, link, turn):
         "href": link, "x": f"{x:.10g}", "y": f"{y:.10g}", "width": f"{width:.10g}", "height": f"{height:.10g}",
         "preserveAspectRatio": "xMidYMid slice", "clip-path": f"url(#{outline})"})
     # The shape again without its filling: a frame around the picture stays.
+    style = [part for part in element.get("style", "").split(";")
+             if part.partition(":")[0].strip() in ("opacity", "clip-path", "mask", "filter", "display", "visibility")]
+    if style:
+        group.set("style", ";".join(style))
     frame = ET.SubElement(group, element.tag, {name: text for name, text in element.attrib.items()
                                                if name not in ("transform", "clip-path", "mask", "filter", "opacity", "id")})
-    _add_style(frame, "fill:none")
+    _add_style(frame, "fill:none" + ";opacity:1;clip-path:none;mask:none;filter:none" * bool(style))
     group.tail = element.tail
     parent[list(parent).index(element)] = group
 
@@ -355,7 +417,7 @@ def _only(design_root, wanted, solid):
                 if solid:
                     part.attrib.pop("class", None)
                     part.attrib.pop("style", None)
-                _add_style(part, "fill:black;fill-opacity:1;opacity:1;stroke:none")
+                _add_style(part, "fill:black;fill-opacity:1;opacity:1;stroke:none;" + SEEN)
             return own
         if element.tag == SVG + "style":
             return ET.fromstring(ET.tostring(element))
@@ -366,6 +428,7 @@ def _only(design_root, wanted, solid):
         for name in ("opacity", "mask", "filter", "clip-path"):
             attributes.pop(name, None)
         made = ET.Element(element.tag, attributes)
+        _add_style(made, "opacity:1;" + SEEN)
         made.extend(inside)
         return made
 
@@ -383,8 +446,8 @@ def _reach(printer, pages, design):
     """The box of what is drawn on each page, in shares of the design from 0 to 1, or None for an empty one."""
     boxes = []
     ppi = 96 * LOOK / max(design.width, design.height)
-    for start in range(0, len(pages), 100):
-        for data in printer.make(pages[start:start + 100], (3 * design.width, 3 * design.height), ppi, clear=True):
+    for start in range(0, len(pages), AT_ONCE):
+        for data in printer.make(pages[start:start + AT_ONCE], (3 * design.width, 3 * design.height), ppi, clear=True):
             with Image.open(io.BytesIO(data)) as image:
                 box = image.convert("RGBA").getchannel("A").point(lambda value: 255 * (value > 40)).getbbox()
                 wide, tall = image.width / 3, image.height / 3
@@ -392,14 +455,18 @@ def _reach(printer, pages, design):
     return boxes
 
 
-def _smaller(text, factor):
-    """Make a text smaller around the point where it is set, so that it stays on its line."""
+def _anchor(text):
+    """The point where a text is set."""
     point = [next((element.get(name) for element in text.iter() if (element.get(name) or "").strip()), "0").replace(",", " ").split()[0]
              for name in ("x", "y")]
-    x, y = (_length(side, "a text") for side in point)
+    return [_length(side, "a text") for side in point]
+
+
+def _smaller(text, factor):
+    """Make a text smaller around the point where it is set, so that it stays on its line."""
+    x, y = _anchor(text)
     old = text.get("transform", "")
     text.set("transform", f"{old} translate({x:.10g} {y:.10g}) scale({factor:.6g}) translate({-x:.10g} {-y:.10g})".strip())
-    return old
 
 
 def _fit(printer, design, pages, box_of):
@@ -407,9 +474,15 @@ def _fit(printer, design, pages, box_of):
     waiting = {}
     for number, root, texts in pages:
         for heading, text in texts:
-            key = (heading, ET.tostring(text))
+            key = (heading, _only(root, text, solid=False))
             waiting.setdefault(key, []).append((number, root, text))
-    jobs = [(key, places) for key, places in waiting.items()]
+    jobs, notes = [], []
+    for key, places in waiting.items():
+        try:
+            _anchor(places[0][2])
+            jobs.append((key, places))
+        except ValueError:
+            notes.append(f"Row {places[0][0]}: the size of a text is not checked, as its place is not given in numbers")
 
     def look(todo, factors=None):
         """How far the words reach at these sizes. Without sizes, how far two letters in their place do."""
@@ -419,7 +492,7 @@ def _fit(printer, design, pages, box_of):
             old = text.get("transform")
             pieces = [] if factors else [(element, kind, getattr(element, kind)) for element, kind in _pieces(text)]
             for turn, (element, kind, words) in enumerate((piece for piece in pieces if (piece[2] or "").strip())):
-                setattr(element, kind, "" if turn else "\u00c1g")
+                setattr(element, kind, "\u00c1g" if not turn or kind == "text" and element.get("y") else "")
             if factors and factors[index] < 1:
                 _smaller(text, factors[index])
             shown.append(_only(root, text, solid=False))
@@ -434,38 +507,61 @@ def _fit(printer, design, pages, box_of):
     def both(limit, box):
         return box and (min(limit[0], box[0]), min(limit[1], box[1]), max(limit[2], box[2]), max(limit[3], box[3])) or limit
 
-    near = 1.5 / LOOK               # what a measurement can be off
+    near = 1 / LOOK               # what a measurement can be off
 
     def inside(box, limit):
         return box is None or (box[0] >= limit[0] - near and box[1] >= limit[1] - near
                                and box[2] <= limit[2] + near and box[3] <= limit[3] + near)
 
-    limits = [box_of.get(key[0]) or (0.02, 0, 0.98, 1) for key, _ in jobs]
+    page = (0.02, 0, 0.98, 1)
+    limits = [box_of.get(key[0]) or page for key, _ in jobs]
+    if box_of:
+        for index, letters in enumerate(look(jobs)):
+            box = limits[index]
+            if box is not page and letters:
+                if letters[0] > box[2] or letters[2] < box[0] or letters[1] > box[3] or letters[3] < box[1]:
+                    limits[index] = page                # another text with the same heading, somewhere else
+                else:                                   # further lines below the box
+                    limits[index] = (box[0], min(box[1], letters[1]), box[2], max(box[3], letters[3]))
     over = [each for each in zip(jobs, limits, look(jobs, [1] * len(jobs))) if not inside(each[2], each[1])]
     # Where even two letters stand out, as by design, longer words may stand out as far.
-    over = [(job, limit if job[0][0] in box_of else both(limit, letters), box)
+    over = [(job, both(limit, letters) if limit[0] == page[0] and limit[2] == page[2] else limit, box)
             for (job, limit, box), letters in zip(over, look([job for job, *_ in over]) if over else [])]
-    over = [(job, limit) for job, limit, box in over if not inside(box, limit)]
+    over = [each for each in over if not inside(each[2], each[1])]
     if not over:
-        return 0, []
-    todo = [job for job, _ in over]
+        return 0, notes
+    todo, full = [job for job, *_ in over], [box for *_, box in over]
+    over = [(job, limit) for job, limit, _ in over]
     least = look(todo, [SMALLEST] * len(todo))
-    notes, bounds, low, high = [], [], [SMALLEST] * len(todo), [1.0] * len(todo)
+    bounds = []
     for (key, places), (_, limit), box in zip(todo, over, least):
         if not inside(box, limit):
             words = " ".join("".join(places[0][2].itertext()).split())
             notes.append(f"Row {places[0][0]}: there is no room for {words[:60]!r}")
             limit = both(limit, box)
         bounds.append(limit)
-    for _ in range(6):
-        middle = [(a + b) / 2 for a, b in zip(low, high)]
-        for index, box in enumerate(look(todo, middle)):
-            if inside(box, bounds[index]):
-                low[index] = middle[index]
-            else:
-                high[index] = middle[index]
+
+    def fitting(index, size, box):
+        """The size that just fits. Each side moves evenly with the size, so this one and the smallest tell it."""
+        best = size
+        for side, sign in enumerate((-1, -1, 1, 1)):
+            small, large, limit = least[index][side], box[side], bounds[index][side]
+            if sign * (large - limit) > 0 and sign * (large - small) > 1e-9:
+                best = min(best, SMALLEST + (size - SMALLEST) * (limit - small) / (large - small))
+        return max(SMALLEST, best)
+
+    sizes = [fitting(index, 1.0, box) for index, box in enumerate(full)]
+    wrong = range(len(todo))
+    for _ in range(8):              # very long words went on behind what was looked at, so look again
+        boxes = look([todo[index] for index in wrong], [sizes[index] for index in wrong])
+        wrong = [(index, box) for index, box in zip(wrong, boxes) if not inside(box, bounds[index])]
+        for index, box in wrong:
+            sizes[index] = max(SMALLEST, 0.995 * fitting(index, sizes[index], box))
+        wrong = [index for index, _ in wrong]
+        if not wrong:
+            break
     changed = 0
-    for (_, places), factor in zip(todo, low):
+    for (_, places), factor in zip(todo, sizes):
         for _, _, text in places if factor < 0.99 else ():
             _smaller(text, factor)
             changed += 1
@@ -473,7 +569,9 @@ def _fit(printer, design, pages, box_of):
 
 
 def _file_name(words, number, used):
-    name = re.sub(r"[^\w.-]+", "-", unicodedata.normalize("NFC", words)).strip("-._")[:80].rstrip("-._") or f"{number:04d}"
+    # Vowel signs, as in Hindi, are no letters for Python.
+    kept = (c if c.isalnum() or c in "_.-" or unicodedata.category(c)[0] == "M" else "-" for c in unicodedata.normalize("NFC", words))
+    name = re.sub("-{2,}", "-", "".join(kept)).strip("-._")[:80].rstrip("-._") or f"{number:04d}"
     if name.lower().split(".")[0] in RESERVED:
         name = f"card-{name}"
     base, turn = name, 2
@@ -498,6 +596,16 @@ def write(template, text, photos, s, out_dir):
     design.use_fonts(available.families())
     places, boxes = design.marks()
     file_name = str(s.get("name") or "").strip() or "{" + head[0] + "}"
+    links = {}
+
+    def shelve(link):
+        """Pictures wait in files next to the pages: a long list would hold each one a thousand times."""
+        match = re.match(r"\s*data:image/(png|jpe?g);base64,", link)
+        return links.setdefault(link, f"picture-{len(links)}.{match[1]}") if match else link
+    for element in design.root.iter(SVG + "image"):
+        for name in ("href", XLINK + "href"):
+            if element.get(name):
+                element.set(name, shelve(element.get(name)))
     whole = ET.tostring(design.root)
     order = {element: index for index, element in enumerate(design.root.iter())}
     places = {order[element]: name for element, name in places.items()}
@@ -518,14 +626,16 @@ def write(template, text, photos, s, out_dir):
                     texts.append((next((name for name in headings if name in boxes.values()), headings[0]), element))
         for index, element in enumerate(elements):
             for name, value in element.attrib.items():
-                if index not in places and name not in ("id", LABEL) and "{" in value:
+                if index not in places and "{" in value and name not in ("id", "data-name", LABEL, "href", XLINK + "href"):
                     filled = FIELD.sub(lambda match: {"row": str(number), **row}.get(_plain(match[1]), match[0]), value)
                     fields += filled != value
+                    if number == 1 and filled == value and FIELD.search(value):
+                        design.notes.append(f"The list has no column for {value[:60]} in the design")
                     element.set(name, filled)
         for index, heading in places.items():
             element, picture = elements[index], _value(heading, row, number, head)
             if picture:
-                _put_photo(parents[element], element, photos.link(picture, number), index)
+                _put_photo(parents[element], element, shelve(photos.link(picture, number)), index)
             elif element.tag == SVG + "image":
                 parents[element].remove(element)
         fields += len(texts) + len(places)
@@ -534,9 +644,18 @@ def write(template, text, photos, s, out_dir):
     if not fields:
         raise ValueError(f"the design has no field to fill. Write a heading in braces into a text, such as {{{head[0]}}}")
 
+    drafts = (ET.tostring(root) for _, root, _ in pages)
+    weights = {name.encode(): len(link) * 3 // 4 for link, name in links.items()}
+    if weights and sum(weights[name] for page in drafts for name in re.findall(rb"picture-\d+\.\w+", page)) > MOST_BYTES:
+        raise ValueError("all pages together would hold more than 400 MB of pictures. "
+                         "Make the pictures in the design smaller, or split the list")
+
     out = os.path.join(out_dir, "cards.zip")
     with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(out, "w") as archive:
         printer, smaller, notes = Printer(folder, available), 0, []
+        for link, name in links.items():
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(base64.b64decode(link.split(",", 1)[1]))
         if s.get("fit_text", True):
             box_of = {}
             if boxes:
@@ -552,8 +671,9 @@ def write(template, text, photos, s, out_dir):
             for name, page in zip(names, finished):
                 store(name + ".pdf", printer.make([page], size))
         else:
-            for start in range(0, len(finished), AT_ONCE):
-                made = printer.make(finished[start:start + AT_ONCE], size, 96 * wide / design.width)
+            at_once = max(1, min(AT_ONCE, MOST_PIXELS // (wide * tall)))
+            for start in range(0, len(finished), at_once):
+                made = printer.make(finished[start:start + at_once], size, 96 * wide / design.width)
                 for name, picture in zip(names[start:], made):
                     with Image.open(io.BytesIO(picture)) as image:
                         if image.size != (wide, tall):          # rounded up by a pixel
@@ -561,7 +681,7 @@ def write(template, text, photos, s, out_dir):
                             image.resize((wide, tall), Image.Resampling.LANCZOS).save(data, "PNG")
                             picture = data.getvalue()
                     store(name + ".png", picture)
-        store("all.pdf" if "all" not in used else "all-pages.pdf", printer.make(finished, size))
+        store(_file_name("all", 0, used) + ".pdf", printer.make(finished, size))
     props = {"cards": len(rows), "texts_made_smaller": smaller, "bytes": os.path.getsize(out)}
     if kind == "png":
         props |= {"width": wide, "height": tall}

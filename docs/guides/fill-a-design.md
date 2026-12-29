@@ -25,7 +25,7 @@ Words that would run over the edge of the page are made smaller until they fit. 
 
 ## The list
 
-A CSV as any spreadsheet saves it, with headings in the first row. It can have 1,000 rows. For photos, write the file name with or without its folder and ending. JPEG, PNG, WebP, AVIF, TIFF, BMP and GIF work, and photos that were taken sideways are turned.
+A CSV as any spreadsheet saves it, with headings in the first row. It can have 500 rows, which takes about a minute. For photos, write the file name with or without its folder and ending. JPEG, PNG, WebP, AVIF, TIFF, BMP and GIF work, and photos that were taken sideways are turned.
 
 The files are named after the first column. `--name "{class}-{name}"` puts names together from others.
 
@@ -39,5 +39,6 @@ The fonts of the design have to be installed on this computer. If one is not, an
 
 - Look at a few pictures before you print hundreds, above all the longest names.
 - Pictures in the design have to be inside the SVG file or lie next to it.
+- Words behind a value in the same line do not always move along when the value is long. Put them into a text of their own, or above and below it.
 - CSS variables and text that flows in a box or along a curve are not filled reliably. Use plain text lines.
 - To fill the fields of a PDF form instead, use `document.pdf.mail-merge`.

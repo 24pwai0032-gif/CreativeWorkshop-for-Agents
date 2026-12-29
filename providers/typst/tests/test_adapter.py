@@ -14,7 +14,7 @@ import zlib
 from unittest import mock
 
 import typst
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 sys.path.insert(0, os.path.dirname(ADAPTER))
@@ -469,6 +469,10 @@ class FillDesignTests(unittest.TestCase):
                     self.assertLessEqual(long[2], 198)
                     self.assertAlmostEqual(short[3], long[3], delta=3)          # still on its line
                     self.assertTrue(long[0] <= 6 or long[2] >= 194, long)       # and no smaller than it has to be
+        for count in (5, 8, 11):            # up to several pages wide
+            files, props = self.fill('<text x="5" y="50" font-size="16">{n}</text>', "n\n" + "long words " * count)
+            self.assertNotIn("warnings", props, count)
+            self.assertTrue(180 <= self.ink(next(iter(files.values())))[2] <= 198, count)
         free, props = self.fill('<text x="100" y="50" font-size="20">{n}</text>', rows, fit_text=False)
         self.assertGreaterEqual(self.ink(list(free.values())[1])[2], 195)
         self.assertEqual(props["texts_made_smaller"], 0)
@@ -491,6 +495,131 @@ class FillDesignTests(unittest.TestCase):
         files, props = self.fill(text, "n\na longer word")
         self.assertEqual(props["texts_made_smaller"], 1)
         self.assertGreater(self.ink(files["a-longer-word.png"])[2], 190)
+
+    def test_a_box_is_for_the_text_in_it(self):
+        text = ('<rect id="{n} box" x="10" y="5" width="90" height="40" {}/><text x="10" y="35" font-size="24">{n}</text>')
+        for hidden in ('opacity="0"', 'fill="none"', 'display="none"', 'style="visibility:hidden"'):
+            for around in ("{}", '<g style="display:none">{}</g>'):
+                with self.subTest(hidden=hidden, around=around):
+                    box, words = text.replace("{}", hidden).split("<text")
+                    _, props = self.fill(around.replace("{}", box) + "<text" + words, "n\nMia\nMaximiliane")
+                    self.assertEqual(props["texts_made_smaller"], 1)
+        # the same heading once more, outside of the box
+        files, props = self.fill(text.replace("{}", 'opacity="0"') + '<text x="10" y="90" font-size="24">{n}</text>', "n\nMia\nMaximiliane")
+        self.assertEqual(props["texts_made_smaller"], 1)
+        self.assertNotIn("warnings", props)
+        self.assertGreater(self.ink(files["Maximiliane.png"].crop((0, 60, 200, 100)))[2], 120)
+        # a second line below the box
+        two = text.replace("{}", 'opacity="0"').replace("{n}</text>", '{n}<tspan x="10" y="70">{r}</tspan></text>')
+        self.assertEqual(self.fill(two, "n,r\nMia,Guest")[1]["texts_made_smaller"], 0)
+
+    def test_equal_texts_in_different_places_are_measured_apart(self):
+        text = '<text x="10" y="40" font-size="16">{n}</text>'
+        files, props = self.fill(f'<g>{text}</g><g transform="translate(90 40)">{text}</g>', "n\nMaria Magdalena")
+        self.assertEqual(props["texts_made_smaller"], 1)
+        self.assertLessEqual(self.ink(files["Maria-Magdalena.png"])[2], 198)
+
+    def test_texts_placed_in_percent_and_with_effects(self):
+        for text in ('<text x="50%" y="50%" text-anchor="middle" font-size="20">{n}</text>',
+                     '<style>.a{filter:url(#f)}</style><defs><filter id="f"><feOffset dx="0" dy="1"/></filter></defs>'
+                     '<text class="a" x="100" y="50" text-anchor="middle" font-size="20">{n}</text>'):
+            files, props = self.fill(text, "n\nMia\n" + "long words " * 3)
+            self.assertEqual(props["texts_made_smaller"], 1)
+            left, _, right, _ = self.ink(files["Mia.png"])
+            self.assertAlmostEqual((left + right) / 2, 100, delta=3)
+        self.assertIn("not checked", self.fill('<text x="1em" y="50">{n}</text>', "n\nMia")[1]["warnings"][0])
+
+    def test_layers_as_different_programs_name_them(self):
+        photos, rows = {"m.png": Image.new("RGB", (40, 40), "red")}, "n,p\nmia,m"
+        shape, text = '<circle {} cx="{}" cy="50" r="30" fill="lime"/>', '<text x="-99">{n}</text>'
+        for names in (['id="{p}"', 'id="{p}_2"'], ['id="_x7B_p_x7D_"', 'id="_x7B_p_x7D__1_"'], ['id="_p_" data-name="{p}"'] * 2,
+                      ['xmlns:i="http://www.inkscape.org/namespaces/inkscape" i:label="{p}" id="path1"'] * 2):
+            with self.subTest(names=names):
+                files, _ = self.fill(text + "".join(shape.format(name, x) for name, x in zip(names, (50, 150))), rows, photos)
+                for x in (50, 150):
+                    self.near(files["mia.png"].getpixel((x, 50)), (255, 0, 0))
+        files, _ = self.fill(text + f'<g id="{{p}}" opacity=".5">{shape.format("", 50)}</g>', rows, photos)
+        self.near(files["mia.png"].getpixel((50, 50)), (255, 128, 128))
+        files, props = self.fill(text + '<path id="{p}" d="M0 0H100V100Z"/>', rows, photos)
+        self.assertIn("{p} is not one circle", props["warnings"][0])
+        # Figma names a text after its words, and a group can have the name of a text in it
+        files, props = self.fill('<g id="{n}"><rect width="9" height="9"/><text id="{n}" y="50">{n}</text></g>', rows)
+        self.assertNotIn("warnings", props)
+
+    def test_effects_on_a_photo_shape(self):
+        photos = {"m.png": Image.new("RGB", (40, 40), "red")}
+        for name, value in (("opacity", ".5"), ("clip-path", "url(#c)")):
+            for form in (f'{name}="{value}"', f'style="fill:lime;{name}:{value}"'):
+                with self.subTest(form=form):
+                    files, _ = self.fill('<clipPath id="c"><rect width="100" height="100"/></clipPath><text x="-99">{p}</text>'
+                                         f'<rect id="{{p}}" x="50" width="100" height="100" fill="lime" {form}/>', "p\nm", photos)
+                    left, right = (files["m.png"].getpixel((x, 50)) for x in (75, 125))
+                    self.near(left, (255, 128, 128) if name == "opacity" else (255, 0, 0))
+                    self.near(right, (255, 128, 128) if name == "opacity" else (255, 255, 255))
+
+    def test_names_in_other_scripts_and_other_archives(self):
+        names = ["\u0938\u0940\u0924\u093e", "Zo\u00eb", "e\u0301"]
+        files, _ = self.fill("<text>{n}</text>", "n\n" + "\n".join(names))
+        self.assertEqual(list(files), [names[0] + ".png", names[1] + ".png", "\u00e9.png", "all.pdf"])
+        # a Mac writes such names without saying how, and with the accent as a letter of its own
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("Zoe\u0308.png", self.saved(Image.new("RGB", (9, 9), "red")))
+            archive.writestr("__MACOSX/Zoe\u0308.png", b"no picture")
+        raw = data.getvalue()
+        for mark, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            for match in list(re.finditer(re.escape(mark), raw)):
+                raw = raw[:match.start() + at] + b"\0\0" + raw[match.start() + at + 2:]
+        import fill_design
+        path = os.path.join(self.tmp, "mac.zip")
+        with open(path, "wb") as f:
+            f.write(raw)
+        self.assertTrue(fill_design.Photos(path).link("Zo\u00eb", 1).startswith("data:image/jpeg"))
+
+    def test_no_file_is_there_twice(self):
+        files, _ = self.fill("<text>{n}</text>", "n\nall\nall-2\nALL", format="pdf")
+        self.assertEqual(list(files), ["all.pdf", "all-2.pdf", "ALL-3.pdf", "all-4.pdf"])
+
+    def test_commas_in_the_first_heading(self):
+        files, _ = self.fill("<text>{Last, First}{n}</text>", 'sep=;\n"Last, First";n\nLi;1\n')
+        self.assertEqual(list(files), ["Li.png", "all.pdf"])
+
+    def test_colour_profiles_of_photos(self):
+        swapped = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+        red, green = swapped.index(b"rXYZ"), swapped.index(b"gXYZ")
+        swapped[red:red + 4], swapped[green:green + 4] = b"gXYZ", b"rXYZ"
+        photo = self.saved(Image.new("RGB", (40, 40), (255, 0, 0)), icc_profile=bytes(swapped))
+        files, _ = self.fill('<image href="{p}" width="100" height="100"/>', "p\nm", {"m.png": photo})
+        self.near(files["m.png"].getpixel((50, 50)), (0, 255, 0), 30)
+
+    def test_names_of_single_fonts(self):
+        text = '<style>.a{{font-family:{0}}}</style><text x="10" y="50" font-size="30" {1}>{{n}} iii WWW</text>'
+        plain, _ = self.fill(text.format("serif", 'font-family="DejaVu Sans Mono"'), "n\na")
+        bold, _ = self.fill(text.format("serif", 'font-family="DejaVu Sans Mono" font-weight="700"'), "n\na")
+        self.assertNotEqual(plain["a.png"].tobytes(), bold["a.png"].tobytes())
+        for named in (text.format("serif", 'font-family="DejaVuSansMono-Bold"'), text.format("'DejaVuSansMono-Bold'", 'class="a"')):
+            files, props = self.fill(named, "n\na")
+            self.assertNotIn("warnings", props)
+            self.assertEqual(files["a.png"].tobytes(), bold["a.png"].tobytes())
+        if "Liberation Sans" in typst.Fonts().families():
+            for name in ("ArialMT", "Arial-BoldMT", "Arial-BoldItalicMT", "TimesNewRomanPS-BoldMT"):
+                self.assertNotIn("warnings", self.fill(text.format(name, 'class="a"'), "n\na")[1], name)
+
+    def test_large_pictures_are_kept_once_and_limited(self):
+        import fill_design
+        noise = Image.effect_noise((300, 300), 90)
+        link = fill_design._data_link(noise.convert("RGB"))
+        design = f'<image href="{link}" width="200" height="100"/><text x="-99">{{n}}</text>'
+        files, _ = self.fill(design, "n\na\nb")
+        self.assertGreater(len(self.ink(files["b.png"])), 0)
+        with mock.patch.object(fill_design, "MOST_BYTES", len(link)), self.assertRaisesRegex(ValueError, "all pages together"):
+            fill_design.write(os.path.join(self.tmp, "design.svg"), "n\na\nb", None, {}, self.tmp)
+        with mock.patch.object(fill_design, "MOST_ROWS", 2), self.assertRaisesRegex(ValueError, "2 is the most"):
+            fill_design.read_rows("n\na\nb\nc")
+
+    def test_a_misspelt_heading_in_the_drawing_is_reported(self):
+        _, props = self.fill('<rect width="9" height="9" fill="{color}"/><text>{n}</text>', "n,colour\na,red")
+        self.assertIn("{color}", props["warnings"][0])
 
     def test_photos_fill_their_shape(self):
         photo = Image.new("RGB", (80, 40), "blue")
