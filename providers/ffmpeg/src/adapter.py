@@ -36,6 +36,9 @@ import camera_move as moves  # noqa: E402
 import auto_clip as clipping  # noqa: E402
 import slideshow as slides  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import time_slice as time_slice_mod  # noqa: E402
+
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 FILES = os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files")
@@ -4594,6 +4597,10 @@ def video_audio_match_mix(inp, s, out_dir, reference=None, blueprint=None):
     return {"video": result}
 
 
+def video_frames_time_slice(inp, s, out_dir):
+    return time_slice_mod.render_time_slice(inp, s, out_dir, FFMPEG, _probe, _sdr, _square, Stop)
+
+
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
     "audio.analyze.clipping": ("audio", audio_analyze_clipping),
@@ -4665,6 +4672,7 @@ HANDLERS = {
     "video.frames.extract": ("video", video_frames_extract),
     "video.frames.thumbnail": ("video", video_frames_thumbnail),
     "video.frames.to-sprite-sheet": ("video", video_frames_to_sprite_sheet),
+    "video.frames.time-slice": ("video", video_frames_time_slice),
     "video.generate.audiogram": ("audio", video_generate_audiogram),
     "video.stabilize.deshake": ("video", video_stabilize_deshake),
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
