@@ -454,6 +454,7 @@ def audio_edit_fade(inp, s, out_dir):
     if fi > 0:
         filters.append(f"afade=t=in:st=0:d={fi}:curve={curve}")
     if fo > 0:
+        fo = min(fo, dur) if dur > 0 else fo        # a fade longer than the sound would be cut off before it is silent
         st = max(0.0, dur - fo)
         filters.append(f"afade=t=out:st={st:.4f}:d={fo}:curve={curve}")
     af = ",".join(filters) if filters else "anull"
@@ -557,7 +558,11 @@ def audio_format_channels(inp, s, out_dir):
     out = os.path.join(out_dir, "audio.wav")
     # For 32-bit recordings FFmpeg adds the channels up without making room for the sum, so say that 1 is the loudest.
     mix = f"aresample=out_chlayout={'mono' if ch == 1 else 'stereo'}:rematrix_maxval=1"
-    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
+    info = _probe(inp)
+    if ch == 2 and info["channels"] == 1:
+        # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides get it as loud as it is.
+        mix = "pan=stereo|c0=c0|c1=c0"
+    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", info["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 
@@ -576,14 +581,14 @@ def _audio_codec(fmt, inp):
     return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
-def _encode_lossy(args, codec, bitrate, out):
+def _encode_lossy(args, codec, bitrate, out, after=()):
     try:
-        _run(args + ["-b:a", bitrate, out])
+        _run(args + ["-b:a", bitrate, out, *after])
     except RuntimeError:
         # These refuse bitrates that are too high for the sample rate or channel count: step down.
         if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
-        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
+        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out, after)
 
 
 def audio_format_convert(inp, s, out_dir):
@@ -996,11 +1001,12 @@ def video_audio_extract(inp, s, out_dir):
     fmt = s.get("format", "wav")
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn", "-c:a", codec]
+    # Sound that starts after the picture keeps the silence before it, so that captions made from it fit the video.
+    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec]
     if lossy:
-        _encode_lossy(args, codec, "192k", out)
+        _encode_lossy(args, codec, "192k", out, _picture_in_play())
     else:
-        _run(args + [out])
+        _run(args + [out, *_picture_in_play()])
     return {"audio": _audio_out(out, fmt)}
 
 
@@ -1509,6 +1515,14 @@ def video_frames_thumbnail(inp, s, out_dir):
         args += ["-vf", ",".join(vf_parts)]
     args += ["-frames:v", "1", out]
     _run(args)
+    if not os.path.isfile(out) and 0 <= t < info["duration"]:
+        # No picture starts at or after this time, but the video has not ended: its last picture is still on screen.
+        look = [part for part in vf_parts if not part.startswith("trim=")]
+        for back in (1, 10, None):          # read the end only, and all of it when the last picture stays longer
+            _run([*(["-sseof", f"-{back}"] if back else []), *_picture(inp, info), "-map", "0:V:0",
+                  *(["-vf", ",".join(look)] if look else []), "-update", "1", out])
+            if os.path.isfile(out):
+                break
     if not os.path.isfile(out):
         raise ValueError(f"no frame at {t}s; the video is {info['duration']:.2f}s long")
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
@@ -1897,6 +1911,15 @@ def video_timeline_loop(inp, s, out_dir):
 
 # The sound of a recording often starts after the picture. Fill that gap with silence before a filter restarts the clock.
 SOUND_FROM_START = "aresample=async=1:first_pts=0"
+
+
+def _picture_in_play(source=0):
+    """A second output that reads one picture, if there is any, and keeps nothing.
+
+    In a transport stream FFmpeg counts from the first stream that is used. With only the sound in use,
+    sound that starts late would count from its own start and lose the silence before it.
+    """
+    return ["-map", f"{source}:V:0?", "-frames:v", "1", "-f", "null", "-"]
 
 
 def video_timeline_change_speed(inp, s, out_dir):
@@ -2842,7 +2865,7 @@ def _reversed_sound(inp, length, folder):
     os.mkdir(audio)
     _run(["-i", inp, "-map", "0:a:0", "-af", f"{SOUND_FROM_START},apad,atrim=end={length:.6f}",
           "-c:a", "pcm_f32le", "-f", "segment", "-segment_time", str(REVERSE_AUDIO_SECONDS),
-          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav")])
+          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav"), *_picture_in_play()])
     listing = os.path.join(audio, "reverse.txt")
     pieces = sorted(os.listdir(audio), reverse=True)
     with open(listing, "w", encoding="ascii") as index:
@@ -2891,7 +2914,7 @@ def video_timeline_reverse(inp, s, out_dir):
         encode = _video_encode_args("mp4") if times == 1 else ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
                                                                 "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
         _run([*args, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
-              "-r", f"{fps:g}", *encode, turn], even_frame=False)
+              "-r", f"{fps:g}", *encode, turn, *(_picture_in_play(2) if sound and boomerang else [])], even_frame=False)
         if times > 1:
             _run(["-stream_loop", str(times - 1), "-i", turn, *_video_encode_args("mp4"), out], even_frame=False)
     return {"video": _video_out(out, "mp4")}
@@ -3414,6 +3437,129 @@ def video_color_apply_lut(inp, s, out_dir):
         args += _video_encode_args("mp4") + [out]
         _run(args)
     return {"video": _video_out(out, "mp4")}
+
+
+def _line_place(s, length):
+    """Where the line stands at each moment, as a share of the picture that still shows the first version."""
+    movement, sweep, hold = s.get("movement", "back-and-forth"), float(s.get("sweep", 2)), float(s.get("hold", 0.7))
+    if movement == "middle":
+        return "0.5"
+    if movement == "once":
+        # A clip that is too short for the whole move still ends on the second version.
+        shrink = min(1, length / (sweep + 2 * hold))
+        return f"(0.5+0.5*cos(PI*clip((t-{hold * shrink:.6f})/{sweep * shrink:.6f},0,1)))"
+    # A short clip gets one faster round, so that the second version is always seen whole.
+    shrink = min(1, length / (2 * (sweep + hold)))
+    sweep, hold = sweep * shrink, hold * shrink
+    half = sweep + hold
+    there = f"clip((mod(t,{2 * half:.6f})-{hold:.6f})/{sweep:.6f},0,1)"
+    back = f"clip((mod(t,{2 * half:.6f})-{half + hold:.6f})/{sweep:.6f},0,1)"
+    return f"(0.5+0.5*cos(PI*({there}-{back})))"
+
+
+def _comparison(before, after, s, out_dir, stills):
+    infos = [_probe(before), _probe(after)]
+    for info, name in zip(infos, ("first", "second")):
+        if not info["has_video"]:
+            raise Stop("video.no-picture", f"the {name} file has no picture", "choose two versions of the same picture or video")
+    if stills:
+        round_trip = float(s.get("sweep", 2)) + 2 * float(s.get("hold", 0.7))
+        if s.get("movement", "back-and-forth") == "back-and-forth":
+            round_trip = 2 * (float(s.get("sweep", 2)) + float(s.get("hold", 0.7)))
+        length, fps = float(s.get("duration", 0)) or round_trip, int(s.get("fps", 30))
+    else:
+        length, fps = min(info["duration"] for info in infos), max(map(_playback_rate, infos))
+    if length * fps < 1:
+        raise Stop("video.too-short", "one of the videos has no length", "choose two videos that play")
+
+    # The bigger version sets the frame, so an enlarged picture is not made small again.
+    shown = max(((_shown_width(info), info["height"]) for info in infos), key=lambda size: size[0] * size[1])
+    scale = min(1, int(s.get("largest_side", 1920)) / max(shown))
+    wide, high = _even(shown[0] * scale), _even(shown[1] * scale)
+    down = s.get("direction", "sideways") == "down"
+    across = high if down else wide
+
+    color = _hex(s.get("line_color", "#ffffff"), "line_color")
+    red, green, blue = (int(color[n:n + 2], 16) for n in (0, 2, 4))
+    dark = 30 if red * 0.299 + green * 0.587 + blue * 0.114 > 128 else 235        # the arrows on the handle
+    knob = max(16, _even(min(wide, high) * 0.075))
+    font, size, margin = _system_font(), max(12, round(min(wide, high) * 0.045)), max(6, round(min(wide, high) * 0.035))
+
+    def label(text, second):
+        text = " ".join(str(text).split())
+        if not text:
+            return ""
+        placed, letters = f"x={margin}:y={margin}", size
+        if second:
+            placed = f"x={margin}:y=h-text_h-{margin}" if down else f"x=w-text_w-{margin}:y={margin}"
+        chosen = ""
+        if font:
+            _require_font_chars(text, font)
+            text, letters = _fit_title(text, size, font, (wide if down else wide // 2, high // 3), margin, False)
+            chosen = "fontfile='" + font.replace("\\", "/").replace(":", "\\:") + "':"
+        return (f",drawtext={chosen}text='{_ff_escape(text)}':expansion=none:fontsize={letters}:fontcolor=white:"
+                f"box=1:boxcolor=black@0.45:boxborderw={max(4, letters // 3)}:{placed}")
+
+    parts = []
+    for number, (info, name) in enumerate(zip(infos, ("before_label", "after_label"))):
+        look = _sdr(info) + _square(info)
+        if stills:              # a cut-out is shown on white, not with the colours hidden behind it
+            parts.append(f"[{number}:V:0]{look}format=rgba,split[c{number}][d{number}];[c{number}]lutrgb=r=255:g=255:b=255:a=255[e{number}];"
+                         f"[e{number}][d{number}]overlay=format=gbrp,trim=end_frame=1,loop=-1:1,setpts=N/({fps:g}*TB),fps={fps:g}[f{number}]")
+            look = f"[f{number}]"
+        else:
+            look = f"[{number}:V:0]{look}fps={fps:g}:start_time=0,"
+        words = label(s.get(name, name.split("_")[0].title()), bool(number))
+        parts.append(f"{look}scale={wide}:{high}:force_original_aspect_ratio=increase:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
+                     f"crop={wide}:{high},setsar=1,format=yuv444p{words}[p{number}]")
+    at = f"trunc({across}*{_line_place(s, length)})"
+    if down:
+        moved, over, strip = f"pad={wide}:{2 * high}:0:0,crop={wide}:{high}:0:'{at}':exact=1", f"x=0:y='{at}'", f"x=0:y='{at}-h/2'"
+    else:
+        moved, over, strip = f"pad={2 * wide}:{high}:0:0,crop={wide}:{high}:'{at}':0:exact=1", f"x='{at}':y=0", f"x='{at}-w/2':y=0"
+    # A line, a round handle on it and two arrows that point away from each other.
+    middle, long = knob / 2 - 0.5, (wide if down else high)
+    thick = max(2, min(wide, high) / 270)
+    along, side = f"abs(Y-{long / 2 - 0.5})", f"abs(X-{middle})"
+    arrows = f"between({side},{knob * 0.1:.3f},{knob * 0.32:.3f})*lte({along},({knob * 0.32:.3f}-{side})*0.9)"
+    drawn = [f"if({arrows},{dark},{value})" for value in (red, green, blue)]
+    cover = f"255*max(clip({thick / 2 + 0.5:.3f}-{side},0,1),clip({knob / 2}-hypot({along},{side}),0,1))"
+    parts += [f"[p1]{moved}[m]", f"[p0][m]overlay={over}:eval=frame:format=yuv444:shortest=1[both]",
+              f"color=c=white:s={knob}x{long}:r=1:d=1,format=rgba,geq=r='{drawn[0]}':g='{drawn[1]}':b='{drawn[2]}':a='{cover}'"
+              f"{',transpose=1' if down else ''},loop=-1:1,setpts=N/({fps:g}*TB)[line]",
+              f"[both][line]overlay={strip}:eval=frame:format=yuv444:shortest=1,format=yuv420p[v]"]
+    sound, heard = ["-an"], None
+    if not stills and s.get("sound", "after") != "none":
+        order = (1, 0) if s.get("sound", "after") == "after" else (0, 1)
+        heard = next((n for n in order if infos[n]["has_audio"]), None)
+        if heard is not None:
+            parts.append(f"[{heard}:a:0]{SOUND_FROM_START},apad[a]")
+            sound = ["-map", "[a]"]
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", before, "-i", after, "-filter_complex", ";".join(parts), "-map", "[v]", *sound, "-t", f"{length:.6f}",
+          *_video_encode_args("mp4", crf=18), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out])
+    result = _video_out(out, "mp4")
+    ratios = [_shown_width(info) / info["height"] for info in infos]
+    result["props"].update({"sound_from": None if heard is None else ("before", "after")[heard],
+                            "cropped": max(ratios) / min(ratios) > 1.02})
+    return {"video": result}
+
+
+def video_composite_before_after(inp, s, out_dir, after):
+    return _comparison(inp, after, s, out_dir, False)
+
+
+def image_effects_before_after(inp, s, out_dir, after):
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        upright = []
+        for path, name in ((inp, "first"), (after, "second")):
+            if _camera_picture_frames(["-i", path]) != 1:
+                raise Stop("image.animated", f"the {name} picture is an animation or damaged",
+                           "choose a still picture, or convert both to video and use video.composite.before-after")
+            # FFmpeg turns a phone photo only while decoding, so its size is known after that.
+            upright.append(os.path.join(stage, f"{name}.png"))
+            _run(["-i", path, "-map", "0:V:0", "-frames:v", "1", "-update", "1", upright[-1]])
+        return _comparison(*upright, s, out_dir, True)
 
 
 def video_composite_stack(inp, s, out_dir):
@@ -4378,6 +4524,7 @@ HANDLERS = {
     "audio.restore.dehum": ("audio", audio_restore_dehum),
     "audio.restore.denoise": ("audio", audio_restore_denoise),
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
+    "image.effects.before-after": ("image", image_effects_before_after),
     "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
@@ -4400,6 +4547,7 @@ HANDLERS = {
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.green-screen": ("video", video_composite_green_screen),
+    "video.composite.before-after": ("video", video_composite_before_after),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
     "video.effects.camera-move": ("video", video_effects_camera_move),
