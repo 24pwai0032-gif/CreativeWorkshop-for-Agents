@@ -577,14 +577,14 @@ def _audio_codec(fmt, inp):
     return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
-def _encode_lossy(args, codec, bitrate, out):
+def _encode_lossy(args, codec, bitrate, out, after=()):
     try:
-        _run(args + ["-b:a", bitrate, out])
+        _run(args + ["-b:a", bitrate, out, *after])
     except RuntimeError:
         # These refuse bitrates that are too high for the sample rate or channel count: step down.
         if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
-        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
+        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out, after)
 
 
 def audio_format_convert(inp, s, out_dir):
@@ -997,11 +997,12 @@ def video_audio_extract(inp, s, out_dir):
     fmt = s.get("format", "wav")
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn", "-c:a", codec]
+    # Sound that starts after the picture keeps the silence before it, so that captions made from it fit the video.
+    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec]
     if lossy:
-        _encode_lossy(args, codec, "192k", out)
+        _encode_lossy(args, codec, "192k", out, _picture_in_play())
     else:
-        _run(args + [out])
+        _run(args + [out, *_picture_in_play()])
     return {"audio": _audio_out(out, fmt)}
 
 
@@ -1898,6 +1899,15 @@ def video_timeline_loop(inp, s, out_dir):
 
 # The sound of a recording often starts after the picture. Fill that gap with silence before a filter restarts the clock.
 SOUND_FROM_START = "aresample=async=1:first_pts=0"
+
+
+def _picture_in_play(source=0):
+    """A second output that reads one picture, if there is any, and keeps nothing.
+
+    In a transport stream FFmpeg counts from the first stream that is used. With only the sound in use,
+    sound that starts late would count from its own start and lose the silence before it.
+    """
+    return ["-map", f"{source}:V:0?", "-frames:v", "1", "-f", "null", "-"]
 
 
 def video_timeline_change_speed(inp, s, out_dir):
@@ -2843,7 +2853,7 @@ def _reversed_sound(inp, length, folder):
     os.mkdir(audio)
     _run(["-i", inp, "-map", "0:a:0", "-af", f"{SOUND_FROM_START},apad,atrim=end={length:.6f}",
           "-c:a", "pcm_f32le", "-f", "segment", "-segment_time", str(REVERSE_AUDIO_SECONDS),
-          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav")])
+          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav"), *_picture_in_play()])
     listing = os.path.join(audio, "reverse.txt")
     pieces = sorted(os.listdir(audio), reverse=True)
     with open(listing, "w", encoding="ascii") as index:
@@ -2892,7 +2902,7 @@ def video_timeline_reverse(inp, s, out_dir):
         encode = _video_encode_args("mp4") if times == 1 else ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
                                                                 "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
         _run([*args, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
-              "-r", f"{fps:g}", *encode, turn], even_frame=False)
+              "-r", f"{fps:g}", *encode, turn, *(_picture_in_play(2) if sound and boomerang else [])], even_frame=False)
         if times > 1:
             _run(["-stream_loop", str(times - 1), "-i", turn, *_video_encode_args("mp4"), out], even_frame=False)
     return {"video": _video_out(out, "mp4")}
