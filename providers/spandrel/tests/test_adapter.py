@@ -75,6 +75,8 @@ class SpandrelTests(unittest.TestCase):
         result = self.upscale(path, scale=2)["result"]["outputs"]["image"]
         with Image.open(result["path"]) as upscaled:
             self.assertEqual((upscaled.format, upscaled.size), ("JPEG", (60, 40)))
+        stereo = self.save("stereo.jpg", photo, format="MPO", save_all=True, append_images=[photo.rotate(180)])
+        self.assertIn("several views", self.upscale(stereo, scale=2)["error"]["message"])
 
     def test_tiles_join_without_seams(self):
         rng = np.random.default_rng(7)

@@ -80,6 +80,15 @@ class Adapter(unittest.TestCase):
         properties = self.invoke("image.analyze.properties", {}, path)["result"]["outputs"]["properties"]["props"]
         self.assertEqual(properties["source_format"], "jpeg")
 
+        # The two views of a stereo photo have the same size. One of them must not be dropped.
+        stereo = os.path.join(self.dir, "stereo.jpg")
+        photo.save(stereo, "MPO", save_all=True, append_images=[photo.transpose(Image.Transpose.FLIP_LEFT_RIGHT)])
+        for capability, settings in (("image.geometry.resize", {"width": 20, "height": 30, "fit": "stretch"}),
+                                     ("image.geometry.auto-orient", {}), ("image.compress.web-budget", {}),
+                                     ("image.format.convert", {"format": "webp", "quality": 95})):
+            with self.subTest("stereo", capability=capability):
+                self.assertIn("single-frame", self.invoke(capability, settings, stereo)["error"]["data"]["message"])
+
         # An animation still has frames to lose.
         moving = os.path.join(self.dir, "moving.gif")
         photo.save(moving, save_all=True, append_images=[Image.new("RGB", (60, 40), "lime")])

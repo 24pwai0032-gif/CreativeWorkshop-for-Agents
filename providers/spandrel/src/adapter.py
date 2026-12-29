@@ -111,16 +111,42 @@ def _assemble(colour, alpha, mode):
     return picture
 
 
+def _several_frames(image):
+    """Whether using only the first picture would lose a frame, a page or a view.
+
+    Many phones add previews and depth maps to a JPEG, which Pillow then calls an MPO. So it does the two views of a
+    stereo photo. An extra picture only belongs to the photo if the file calls it a preview, or says nothing about it
+    and it is smaller on both sides.
+    """
+    if getattr(image, "n_frames", 1) == 1:
+        return False
+    if image.format != "MPO":
+        return True
+    width, height = image.size
+    kinds = [entry["Attribute"]["MPType"] for entry in image.mpinfo.get(0xB002, ())]
+    try:
+        for n in range(1, image.n_frames):
+            image.seek(n)
+            kind = kinds[n] if n < len(kinds) else "Unknown"
+            smaller = image.width < width and image.height < height
+            if not (kind.startswith("Large Thumbnail") or kind == "Undefined" and smaller):
+                return True
+        return False
+    finally:
+        image.seek(0)
+
+
 def upscale(params):
     settings = params.get("settings") or {}
     scale = int(settings.get("scale", 4))
     if scale not in (2, 3, 4):
         raise ValueError("Choose an upscale factor of 2, 3 or 4")
     with Image.open(params["inputs"]["image"]["path"]) as image:
-        # JPEGs from many phones hold a second picture, such as a depth map. The first one is the photo.
-        frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
-        if frames > 1:
-            raise Refusal(f"this is an animation with {frames} frames, and only a still picture can be upscaled",
+        if _several_frames(image):
+            if image.format == "MPO":
+                raise Refusal("this file holds several views, such as the two of a stereo photo, and only one can be upscaled",
+                              "save the view you want as a picture of its own first")
+            raise Refusal(f"this is an animation with {image.n_frames} frames, and only a still picture can be upscaled",
                           "take the frames out with image.animated.extract-frames and upscale those")
         width, height = image.size
         size = (width * scale, height * scale)

@@ -68,6 +68,18 @@ class TestPiexifAdapter(unittest.TestCase):
             after.seek(1)
             self.assertEqual(after.tobytes(), before.tobytes())
 
+    def test_the_two_views_of_a_stereo_photo_are_not_reduced_to_one(self):
+        path = os.path.join(self.tmp.name, "stereo.jpg")
+        view = Image.radial_gradient("L").convert("RGB")
+        view.save(path, "MPO", save_all=True, append_images=[Image.new("RGB", view.size, "lime")])
+        with self.assertRaisesRegex(ValueError, "single-frame"):
+            adapter._strip_metadata(path, self.tmp.name, True, True)
+        out, _, _ = adapter._write_metadata(path, self.tmp.name, {"title": "Both views"})
+        with Image.open(out) as made:
+            self.assertEqual((made.format, made.n_frames), ("MPO", 2))
+            made.seek(1)
+            self.assertGreater(made.convert("RGB").getpixel((9, 9))[1], 240)
+
     def test_a_title_keeps_the_table_of_pictures_right(self):
         """Every entry of the table has to point at one whole JPEG, wherever the old EXIF block was."""
         exif = piexif.dump({"0th": {piexif.ImageIFD.Make: "Phone"}})

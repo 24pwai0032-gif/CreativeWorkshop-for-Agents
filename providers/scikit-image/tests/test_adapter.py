@@ -368,6 +368,9 @@ class CleanPlateTests(AdapterTestCase):
         plate = self.result(self.call(self.request(paths))[0])
         for place in ((8, 16), (24, 16), (40, 16)):
             self.assertLess(max(abs(a - b) for a, b in zip(plate.getpixel(place), (40, 120, 200))), 12)
+        # The two views of a stereo photo have the same size. One of them must not be dropped.
+        frame.save(paths[-1], "MPO", save_all=True, append_images=[frame.transpose(Image.Transpose.FLIP_LEFT_RIGHT)])
+        self.assertIn("one still image", self.call(self.request(paths))[0]["error"]["message"])
 
     def test_illustrated_example(self):
         folder = os.path.join(ROOT, "docs", "guides", "clean-plate")
