@@ -16,11 +16,35 @@ def _resolution(image):
     return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
 
 
+def _several_frames(image):
+    """Whether using only the first picture would lose a frame, a page or a view.
+
+    Phones and cameras add previews, depth maps and gain maps to a photo. Pillow calls such a JPEG an MPO, but so it
+    does the two views of a stereo photo. An extra picture is only a companion of the photo if the file calls it a
+    preview, or says nothing about it and it is smaller than the photo on both sides. When in doubt, it is a view.
+    """
+    if getattr(image, "n_frames", 1) == 1:
+        return False
+    if image.format != "MPO":
+        return True
+    width, height = image.size
+    kinds = [entry["Attribute"]["MPType"] for entry in image.mpinfo.get(0xB002, ())]
+    try:
+        for n in range(1, image.n_frames):
+            image.seek(n)
+            smaller = image.width < width and image.height < height
+            kind = kinds[n] if n < len(kinds) else "Unknown"
+            if not (kind.startswith("Large Thumbnail") or kind == "Undefined" and smaller):
+                return True
+        return False
+    finally:
+        image.seek(0)
+
+
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
-        # The extra pictures in a phone's MPO photo are previews and depth maps, so there is nothing to lose.
-        if require_single_frame and im.format != "MPO" and getattr(im, "n_frames", 1) > 1:
-            raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
+        if require_single_frame and _several_frames(im):
+            raise ValueError("This operation requires a single-frame image to avoid losing pages, frames or views")
         fmt = im.format
         info = dict(im.info)
         # After loading, Pillow exposes 16-bit color PNGs as ordinary 8-bit RGB(A).
