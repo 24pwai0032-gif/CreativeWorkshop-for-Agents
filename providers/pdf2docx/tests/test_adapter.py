@@ -172,14 +172,17 @@ class Pdf2DocxTests(unittest.TestCase):
         """Convert a page with lines, each as (x, y, letters from left to right, size). Lam and alef are one shape.
 
         A letter can be a pair, of the name that the font has for its shape and a note that says which letter it is.
+        A pair can also hold several letters under one note. A line feed in it moves the next ones to a new line.
         """
         codes = {}
         for x, y, line, size in lines:
             draw += f"\nBT /F1 {size} Tf {x} {y} Td"
             for shape in re.findall("\u0644\u0627|.", line) if isinstance(line, str) else line:
                 name, note = shape if isinstance(shape, tuple) else (shape, "")
-                show = f"<{codes.setdefault(name, len(codes) + 65):02x}> Tj"
-                draw += f" /Span<</ActualText<FEFF{ord(note):04X}>>>BDC {show} EMC" if note else f" {show}"
+                show = " ".join(f"0 {-2 * size} Td" if part == "\n" else f"<{codes.setdefault(part, len(codes) + 65):02x}> Tj"
+                                for part in re.findall("\u0644\u0627|(?s:.)", name))
+                words = note.encode("utf-16-be", "surrogatepass").hex()
+                draw += f" /Span<</ActualText<FEFF{words}>>>BDC {show} EMC" if note else f" {show}"
             draw += " ET"
         names = "\n".join(f"<{code:02x}> <{shape.encode('utf-16-be').hex()}>" for shape, code in codes.items())
         letters = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
@@ -222,6 +225,23 @@ class Pdf2DocxTests(unittest.TestCase):
     def test_uses_the_notes_about_letters_that_a_font_puts_together(self):
         document = self.from_letters((40, 200, ["د", "م", ("ٮ", "ب"), ("\x01", "م")], 20))
         self.assertEqual(self.words(document), "مبمد")
+
+    def test_a_note_about_a_whole_phrase_costs_no_letters(self):
+        phrase, shown = "علی محمد علی", "یلع دمحم یلع"
+        plain = self.words(self.from_letters((40, 200, shown, 20)))
+        self.assertEqual(plain, phrase)
+        for name, line in (("one note", [(shown, phrase)]),
+                           ("words around it", [*"ناخ ", (shown, phrase), *" رہش"]),
+                           ("a short word", [*"یلع دمحم ", ("یلع", "علی")]),
+                           ("a letter and a phrase", [("ٮ", "ب"), " ", (shown, phrase)])):
+            with self.subTest(name):
+                read = {"one note": phrase, "words around it": f"شہر {phrase} خان", "a short word": phrase,
+                        "a letter and a phrase": f"{phrase} ب"}[name]
+                self.assertEqual(self.words(self.from_letters((40, 200, line, 20))), read)
+
+    def test_a_short_note_over_two_lines_costs_no_letters(self):
+        document = self.from_letters((40, 200, [("دمحم\nیلع", "محمدعلی")], 20))
+        self.assertEqual(self.words(document).split(), ["محمد", "علی"])
 
     def test_a_damaged_note_about_a_letter_is_ignored(self):
         document = self.from_letters((40, 200, ["د", "م", ("ح", "\ud800"), "م"], 20))

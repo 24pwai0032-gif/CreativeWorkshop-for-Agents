@@ -301,6 +301,19 @@ def _usable(note):
         c < " " or unicodedata.category(c) == "Cs" for c in note)
 
 
+def _apart(shapes):
+    """Whether the shapes under one note, given as (box, size), are spread too far to be one letter or a short word."""
+    size = max(size for _, size in shapes)
+    middles = [(box.y0 + box.y1) / 2 for box, _ in shapes]
+    boxes = sorted((box.x0, box.x1) for box, _ in shapes)
+    reached = boxes[0][1]
+    for left, right in boxes:
+        if left - reached > 0.5 * size:
+            return True
+        reached = max(reached, right)
+    return max(middles) - min(middles) > 1.5 * size
+
+
 def _drawn_letters(page):
     """The upright letters of a page in the order of drawing.
 
@@ -314,8 +327,15 @@ def _drawn_letters(page):
     notes = reader.notes if len(reader.notes) == len(trace) else [None] * len(trace)
     shown = page.rotation_matrix
     turn = fitz.Matrix(shown.a, shown.b, shown.c, shown.d, 0, 0)
+    # A note that cannot be used must not cost the letters under it, so this is known before the first one is read.
+    shapes = {}
+    for text, note in zip(trace, notes):
+        if note and text["type"] != INVISIBLE:
+            shapes.setdefault(note, []).extend((fitz.Rect(char[3]) * shown, text["size"]) for char in text["chars"])
+    useful = {note for note, own in shapes.items() if own and _usable(note[0]) and not _apart(own)}
     letters, noted = [], None
     for text, note in zip(trace, notes):
+        note = note if note in useful else None
         along = fitz.Point(text["dir"]) * turn
         if text["type"] == INVISIBLE or along.x < 0.9999:
             continue
@@ -334,7 +354,7 @@ def _drawn_letters(page):
                     letters[-1].widest, letters[-1].level = box.width, (fitz.Point(origin) * shown).y
                 continue
             noted = note
-            words = note[0] if note and _usable(note[0]) else name
+            words = note[0] if note else name
             letters.append(_Letter(words, box, text["size"], (fitz.Point(origin) * shown).y, text["font"], [origin]))
     for number, letter in enumerate(letters):
         letter.number = number
