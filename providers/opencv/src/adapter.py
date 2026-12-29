@@ -212,6 +212,20 @@ def merge_exposures(path, settings, out_dir, following):
                             "use the darker and brighter photos of one bracketed shot, straight from the camera") from exc
 
 
+def join_continuation(path, settings, out_dir, following):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import continuation
+    from continuation_media import Refused
+
+    try:
+        outputs = continuation.join(path, following, settings, out_dir)
+        return {"video": {"path": outputs["video"], "format": "mp4"},
+                "report": {"path": outputs["report"], "format": "json"}}
+    except Refused as exc:
+        raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -236,7 +250,8 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
-            "video.restore.remove-object": ("video", remove_object)}
+            "video.restore.remove-object": ("video", remove_object),
+            "video.timeline.join-continuation": ("video", join_continuation)}
 
 
 def describe(_params):
