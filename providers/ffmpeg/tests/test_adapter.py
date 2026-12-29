@@ -2806,6 +2806,28 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(start / 48000, 0.5, delta=0.001)
         self.assertLessEqual(max(map(abs, sound)), 16500)  # -6 dB
 
+    def test_a_thumbnail_can_be_taken_while_the_last_picture_is_on_screen(self):
+        def level(reply):
+            still = subprocess.check_output([FFMPEG, "-v", "error", "-i", reply["result"]["outputs"]["image"]["path"],
+                                             "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            return round(still[0], -1)
+
+        # Four pictures, each brighter than the one before. Every one is shown for a second, or for a thirtieth.
+        for rate, name, times in ((1, "slides.mp4", (3, 3.5, 3.99)), (1, "slides.mkv", (3.5,)), (1, "slides.ts", (3.5,)),
+                                  (30, "quick.mp4", (0.11, 0.125)), (0.2, "slow.mp4", (15.5, 19.9))):
+            clip = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"nullsrc=s=64x64:r={rate}:d={4 / rate},geq=lum='50*(N+1)':cb=128:cr=128",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            for at in times:
+                with self.subTest(name=name, at=at):
+                    self.assertAlmostEqual(level(self.invoke("video.frames.thumbnail@1", "video", clip, {"time": at})), 200, delta=10)
+            small = self.invoke("video.frames.thumbnail@1", "video", clip, {"time": times[-1], "width": 32})
+            self.assertEqual(small["result"]["outputs"]["image"]["props"]["width"], 32)
+            for late in (4 / rate, 4 / rate + 1):
+                with self.subTest(name=name, late=late):
+                    self.assertIn("no frame at", self.invoke("video.frames.thumbnail@1", "video", clip, {"time": late})["error"]["message"])
+
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (
                 ("audio.edit.trim@1", "audio", self.audio, {"start": 5, "end": 0}),
