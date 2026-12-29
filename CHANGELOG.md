@@ -2,7 +2,7 @@
 
 ## 0.2.0 (2026-12-29)
 
-129 new tools, 25 new ready-made workflows and many fixes. There are now 334 tools and 68 workflows.
+129 new tools, 25 new ready-made workflows and many fixes. There are now 402 in total: 334 tools and 68 workflows.
 
 **New for video**
 
@@ -39,7 +39,7 @@
 - Trimming a `.ts` recording no longer freezes, and keeps its last picture.
 - Tools stop when the app that started them is closed by force.
 
-**Update:** in Claude Desktop, download `creative-workshop.mcpb` below and open it. If you set it up from GitHub, run `bin/cw-sync update`.
+**Update:** in Claude Desktop, download `creative-workshop.mcpb` below and open it. If you set it up from GitHub, run `bin/cw-sync update`. If you added the skill with `npx`, run `npx skills update` once. From then on the skill keeps the tools up to date by itself.
 
 **Good to know**
 

@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h1 align="center">300+ creative tools for Claude and AI agents</h1>
+<h1 align="center">400+ creative tools for Claude and AI agents</h1>
 
 <div align="center">
 
@@ -76,7 +76,8 @@ npx skills add imagine-art/CreativeWorkshop-for-Agents --skill creative-workshop
 
 The skill gives your agent instructions. Use the [setup prompt](#claude-code-codex-and-other-ai-agents)
 above to install the local tools, or follow the [MCP guide](interfaces/interface-mcp/README.md)
-to connect them directly. Run `npx skills list` in your project to check which agents have the skill.
+to connect them directly. Run `npx skills list` in your project to check which agents have the skill,
+and `npx skills update` to get its newest version.
 
 ### From the command line
 
