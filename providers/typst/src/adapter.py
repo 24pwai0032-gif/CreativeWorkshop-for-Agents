@@ -157,6 +157,12 @@ def labels(params):
                         (inputs.get("font") or {}).get("path"), UNDATED, _language)
 
 
+def flipbook(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import flipbook as leaves
+    return leaves.write(inp, s, out_dir, UNDATED)
+
+
 def invoke(params):
     if params["capability"].split("@")[0] == "document.generate.labels":
         return {"outputs": labels(params)}
@@ -165,6 +171,8 @@ def invoke(params):
         return {"outputs": photo_calendar(inputs["photos"]["path"], params.get("settings") or {}, params["output_dir"],
                                           (inputs.get("events") or {}).get("path"))}
     cap = params["capability"].split("@")[0]
+    if cap == "document.generate.flipbook":
+        return {"outputs": flipbook(params["inputs"]["frames"]["path"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     port = "text" if cap == "document.generate.typeset" else "data"
