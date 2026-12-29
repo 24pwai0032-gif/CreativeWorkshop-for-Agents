@@ -2343,6 +2343,26 @@ class FFmpegAdapterTests(unittest.TestCase):
                 self.assertAlmostEqual(peaks[0], peaks[1], delta=0.01)
                 self.assertAlmostEqual(peaks[0], peaks[2], delta=0.01)
 
+    def test_mono_made_stereo_is_as_loud_on_both_sides_as_it_was(self):
+        for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
+            with self.subTest(codec=codec):
+                path = os.path.join(self.tmp, f"one-{codec}.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1,volume=12dB",
+                                "-ac", "1", "-c:a", codec, path], check=True)
+                before = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "f32le", "-"]))
+                res = self.invoke("audio.format.channels@1", "audio", path, {"channels": 2})
+                out = res["result"]["outputs"]["audio"]
+                after = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-f", "f32le", "-"]))
+                left, right = after[0::2], after[1::2]
+                self.assertEqual(left, right)
+                self.assertEqual(len(left), len(before))
+                self.assertAlmostEqual(max(left), max(before), delta=max(before) * 0.01)
+                # Back to one channel it is the recording that went in.
+                back = self.invoke("audio.format.channels@1", "audio", out["path"], {"channels": 1})
+                again = array.array("f", subprocess.check_output(
+                    [FFMPEG, "-v", "error", "-i", back["result"]["outputs"]["audio"]["path"], "-f", "f32le", "-"]))
+                self.assertAlmostEqual(max(again), max(before), delta=max(before) * 0.01)
+
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)

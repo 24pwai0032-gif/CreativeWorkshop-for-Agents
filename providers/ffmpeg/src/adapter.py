@@ -557,7 +557,11 @@ def audio_format_channels(inp, s, out_dir):
     out = os.path.join(out_dir, "audio.wav")
     # For 32-bit recordings FFmpeg adds the channels up without making room for the sum, so say that 1 is the loudest.
     mix = f"aresample=out_chlayout={'mono' if ch == 1 else 'stereo'}:rematrix_maxval=1"
-    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
+    info = _probe(inp)
+    if ch == 2 and info["channels"] == 1:
+        # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides get it as loud as it is.
+        mix = "pan=stereo|c0=c0|c1=c0"
+    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", info["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 
