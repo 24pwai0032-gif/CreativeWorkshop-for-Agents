@@ -324,6 +324,19 @@ class FFmpegAdapterTests(unittest.TestCase):
                     return max(map(abs, array.array("h", heard)))
                 self.assertLess(loudest(sound - 0.05, sound), loudest(sound - 0.8, sound - 0.6) / 5)
 
+    def test_audio_fade_out_longer_than_the_sound_still_ends_in_silence(self):
+        for seconds, fade_out in ((0.4, 1.5), (0.4, 60), (0.1, 0.25), (1.0, 0.25)):
+            with self.subTest(seconds=seconds, fade_out=fade_out):
+                sound = os.path.join(self.tmp, "brief.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=440:r=48000:d={seconds}", sound], check=True)
+                res = self.invoke("audio.edit.fade@1", "audio", sound, {"fade_in": 0, "fade_out": fade_out})
+                heard = array.array("h", subprocess.check_output(
+                    [FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["audio"]["path"], "-f", "s16le", "-"]))
+                self.assertEqual(len(heard), round(seconds * 48000))
+                start, end = max(map(abs, heard[:480])), max(map(abs, heard[-48:]))
+                self.assertGreater(start, 3500)             # it begins at full volume
+                self.assertLess(end, start / 20)            # and the last thousandth of a second is nearly silent
+
     def test_every_split_clip_has_the_length_asked_for(self):
         for rate in ("24", "30", "30000/1001"):
             with self.subTest(rate=rate):

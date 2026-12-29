@@ -454,6 +454,7 @@ def audio_edit_fade(inp, s, out_dir):
     if fi > 0:
         filters.append(f"afade=t=in:st=0:d={fi}:curve={curve}")
     if fo > 0:
+        fo = min(fo, dur) if dur > 0 else fo        # a fade longer than the sound would be cut off before it is silent
         st = max(0.0, dur - fo)
         filters.append(f"afade=t=out:st={st:.4f}:d={fo}:curve={curve}")
     af = ",".join(filters) if filters else "anull"
