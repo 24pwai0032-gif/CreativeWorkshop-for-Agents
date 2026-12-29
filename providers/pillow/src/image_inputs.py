@@ -1,4 +1,7 @@
 """Image loading, bit depth and built-in font checks shared by the Pillow tools."""
+import math
+from array import array
+
 from PIL import ExifTags, Image, ImageFont
 
 
@@ -33,8 +36,29 @@ def _open(ref, *, require_single_frame=False):
         return copied
 
 
+# The range of float pictures: 0 is black and 1 is white. Resampling and sharpening overshoot a little, and highlights
+# reach up to one stop above white. Both are clipped. Anything further out is in another unit, such as meters or
+# 0 to 255. The file does not say which, and a guess would let a single pixel change the brightness of all others.
+FLOAT_LOWEST, FLOAT_HIGHEST = -0.125, 2.0
+
+
+def _float_to_16bit(image):
+    """Turn 32-bit float grays, which PNG and most operations cannot handle, into 16-bit ones."""
+    # Not from the extrema: they skip samples that are not a number. One of those is enough to spoil the sum.
+    if not math.isfinite(sum(array("f", image.tobytes()))):
+        raise ValueError("some float values in this picture are not numbers, so they have no brightness. "
+                         "Replace them before editing it")
+    low, high = image.getextrema()
+    if low < FLOAT_LOWEST or high > FLOAT_HIGHEST:
+        raise ValueError(f"this picture's float values run from {low:g} to {high:g}, but black is 0 and white is 1. "
+                         "Save it with values from 0 to 1, or as a 16-bit TIFF")
+    return image.point(lambda value: value * 65535 + 0.5).convert("I").convert("I;16")
+
+
 def _to_8bit(image):
     """Scale 16-bit grays to 8-bit; Pillow's own convert() clips them to white."""
+    if image.mode == "F":
+        image = _float_to_16bit(image)
     if not image.mode.startswith("I;16"):
         return image
     samples = image.convert("I")

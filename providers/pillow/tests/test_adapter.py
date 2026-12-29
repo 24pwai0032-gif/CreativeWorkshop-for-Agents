@@ -1255,6 +1255,49 @@ class Adapter(unittest.TestCase):
                     for got, expected in zip(sharp.getpixel((x, y)), want):
                         self.assertAlmostEqual(got, expected, delta=3, msg=f"width {width} at {x},{y}")
 
+    def test_float_pictures_keep_their_brightness(self):
+        def saved(*values):
+            path = os.path.join(self.dir, "height.tif")
+            image = Image.new("F", (len(values), 1))
+            image.putdata(values)
+            image.save(path)
+            return path
+
+        def values(out):
+            image = _open_copy(out["result"]["outputs"]["image"]["path"])
+            return list((image if image.mode.startswith("I;16") else image.convert("L")).get_flattened_data())
+
+        for numbers in ((0, 0.25, 1), (-0.01, 0.25, 1.5), (-0.125, 0.25, 2)):
+            with self.subTest(numbers=numbers):
+                path = saved(*numbers)
+                self.assertEqual(values(self.invoke("image.adjust.grayscale@1", path=path)), [0, 64, 255])
+                self.assertEqual(values(self.invoke("image.adjust.invert@1", path=path)), [255, 191, 0])
+                out = values(self.invoke("image.format.convert@1", {"format": "png", "quality": 90}, path))    # 16 bits
+                for got, want in zip(out, (0, 16384, 65535)):
+                    self.assertAlmostEqual(got, want, delta=1)
+        path = saved(0, 0.25, 1)
+        same = _open_copy(self.invoke("image.format.convert@1", {"format": "tiff", "quality": 90}, path)["result"]["outputs"]["image"]["path"])
+        self.assertEqual((same.mode, list(same.get_flattened_data())), ("F", [0, 0.25, 1]))
+        # The range does not depend on the picture: a highlight that is too bright is an error, not another scale.
+        for numbers in ((0, 0.25, 2.01), (0, 63.75, 255), (-0.13, 0.25, 1), (0, 1e9, 1)):
+            for capability, settings in (("image.adjust.grayscale@1", {}), ("image.format.convert@1", {"format": "png", "quality": 90})):
+                with self.subTest(numbers=numbers, capability=capability):
+                    self.assertIn("black is 0 and white is 1", self.invoke(capability, settings, saved(*numbers))["error"]["message"])
+        for odd in (float("nan"), float("inf"), float("-inf")):
+            for numbers in ((0, odd, 1), (odd, 0, 1), (0, 1, odd), (odd, odd, odd)):
+                with self.subTest(numbers=numbers):
+                    self.assertIn("not numbers", self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"])
+
+    def test_properties_describe_a_float_picture_as_it_is(self):
+        path = os.path.join(self.dir, "depth.tif")
+        for numbers in ((0, 0.25, 1), (0, 80.5, 1200), (0, float("nan"), 1)):
+            image = Image.new("F", (3, 1))
+            image.putdata(numbers)
+            image.save(path)
+            with self.subTest(numbers=numbers):
+                props = self.invoke("image.analyze.properties@1", path=path)["result"]["outputs"]["properties"]["props"]
+                self.assertEqual((props["mode"], props["width"], props["source_format"]), ("F", 3, "tiff"))
+
     def test_gray_pictures_drop_an_rgb_profile(self):
         srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
         gray = srgb[:16] + b"GRAY" + srgb[20:]  # only the header matters here
