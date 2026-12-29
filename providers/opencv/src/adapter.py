@@ -229,6 +229,20 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
+def reduce_texture_shimmer(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import surface
+    import texture_shimmer
+
+    try:
+        return texture_shimmer.restore(path, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except texture_shimmer.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc), "trim the video or use a smaller copy") from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -254,6 +268,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
             "video.restore.remove-object": ("video", remove_object),
+            "video.restore.texture-shimmer": ("video", reduce_texture_shimmer),
             "video.timeline.join-continuation": ("video", join_continuation)}
 
 
