@@ -411,6 +411,20 @@ class CleanPlateTests(AdapterTestCase):
             self.assertEqual(im.size, (output["props"]["width"], output["props"]["height"]))
             return im.copy()
 
+    def test_phone_photos_with_a_second_picture(self):
+        paths = []
+        for n in range(3):
+            frame = Image.new("RGB", (48, 32), (40, 120, 200))
+            frame.paste((250, 20, 20), (n * 16, 0, n * 16 + 16, 32))       # somebody walks past
+            paths.append(os.path.join(self.tmp, f"{n}.jpg"))
+            frame.save(paths[-1], "MPO", save_all=True, append_images=[Image.new("RGB", (9, 9), "lime")], quality=95)
+        plate = self.result(self.call(self.request(paths))[0])
+        for place in ((8, 16), (24, 16), (40, 16)):
+            self.assertLess(max(abs(a - b) for a, b in zip(plate.getpixel(place), (40, 120, 200))), 12)
+        # The two views of a stereo photo have the same size. One of them must not be dropped.
+        frame.save(paths[-1], "MPO", save_all=True, append_images=[frame.transpose(Image.Transpose.FLIP_LEFT_RIGHT)])
+        self.assertIn("one still image", self.call(self.request(paths))[0]["error"]["message"])
+
     def test_illustrated_example(self):
         folder = os.path.join(ROOT, "docs", "guides", "clean-plate")
         paths = [os.path.join(folder, name + ".png") for name in ("image", "middle", "last")]

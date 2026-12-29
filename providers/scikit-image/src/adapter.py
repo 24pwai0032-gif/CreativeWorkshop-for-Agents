@@ -479,6 +479,34 @@ def _plate_strip(a, b, c, tolerance):
     return np.where(exact_pair[..., None], center, total / count[..., None])
 
 
+def _several_frames(image):
+    """Whether using only the first picture would lose a frame, a page or a view.
+
+    Many phones add previews and depth maps to a JPEG, which Pillow then calls an MPO. So it does the two views of a
+    stereo photo. An extra picture only belongs to the photo if the file calls it a preview, or says nothing about it
+    and it is smaller on both sides.
+    """
+    if getattr(image, "n_frames", 1) == 1:
+        return False
+    if image.format != "MPO":
+        return True
+    width, height = image.size
+    kinds = [entry["Attribute"]["MPType"] for entry in image.mpinfo.get(0xB002, ())]
+    try:
+        for n in range(1, image.n_frames):
+            try:
+                image.seek(n)
+            except (OSError, ValueError, SyntaxError, EOFError):
+                continue                    # listed, but cut off: there is nothing to lose
+            kind = kinds[n] if n < len(kinds) else "Unknown"
+            smaller = image.width < width and image.height < height
+            if not (kind.startswith("Large Thumbnail") or kind == "Undefined" and smaller):
+                return True
+        return False
+    finally:
+        image.seek(0)
+
+
 def composite_clean_plate(inp, s, out_dir, middle, last):
     """Build a still plate where each background pixel is clear in at least two frames."""
     tolerance = s.get("tolerance", 0.035)
@@ -486,7 +514,7 @@ def composite_clean_plate(inp, s, out_dir, middle, last):
 
     def read(path, shape=None):
         with Image.open(path) as frame:
-            if getattr(frame, "n_frames", 1) > 1:
+            if _several_frames(frame):
                 raise ValueError("Choose one still image from each moment")
         rgb, alpha = _load_rgb(path)
         if alpha is not None and alpha.min() < 1:

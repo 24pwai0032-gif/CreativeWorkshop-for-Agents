@@ -58,6 +58,57 @@ class Adapter(unittest.TestCase):
                           "inputs": {"image": {"path": path or self.rgba, "format": "png"}},
                           "output_dir": self.dir}})[0]
 
+    def test_phone_photos_with_a_second_picture_are_photos(self):
+        """Many phones put a depth map or a larger view behind the photo. That is no reason to refuse it."""
+        path = os.path.join(self.dir, "phone.jpg")
+        turned = Image.Exif()
+        turned[274] = 6
+        photo = Image.new("RGB", (60, 40), "red")
+        photo.paste("blue", (0, 0, 30, 40))
+        photo.save(path, "MPO", save_all=True, append_images=[Image.new("RGB", (30, 20), "lime")], exif=turned, quality=95)
+        with Image.open(path) as image:
+            self.assertEqual((image.format, image.n_frames), ("MPO", 2))
+        for capability, settings, size in (("image.geometry.resize", {"width": 20, "height": 30, "fit": "stretch"}, (20, 30)),
+                                           ("image.geometry.auto-orient", {}, (40, 60)),
+                                           ("image.format.convert", {"format": "webp", "quality": 95}, (40, 60)),
+                                           ("image.format.convert", {"format": "jpeg", "quality": 95}, (40, 60)),
+                                           ("image.compress.web-budget", {}, (40, 60))):
+            with self.subTest(capability, **settings):
+                reply = self.invoke(capability, settings, path)
+                self.assertNotIn("error", reply)
+                with Image.open(reply["result"]["outputs"]["image"]["path"]) as image:
+                    self.assertEqual((image.size, getattr(image, "n_frames", 1)), (size, 1))
+                    top, bottom = (image.convert("RGB").getpixel((size[0] // 2, y)) for y in (3, size[1] - 4))
+                self.assertGreater(top[2], 200)
+                self.assertGreater(bottom[0], 200)
+        properties = self.invoke("image.analyze.properties", {}, path)["result"]["outputs"]["properties"]["props"]
+        self.assertEqual(properties["source_format"], "jpeg")
+
+        # The two views of a stereo photo have the same size. One of them must not be dropped.
+        stereo = os.path.join(self.dir, "stereo.jpg")
+        photo.save(stereo, "MPO", save_all=True, append_images=[photo.transpose(Image.Transpose.FLIP_LEFT_RIGHT)])
+        for capability, settings in (("image.geometry.resize", {"width": 20, "height": 30, "fit": "stretch"}),
+                                     ("image.geometry.auto-orient", {}), ("image.compress.web-budget", {}),
+                                     ("image.format.convert", {"format": "webp", "quality": 95})):
+            with self.subTest("stereo", capability=capability):
+                self.assertIn("single-frame", self.invoke(capability, settings, stereo)["error"]["data"]["message"])
+
+        # Some programs cut the second picture off and leave the note about it.
+        with Image.open(stereo) as image, open(stereo, "rb") as f:
+            image.seek(1)
+            cut = f.read(image.offset)
+        with open(stereo, "wb") as f:
+            f.write(cut)
+        for capability in ("image.geometry.auto-orient", "image.compress.web-budget"):
+            with self.subTest("cut off", capability=capability):
+                self.assertNotIn("error", self.invoke(capability, {}, stereo))
+
+        # An animation still has frames to lose.
+        moving = os.path.join(self.dir, "moving.gif")
+        photo.save(moving, save_all=True, append_images=[Image.new("RGB", (60, 40), "lime")])
+        for capability in ("image.geometry.auto-orient", "image.compress.web-budget"):
+            self.assertIn("single-frame", self.invoke(capability, {}, moving)["error"]["data"]["message"])
+
     def test_slice_rejects_grids_that_need_empty_tiles(self):
         path = self.png("small.png", Image.new("RGB", (3, 2), "red"))
         for columns, rows in ((8, 1), (1, 3)):
