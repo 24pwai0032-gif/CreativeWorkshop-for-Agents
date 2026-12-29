@@ -24,6 +24,7 @@ bindings:
   - audio.analyze.tempo@1
   - audio.analyze.pitch@1
   - audio.analyze.key@1
+  - audio.analyze.segments@1
   - audio.edit.fit-length@1
   - audio.separate.melody-drums@1
   - video.audio.sync@1

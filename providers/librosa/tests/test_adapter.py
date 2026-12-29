@@ -499,5 +499,8 @@ class MicSyncTests(unittest.TestCase):
         self.assertEqual(bad["error"]["data"]["code"], "video.no-picture")
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_segments import AudioSegmentsTests  # noqa: E402, F401
+
 if __name__ == "__main__":
     unittest.main()

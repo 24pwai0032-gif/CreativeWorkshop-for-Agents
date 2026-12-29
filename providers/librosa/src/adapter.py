@@ -18,6 +18,7 @@ import fit_music  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
 import multicam  # noqa: E402
+import segments  # noqa: E402
 
 PROVIDER = "librosa"
 
@@ -199,11 +200,17 @@ def separate_melody_drums(inp, s, out_dir):
     return melody_drums.write(np.atleast_2d(y), sr, float(s.get("strictness", 1)), str(s.get("format", "wav")), out_dir)
 
 
+
+def analyze_segments(inp, s, out_dir):
+    y, sr = _load(inp, out_dir)
+    return segments.analyze(y, sr, s, out_dir)
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
+    "audio.analyze.segments": analyze_segments,
     "audio.edit.fit-length": fit_music.fit,
     "audio.separate.melody-drums": separate_melody_drums,
 }
