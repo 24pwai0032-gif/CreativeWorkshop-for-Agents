@@ -1,6 +1,6 @@
 capability: image.filter.tilt-shift
 version: 1.0.0
-summary: Give a picture a miniature or selective-focus look by keeping one band or spot sharp and gradually blurring everything away from it.
+summary: Give a picture a miniature effect (tilt-shift) or selective focus, with one band or spot sharp and everything away from it gradually blurred.
 inputs:
   image: { type: Image, primary: true }
 outputs:

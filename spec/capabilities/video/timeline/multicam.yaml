@@ -1,6 +1,6 @@
 capability: video.timeline.multicam
 version: 1.0.0
-summary: Line up cameras from the same take by sound and turn them into one edited video.
+summary: Edit several cameras of the same take into one video (multicam), lined up by their sound.
 inputs:
   cameras:
     type: Archive

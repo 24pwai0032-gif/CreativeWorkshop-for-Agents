@@ -1,7 +1,7 @@
 capability: 3d.format.papercraft
 version: 1.0.0
 title: Turn a 3D model into a paper model
-summary: Unfold a 3D model into a papercraft pattern, a PDF to print, cut out, fold and glue together, with glue tabs and matching edge numbers.
+summary: Turn a 3D model into a paper model (papercraft), a PDF to print, cut out, fold and glue, with glue tabs and matching edge numbers.
 inputs:
   mesh: { type: Mesh, primary: true }
 outputs:
