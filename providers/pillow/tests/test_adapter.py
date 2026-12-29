@@ -1254,7 +1254,7 @@ class Adapter(unittest.TestCase):
             image = _open_copy(out["result"]["outputs"]["image"]["path"])
             return list((image if image.mode.startswith("I;16") else image.convert("L")).get_flattened_data())
 
-        for numbers in ((0, 0.25, 1), (0, 63.75, 255), (0, 16384, 65535), (-0.01, 0.25, 1.5)):
+        for numbers in ((0, 0.25, 1), (-0.01, 0.25, 1.5), (-0.125, 0.25, 2)):
             with self.subTest(numbers=numbers):
                 path = saved(*numbers)
                 self.assertEqual(values(self.invoke("image.adjust.grayscale@1", path=path)), [0, 64, 255])
@@ -1265,9 +1265,25 @@ class Adapter(unittest.TestCase):
         path = saved(0, 0.25, 1)
         same = _open_copy(self.invoke("image.format.convert@1", {"format": "tiff", "quality": 90}, path)["result"]["outputs"]["image"]["path"])
         self.assertEqual((same.mode, list(same.get_flattened_data())), ("F", [0, 0.25, 1]))
-        for numbers in ((0, 1e9), (-1e9, 1), (float("nan"), 1)):
-            error = self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"]
-            self.assertIn("float values", error)
+        # The range does not depend on the picture: a highlight that is too bright is an error, not another scale.
+        for numbers in ((0, 0.25, 2.01), (0, 63.75, 255), (-0.13, 0.25, 1), (0, 1e9, 1)):
+            for capability, settings in (("image.adjust.grayscale@1", {}), ("image.format.convert@1", {"format": "png", "quality": 90})):
+                with self.subTest(numbers=numbers, capability=capability):
+                    self.assertIn("black is 0 and white is 1", self.invoke(capability, settings, saved(*numbers))["error"]["message"])
+        for odd in (float("nan"), float("inf"), float("-inf")):
+            for numbers in ((0, odd, 1), (odd, 0, 1), (0, 1, odd), (odd, odd, odd)):
+                with self.subTest(numbers=numbers):
+                    self.assertIn("not numbers", self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"])
+
+    def test_properties_describe_a_float_picture_as_it_is(self):
+        path = os.path.join(self.dir, "depth.tif")
+        for numbers in ((0, 0.25, 1), (0, 80.5, 1200), (0, float("nan"), 1)):
+            image = Image.new("F", (3, 1))
+            image.putdata(numbers)
+            image.save(path)
+            with self.subTest(numbers=numbers):
+                props = self.invoke("image.analyze.properties@1", path=path)["result"]["outputs"]["properties"]["props"]
+                self.assertEqual((props["mode"], props["width"], props["source_format"]), ("F", 3, "tiff"))
 
     def test_sharpen_keeps_flat_shapes_hidden_colours_and_gray(self):
         for size in (3, 20):
