@@ -212,6 +212,17 @@ def merge_exposures(path, settings, out_dir, following):
                             "use the darker and brighter photos of one bracketed shot, straight from the camera") from exc
 
 
+def add_motion_blur(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import motion_blur
+    import surface
+    try:
+        return {"video": motion_blur.add(path, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+
+
 def join_continuation(path, settings, out_dir, following):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -249,6 +260,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.analyze.global-motion": ("video", global_motion_report),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
+            "video.effects.motion-blur": ("video", add_motion_blur),
             "video.generate.blocking": ("plan", preview),
             "video.restore.remove-object": ("video", remove_object),
             "video.timeline.join-continuation": ("video", join_continuation)}
