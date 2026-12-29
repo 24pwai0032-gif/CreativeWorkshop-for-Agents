@@ -56,6 +56,11 @@ class ImageHashTests(unittest.TestCase):
         stereo = self.photo(picture, "MPO", save_all=True, append_images=[ImageOps.mirror(picture)])
         report = self.find_duplicates([("stereo.jpg", stereo), ("saved.jpg", self.photo(picture, "JPEG", quality=90))])
         self.assertEqual((report["images"], report["groups"], report["skipped"]), (1, [], ["stereo.jpg"]))
+        with Image.open(io.BytesIO(stereo)) as image:       # some programs cut the second picture off and leave its note
+            image.seek(1)
+            cut = stereo[:image.offset]
+        report = self.find_duplicates([("cut.jpg", cut), ("saved.jpg", self.photo(picture, "JPEG", quality=90))])
+        self.assertEqual((report["images"], len(report["groups"]), report["skipped"]), (2, 1, []))
 
     def photo(self, image, fmt="PNG", **options):
         data = io.BytesIO()
@@ -394,12 +399,20 @@ class PhotoMosaic(unittest.TestCase):
                     mosaic, props = self.build(busy, photos, photos_across=17, size=17 * self.TILE, apart=apart)
                     self.assertEqual((props["photos_too_close"], self.too_close(mosaic, apart)), (0, []))
 
+    def test_a_narrow_mosaic_needs_fewer_photos(self):
+        photos = self.plain(*[(n, n, n) for n in (0, 60, 120, 180, 240)])
+        for size, wide in (((1000, 40), 25), ((40, 1000), 25)):
+            with self.subTest(size=size):
+                mosaic, props = self.build(Image.linear_gradient("L").convert("RGB").resize(size), photos, apart=4,
+                                           photos_across=wide, size=wide * self.TILE)
+                self.assertEqual((props["places"], props["photos_too_close"], self.too_close(mosaic, 4)), (25, 0, []))
+
     def test_tells_how_often_photos_come_too_close(self):
         photos = self.plain(*[(n, n, n) for n in (0, 156, 255)])        # two by two places need four
         mosaic, props = self.build(Image.new("RGB", (200, 200), (148, 148, 148)), photos, apart=1)
         close = self.too_close(mosaic, 1)
         self.assertTrue(close)
-        self.assertTrue(len(close) / 2 <= props["photos_too_close"] <= len(close), (close, props))
+        self.assertEqual(props["photos_too_close"], len(close))
 
     def shrink(self, mosaic, tile):
         """The mosaic as if its photos had the usual size."""
