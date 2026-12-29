@@ -746,6 +746,18 @@ class Adapter(unittest.TestCase):
                 alpha = _open_copy(out["result"]["outputs"]["image"]["path"]).getchannel("A")
                 self.assertEqual((alpha.getpixel((2, 10)), alpha.getpixel((15, 10))), (0, 255))
 
+    def test_mask_hides_where_the_mask_is_transparent(self):
+        photo = self.png("photo.png", Image.new("RGB", (30, 10), "red"))
+        shape = Image.new("RGBA", (30, 10), (255, 255, 255, 0))
+        shape.paste((255, 255, 255, 128), (10, 0, 20, 10))
+        shape.paste((255, 255, 255, 255), (20, 0, 30, 10))
+        for invert, expected in ((False, (0, 128, 255)), (True, (255, 127, 0))):
+            with self.subTest(invert=invert):
+                out = self.invoke("image.composite.mask@1", {"mask_path": self.png("shape.png", shape), "invert": invert}, photo)
+                alpha = _open_copy(out["result"]["outputs"]["image"]["path"]).getchannel("A")
+                for x, level in zip((3, 15, 27), expected):
+                    self.assertAlmostEqual(alpha.getpixel((x, 5)), level, delta=1)
+
     def test_histogram_palette_and_typeset_text(self):
         hist_out = self.invoke("image.analyze.histogram@1")["result"]["outputs"]["histogram"]
         with open(hist_out["path"], encoding="utf-8") as f:
@@ -1284,6 +1296,21 @@ class Adapter(unittest.TestCase):
             with self.subTest(numbers=numbers):
                 props = self.invoke("image.analyze.properties@1", path=path)["result"]["outputs"]["properties"]["props"]
                 self.assertEqual((props["mode"], props["width"], props["source_format"]), ("F", 3, "tiff"))
+
+    def test_gray_pictures_drop_an_rgb_profile(self):
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        gray = srgb[:16] + b"GRAY" + srgb[20:]  # only the header matters here
+        for mode, color in (("RGB", (200, 120, 40)), ("RGBA", (200, 120, 40, 90))):
+            path = os.path.join(self.dir, "profiled.png")
+            Image.new(mode, (8, 8), color).save(path, icc_profile=srgb)
+            for capability, kept in (("image.adjust.grayscale@1", None), ("image.adjust.invert@1", srgb)):
+                with self.subTest(mode=mode, capability=capability):
+                    out = _open_copy(self.invoke(capability, path=path)["result"]["outputs"]["image"]["path"])
+                    self.assertEqual(out.info.get("icc_profile"), kept)
+        path = os.path.join(self.dir, "scan.png")
+        Image.new("L", (8, 8), 99).save(path, icc_profile=gray)
+        out = _open_copy(self.invoke("image.geometry.flip@1", path=path)["result"]["outputs"]["image"]["path"])
+        self.assertEqual(out.info.get("icc_profile"), gray)
 
     def test_sharpen_keeps_flat_shapes_hidden_colours_and_gray(self):
         for size in (3, 20):
