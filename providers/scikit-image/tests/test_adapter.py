@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
+import numpy as np
 from PIL import ExifTags, Image, ImageChops, ImageCms, ImageDraw, ImageOps, ImageStat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))       # tests run isolated: name our own folder
@@ -395,6 +396,241 @@ class ScikitImageTests(AdapterTestCase):
             with open(report["path"], encoding="utf-8") as f:
                 self.assertIs(json.load(f)["identical"], identical)
             self.assertEqual((report["props"]["identical"], report["props"]["ssim"]), (identical, 1.0))
+
+
+class LowLightTests(AdapterTestCase):
+    """A photo is made dark and noisy the way a camera would; the original then shows what should come out."""
+
+    def setUp(self):
+        super().setUp()
+        self.rng = np.random.default_rng(4)
+        with Image.open(IMG) as photo:
+            self.photo = np.asarray(photo.convert("RGB").resize((480, 320))) / 255
+
+    def dark(self, stops, photo=None, noise=True):
+        light = np.where((p := self.photo if photo is None else photo) <= 0.04045, p / 12.92, ((p + 0.055) / 1.055) ** 2.4) / 2 ** stops
+        if noise:
+            light = self.rng.poisson(light * 4000) / 4000 + self.rng.normal(0, 0.0008, light.shape)
+        light = np.clip(light, 0, 1)
+        return np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+
+    def save(self, pixels, name="dark.png", **more):
+        path = os.path.join(self.tmp, name)
+        Image.fromarray(np.round(np.asarray(pixels) * 255).astype(np.uint8)).save(path, **more)
+        return path
+
+    def brighten(self, path, **settings):
+        image = self.invoke("image.enhance.low-light@1", settings, path)["result"]["outputs"]["image"]
+        with Image.open(image["path"]) as result:
+            return np.asarray(result) / 255, image["props"], dict(result.info)
+
+    def test_a_dark_photo_looks_like_one_with_enough_light(self):
+        for stops in (2, 3, 4):
+            with self.subTest(stops=stops):
+                dark = self.dark(stops)
+                result, props, _ = self.brighten(self.save(dark))
+                self.assertLess(np.abs(result - self.photo).mean(), 0.35 * np.abs(dark - self.photo).mean())
+                self.assertTrue(props["changed"])
+                self.assertAlmostEqual(props["brightness_after"], 100 * float((result @ [0.2126, 0.7152, 0.0722]).mean()), delta=0.2)
+                # Every colour keeps its kind: the parts of red, green and blue hardly change.
+                shares = [(p.reshape(20, 16, 24, 20, 3).mean((1, 3)) + 0.02) for p in (result, self.photo)]
+                shares = [p / p.sum(2, keepdims=True) for p in shares]
+                self.assertLess(np.abs(shares[0] - shares[1]).mean(), 0.03)
+
+    def test_a_photo_with_enough_light_is_left_alone(self):
+        photo = np.clip(self.rng.random((60, 90, 3)) * 0.5 + 0.45, 0, 1)
+        path = self.save(photo)
+        for settings in ({}, {"clean": 1}):
+            result, props, _ = self.brighten(path, **settings)
+            np.testing.assert_array_equal(np.round(result * 255), np.round(photo * 255))
+            self.assertFalse(props["changed"])
+        dark = self.save(self.dark(3))
+        with Image.open(dark) as before:
+            np.testing.assert_array_equal(np.round(self.brighten(dark, strength=0)[0] * 255), np.asarray(before))
+        nothing = self.brighten(self.save(np.zeros((9, 9, 3)), "black.png"))[0]
+        self.assertEqual(nothing.max(), 0)
+
+    def test_noise_is_taken_out_and_edges_stay(self):
+        photo = np.full((200, 300, 3), 0.25)
+        photo[:, 150:] = 0.75
+        path = self.save(self.dark(4, photo))
+        grain = {}
+        for clean in (0, 0.5, 1):
+            result = self.brighten(path, clean=clean)[0]
+            grain[clean] = result[40:160, 30:120].std((0, 1)).mean()
+            across = result[20:180].mean((0, 2))
+            self.assertGreater(across[153] - across[146], 0.85 * (across[250] - across[50]))
+        self.assertLess(grain[0.5], 0.5 * grain[0])
+        self.assertLessEqual(grain[1], grain[0.5] * 1.02)
+
+    def test_against_the_light_only_the_dark_side_changes(self):
+        photo = np.full((240, 360, 3), (0.85, 0.9, 0.97))
+        photo[80:, :200] = (0.09, 0.07, 0.05)
+        photo[100:220:8, 20:180] = (0.13, 0.1, 0.07)
+        path = self.save(photo)
+        before = None
+        for strength in (1, 2):
+            result = self.brighten(path, strength=strength)[0]
+            sky, subject = result[5:60, 230:].mean((0, 1)), result[100:220, 20:180].mean()
+            np.testing.assert_allclose(sky, (0.85, 0.9, 0.97), atol=0.03)
+            self.assertGreater(subject, 1.25 * photo[100:220, 20:180].mean() if before is None else before * 1.2)
+            before = subject
+            # No bright or dark seam along the edge between the two, on either side.
+            self.assertAlmostEqual(result[104:220:8, 184:198].mean() / result[104:220:8, 40:100].mean(), 0.07 / 0.07, delta=0.06)
+            line = result[200, 200:360].mean(1)
+            self.assertLess(np.ptp(line), 0.05)
+
+    def test_bright_lamps_are_not_cut_off(self):
+        photo = np.full((200, 300, 3), 0.1)
+        y, x = np.mgrid[:200, :300]
+        photo += (0.88 * np.exp(-((y - 100) ** 2 + (x - 150) ** 2) / 800))[..., None] * (1, 0.9, 0.7)
+        result = self.brighten(self.save(np.clip(photo, 0, 1)), clean=0)[0]
+        line = result[100, 150:230]
+        self.assertTrue((np.diff(line[:, 0]) <= 1.01 / 255).all())             # still gets darker from the middle outwards
+        self.assertGreater(len(np.unique(line[:20, 1])), 12)
+        self.assertGreater(result[10, 10, 0], 0.13)
+        small = np.full((400, 600, 3), 0.08)            # too small to count, so the exposure is raised far above it
+        y, x = np.mgrid[:400, :600]
+        small += (0.5 * np.exp(-((y - 200) ** 2 + (x - 300) ** 2) / 90))[..., None]
+        line = self.brighten(self.save(small), clean=0)[0][200, 300:312, 0]
+        self.assertGreater(len(np.unique(line)), 8)
+        self.assertTrue((result.max(2) >= np.round(np.clip(photo, 0, 1).max(2) * 255) / 255 - 1.01 / 255).all())
+
+    def test_hidden_colours_are_left_alone(self):
+        pixels = np.full((32, 32, 4), [32, 45, 26, 0], dtype=np.uint8) / 255
+        clear, facts, _ = self.brighten(self.save(pixels))
+        np.testing.assert_array_equal(clear, pixels)
+        self.assertFalse(facts["changed"])
+        self.assertEqual((facts["brightness_before"], facts["brightness_after"]), (0, 0))
+
+        pixels[10:20, 10:20] = (0.2, 0.2, 0.2, 1)
+        for strength in (0, 1):
+            result, facts, _ = self.brighten(self.save(pixels), strength=strength)
+            np.testing.assert_array_equal(result[:10], pixels[:10])
+            self.assertEqual(facts["changed"], bool(strength))
+
+    def test_see_through_parts_profile_and_direction(self):
+        dark = self.dark(3)
+        alpha = np.ones((320, 480, 1))
+        alpha[:, :100] = 0
+        half = np.dstack([dark, alpha])
+        half[:, :100, :3] = 1           # a hidden white must not count as light
+        result = self.brighten(self.save(half))[0]
+        self.assertEqual(result.shape[2], 4)
+        np.testing.assert_array_equal(result[..., 3:], alpha)
+        plain = self.brighten(self.save(dark[:, 100:], "part.png"))[0]
+        np.testing.assert_allclose(result[:, 120:, :3].mean(), plain[:, 20:].mean(), atol=0.02)
+
+        half[:, :100] = (0.9, 0.9, 0.9, 1 / 255)        # nor one that can hardly be seen
+        faint = self.brighten(self.save(half))[0]
+        np.testing.assert_allclose(faint[:, 120:, :3].mean(), plain[:, 20:].mean(), atol=0.02)
+
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        path = self.save(dark, "phone.jpg", icc_profile=icc, exif=exif, dpi=(300, 300), quality=95)
+        result, _, info = self.brighten(path)
+        self.assertEqual(result.shape, (480, 320, 3))
+        self.assertEqual(info["icc_profile"], icc)
+        self.assertAlmostEqual(info["dpi"][0], 300, delta=0.1)
+        self.assertGreater(result.mean(), 1.5 * dark.mean())
+
+    def test_black_noise_pixels_do_not_become_coloured_specks(self):
+        photo = np.full((240, 360, 3), (0.05, 0.12, 0.1))
+        photo[:, 180:] = (0.9, 0.6, 0.4)
+        dark = self.dark(4, photo)
+        spots = self.rng.random((240, 360)) < 0.02
+        dark[spots & (np.arange(360) < 180)] = 0
+        path = self.save(dark)
+        for clean, most in ((0.5, 0.22), (1, 0.15)):
+            result = self.brighten(path, clean=clean)[0][5:-5, 5:175]
+            black = spots[5:-5, 5:175]
+            for channel in range(3):
+                self.assertLess(result[black][:, channel].mean(), result[~black][:, channel].mean() + 0.01)
+            self.assertLess(result[..., 1].max(), result[..., 1].mean() + most)
+
+    def test_stars_and_other_small_lights_never_get_darker(self):
+        photo = self.dark(3, np.full((200, 300, 3), 0.1))
+        for y, x in self.rng.integers(5, 190, (60, 2)):
+            photo[y, x] = self.rng.choice([(1, 0.96, 0.87), (1, 0.3, 0.2), (0.3, 0.4, 1), (0.25, 0.1, 0.1)])
+        for clean in (0, 0.5, 1):
+            path = self.save(photo)
+            result = self.brighten(path, clean=clean)[0]
+            with Image.open(path) as before:
+                self.assertTrue((np.round(result * 255) >= np.asarray(before)).all())
+
+    def test_bright_parts_keep_their_grain(self):
+        photo = np.clip(0.06 + self.rng.normal(0, 0.015, (200, 300, 3)), 0, 1)
+        photo[:, 150:] = np.clip(0.8 + self.rng.normal(0, 0.03, (200, 150, 1)), 0, 1)
+        path = self.save(photo)
+        rough, smooth = (self.brighten(path, clean=clean)[0][:, 170:].std() for clean in (0, 1))
+        self.assertGreater(smooth, 0.85 * rough)
+
+    def test_wide_colours_keep_their_strength(self):
+        # A profile with other primaries. The strongest red and green of it do not exist in sRGB.
+        wide = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+        for tag, values in ((b"rXYZ", (0.798, 0.288, 0.0)), (b"gXYZ", (0.135, 0.712, 0.0)), (b"bXYZ", (0.031, 0.0001, 0.825))):
+            at = int.from_bytes(wide[wide.index(tag) + 4:][:4], "big") + 8
+            wide[at:at + 12] = b"".join(round(v * 65536).to_bytes(4, "big", signed=True) for v in values)
+        photo = np.zeros((60, 90, 3))
+        photo[:, :30], photo[:, 30:60], photo[:, 60:] = (0.4, 0, 0), (0, 0.4, 0), (0, 0, 0.4)
+        result, _, info = self.brighten(self.save(photo, icc_profile=bytes(wide)), clean=0)
+        self.assertEqual(info["icc_profile"], bytes(wide))
+        for n in range(3):
+            self.assertGreater(result[30, 15 + 30 * n, n], 0.6)
+            self.assertLess(np.delete(result[30, 15 + 30 * n], n).max(), 0.01)
+
+    def test_a_frame_does_not_count(self):
+        dark = self.dark(3)
+        plain = self.brighten(self.save(dark))[0]
+        for colour, sides in ((0, ((60, 60), (0, 0))), (1, ((40, 40), (40, 40))), (0, ((0, 0), (80, 80)))):
+            framed = np.pad(dark, (*sides, (0, 0)), constant_values=colour)
+            result = self.brighten(self.save(framed, "framed.png"))[0]
+            (top, _), (left, _) = sides
+            inner = result[top:top + 320, left:left + 480]
+            self.assertAlmostEqual(inner[20:-20, 20:-20].mean(), plain[20:-20, 20:-20].mean(), delta=0.02)
+        fine = np.pad(np.clip(self.rng.random((60, 90, 3)) * 0.5 + 0.4, 0, 1), ((30, 30), (0, 0), (0, 0)))
+        self.assertFalse(self.brighten(self.save(fine))[1]["changed"])
+
+    def test_a_photo_of_nothing_stays_dark(self):
+        nothing = np.clip(self.rng.normal(0, 0.006, (100, 150, 3)), 0, 0.012)
+        self.assertLess(self.brighten(self.save(nothing))[0].mean(), 0.03)
+        self.assertLess(self.brighten(self.save(np.full((50, 50, 3), 1 / 255)))[0].max(), 0.02)
+
+    def test_more_strength_gives_more_light_step_by_step(self):
+        path, last = self.save(self.dark(1.5)), 0
+        steps = []
+        for strength in (0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2):
+            _, props, _ = self.brighten(path, strength=strength)
+            steps.append(props["brightness_after"] - last)
+            last = props["brightness_after"]
+        with Image.open(path) as before:
+            self.assertAlmostEqual(props["brightness_before"], 100 * float((np.asarray(before) / 255 @ [0.2126, 0.7152, 0.0722]).mean()), delta=0.06)
+        self.assertGreater(min(steps[1:]), 0.3)
+        self.assertLess(max(steps[1:]), 12)
+
+    def test_things_keep_their_own_contrast(self):
+        photo = np.full((240, 360, 3), 0.7)
+        photo[:, :180] = 0.06
+        photo[::4, :180] = 0.1
+        result = self.brighten(self.save(photo), strength=2, clean=0)[0]
+        dark = result[20:220, 40:140].mean(2)
+        self.assertGreater(dark[::4].mean() / np.delete(dark, np.s_[::4], 0).mean(), 1.55)        # it was 1.67 to 1
+
+    def test_small_grey_and_16_bit_pictures(self):
+        for size in ((1, 1), (1, 50), (3, 2)):
+            result = self.brighten(self.save(np.full((*size, 3), 0.1)))[0]
+            self.assertEqual(result.shape[:2], size)
+            self.assertGreater(result.min(), 0.3)
+        deep = os.path.join(self.tmp, "deep.png")
+        Image.fromarray((self.dark(4, noise=False)[..., 1] * 65535).astype(np.uint16)).save(deep)
+        result, props, _ = self.brighten(deep)
+        self.assertGreater(props["brightness_after"], 2 * props["brightness_before"])
+        np.testing.assert_array_equal(result[..., 0], result[..., 2])
+
+    def test_the_same_photo_gives_the_same_result(self):
+        path = self.save(self.dark(3))
+        np.testing.assert_array_equal(self.brighten(path)[0], self.brighten(path)[0])
 
 
 class CleanPlateTests(AdapterTestCase):
