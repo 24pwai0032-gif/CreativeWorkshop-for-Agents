@@ -35,6 +35,7 @@ bindings:
   - video.analyze.track-faces@1
   - video.composite.replace-surface@1
   - video.generate.blocking@1
+  - video.restore.lock-background@1
   - video.restore.remove-object@1
   - video.timeline.join-continuation@1
 

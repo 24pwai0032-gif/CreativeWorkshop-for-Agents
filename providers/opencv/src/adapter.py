@@ -229,6 +229,21 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
+def lock_background(path, settings, out_dir, mask):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import background_lock
+    import surface
+
+    try:
+        return background_lock.lock(path, mask, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source and mask videos") from exc
+    except background_lock.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "use one locked-off shot with a matching white-on-black protection mask") from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -253,6 +268,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
+            "video.restore.lock-background": ("video", lock_background),
             "video.restore.remove-object": ("video", remove_object),
             "video.timeline.join-continuation": ("video", join_continuation)}
 
