@@ -2,7 +2,7 @@
 
 ## 0.2.0 (2026-12-29)
 
-124 new tools, 25 new ready-made workflows and many fixes. There are now 329 tools and 68 workflows.
+129 new tools, 25 new ready-made workflows and many fixes. There are now 334 tools and 68 workflows.
 
 **New for video**
 
@@ -14,6 +14,7 @@
 **New for photos and pictures**
 
 - Upscale with AI, bring back blurred photos, merge exposures, join panoramas and develop camera RAW files.
+- Brighten dark photos or only the faces in them, level a crooked photo, and add a miniature (tilt-shift) blur.
 - Put a design on a product photo, give a set of photos one look, and find duplicates.
 - Make things to print: paint-by-numbers, cross-stitch patterns, screen printing films, passport photo sheets and photo calendars.
 
@@ -27,7 +28,7 @@
 
 - **PDF:** fill in forms, one copy per row of a list if you like. Compare two versions, check a file before printing, and make booklets, posters and bookmarks.
 - **Design:** build a brand kit from a logo, turn your handwriting into a font, and export artwork for embroidery, laser cutting and icon fonts.
-- **3D:** render a model, join or cut solid shapes, unfold a model to paint on it, and make smaller files for the web.
+- **3D:** render a model, join or cut solid shapes, unfold a model to paint on it or to build it from paper, and make smaller files for the web.
 
 **Fixed**
 
