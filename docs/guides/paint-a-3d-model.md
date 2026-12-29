@@ -20,7 +20,7 @@ You can also paint on an empty, see-through picture. Where you paint nothing, th
 - The model looks as it did before. Its colours, from pictures, plain materials or painted corners, are drawn into the one new picture. A large old picture can lose fine detail; choose a larger `--size` then.
 - Everything else in a GLB or glTF stays as it is: parts, bones, movements, cameras, lights and notes.
 - Bumps, shine and glow keep their own pictures. These use the old layout, which is kept in the file as a second one, so do not paint them on the new layout.
-- No two surfaces share a place in the picture, so you can give the left and the right side of a model different colours, also where the old picture used one place for both.
+- Each face of a mesh has its own place in the picture. If several objects share the same mesh, painting one still changes all its copies.
 - If a file holds several looks to choose from, the new picture belongs to the one that it opens with. The others keep their own pictures, but not colours painted on corners.
 
 The result is always a GLB. OBJ, STL and PLY models work too. One without colours becomes light grey or white, which is a good start for painting. A glTF that needs other files next to it, or that is packed with Draco or meshopt compression, has to be exported again as an ordinary GLB first.

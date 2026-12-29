@@ -198,12 +198,13 @@ class Model:
         old = set()
         for part, spots in zip(self.parts, places):
             old.update(self._rewrite(part, spots, layers))
-        used = set(_accessors(model))
-        for number in old - used:       # nothing uses the old lists any more; an entry without data keeps the numbers of the others
-            for key in ("bufferView", "byteOffset", "sparse"):
-                model["accessors"][number].pop(key, None)
+        # An unfamiliar extension may still refer to an original accessor by number.
         known = all(name.startswith("KHR_") or name in KNOWN for name in model.get("extensionsUsed", []))
         if known:
+            used = set(_accessors(model))
+            for number in old - used:       # nothing uses the old lists any more; an entry without data keeps the numbers of the others
+                for key in ("bufferView", "byteOffset", "sparse"):
+                    model["accessors"][number].pop(key, None)
             _drop_pictures(model)
         self._save(path, keep=0 if known else before)
 

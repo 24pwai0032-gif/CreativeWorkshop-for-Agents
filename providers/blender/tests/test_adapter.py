@@ -914,6 +914,7 @@ class UnwrapTests(RenderTests):
         block, view = block[28 + struct.unpack("<I", block[12:16])[0]:], after["bufferViews"][2]
         self.assertEqual(block[view["byteOffset"]:view["byteOffset"] + view["byteLength"]], wanted)
         self.assertEqual(after["images"][2], model["images"][2])
+        self.assertEqual(after["accessors"][2], model["accessors"][2])  # the extension reads the original values
 
     def test_unwrapping_again_and_again_leaves_nothing_behind(self):
         path = self.gltf([self.LEFT], material={"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}})
