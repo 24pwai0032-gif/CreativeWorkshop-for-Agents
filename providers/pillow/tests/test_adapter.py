@@ -1462,11 +1462,14 @@ class Adapter(unittest.TestCase):
                     self.assertIn("0 to 65535", self.invoke(capability, settings, saved(*numbers))["error"]["message"])
 
     def test_a_brand_source_picture_out_of_range_is_not_read_as_text(self):
-        import brand_kit
         path = os.path.join(self.dir, "logo.tif")
         Image.new("I", (60, 60), 100000).save(path)
-        with self.assertRaisesRegex(ValueError, "0 to 65535"):
-            brand_kit._load_brand_source(path)
+        made = self.invoke("design.brand.extract-kit@1", path=self._make_brand_logo())
+        kit = made["result"]["outputs"]["kit"]["path"]
+        out = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit@1", "settings": {}, "output_dir": self.dir,
+            "inputs": {"source": {"path": path, "format": "tiff"}, "kit": {"path": kit, "format": "zip"}}}})[0]
+        self.assertIn("0 to 65535", out.get("error", {}).get("message", ""))
 
     def test_properties_describe_a_float_picture_as_it_is(self):
         path = os.path.join(self.dir, "depth.tif")
