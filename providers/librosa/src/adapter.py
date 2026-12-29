@@ -1,4 +1,4 @@
-"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis, for fitting music to a length and for matching two recordings."""
+"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis, for fitting music to a length, for loops and for matching two recordings."""
 import json
 import os
 import subprocess
@@ -15,6 +15,7 @@ import soundfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import fit_music  # noqa: E402
+import loop  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
 
@@ -204,6 +205,7 @@ HANDLERS = {
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
     "audio.edit.fit-length": fit_music.fit,
+    "audio.edit.loop": loop.make,
     "audio.separate.melody-drums": separate_melody_drums,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
