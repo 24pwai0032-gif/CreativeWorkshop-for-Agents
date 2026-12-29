@@ -1,9 +1,11 @@
 """Group the photos of a ZIP that show the same thing, also after resizing, saving again or a change of format."""
 import hashlib
 import io
+import lzma
 import os
 import shutil
 import zipfile
+import zlib
 
 import imagehash
 import numpy as np
@@ -15,6 +17,18 @@ COLORS = 24         # average difference of the small copies, out of 255: one sh
 
 # Read raster images directly. Ignore documents such as EPS that could start an external renderer.
 PHOTO_FORMATS = ("JPEG", "PNG", "GIF", "BMP", "TIFF", "WEBP", "AVIF", "JPEG2000", "PPM", "TGA")
+
+
+# What reading a file from a ZIP and opening it can fail with when it is damaged, encrypted or no picture.
+UNREADABLE = (OSError, ValueError, SyntaxError, RuntimeError, EOFError, zlib.error, lzma.LZMAError, zipfile.BadZipFile,
+              Image.DecompressionBombError)
+
+
+def is_photo(image):
+    """One still picture of a size that can be handled. JPEGs from many phones hold a second picture, such as a depth
+    map or a larger view. Pillow calls them MPO, and the first picture is the photo."""
+    still = image.format == "MPO" or getattr(image, "n_frames", 1) == 1
+    return still and image.width * image.height <= 50_000_000
 
 
 def entries(archive):
@@ -46,8 +60,7 @@ def _photos(archive):
 def _look(data, prepare):
     """What is needed to compare a picture: its size, shape of light and dark, and colours."""
     with Image.open(io.BytesIO(data), formats=PHOTO_FORMATS) as image:
-        frames = getattr(image, "n_frames", 1)
-        if frames != 1 or image.width * image.height > 50_000_000:
+        if not is_photo(image):
             raise ValueError("expected a still image up to 50 megapixels")
         image = prepare(image)
         prints = (int(str(imagehash.phash(image)), 16) << 64) | int(str(imagehash.dhash(image)), 16)
@@ -69,7 +82,7 @@ def find(source, settings, out_dir, prepare):
             try:
                 data = archive.read(item)
                 size, prints, colors = _look(data, prepare)
-            except (OSError, ValueError, SyntaxError, RuntimeError, zipfile.BadZipFile, Image.DecompressionBombError):
+            except UNREADABLE:
                 skipped.append({"file": name, "reason": "cannot be read"})
                 continue
             photos.append({"file": name, "width": size[0], "height": size[1], "bytes": len(data), "item": item,

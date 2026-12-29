@@ -50,6 +50,7 @@ image.composite.border: Add an image border
 image.composite.clean-plate: Make a clean background plate from three photos
 image.composite.merge-exposures: Merge photo exposures for an HDR look
 image.composite.panorama: Stitch photos into a panorama
+image.composite.photo-mosaic: Make a photo mosaic from many small photos
 image.composite.text: Add text to an image
 image.convert.relief: Turn a photo into a 3D relief or lithophane
 image.enhance.low-light: Brighten a low-light photo
