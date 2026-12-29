@@ -886,6 +886,96 @@ class MergeExposures(unittest.TestCase):
             self.assertEqual(photos.profile(f.read()), icc)
 
 
+class ColorDrift(unittest.TestCase):
+    @staticmethod
+    def scene(seed, height=120, width=200):
+        rng = np.random.default_rng(seed)
+        coarse = rng.integers(40, 190, (height // 12, width // 12, 3), dtype=np.uint8)
+        return cv2.GaussianBlur(cv2.resize(coarse, (width, height), interpolation=cv2.INTER_NEAREST), (5, 5), 0)
+
+    def test_known_drift_is_removed_while_the_camera_and_a_person_move(self):
+        import color_drift
+
+        for seed, pan, anchor in ((1, 0, 0), (2, 0, 15), (3, 2, 0), (4, 2, 47), (5, 3, 24)):
+            with self.subTest(seed=seed, pan=pan, anchor=anchor):
+                wide = self.scene(seed, width=400)
+                clean = np.stack([wide[:, pan * i:pan * i + 200] for i in range(48)]).copy()
+                for i, frame in enumerate(clean):
+                    frame[40:100, 20 + 2 * i:50 + 2 * i] = (45, 60, 185)
+                rng = np.random.default_rng(seed)
+                gain, offset = rng.uniform(-0.15, 0.15, 3), rng.uniform(-9, 9, 3)
+                time = (np.arange(48) - anchor)[:, None, None, None] / 47
+                drifted = np.clip(np.rint(clean * (1 + time * gain) + time * offset), 0, 255).astype(np.uint8)
+                gains, offsets, agreement = color_drift.estimate(iter(drifted), anchor, 24)
+                fixed = np.array(list(color_drift.render((f for f in drifted), gains, offsets, anchor, 1)))
+                before, after = (np.abs(v.astype(float) - clean).mean() for v in (drifted, fixed))
+                self.assertLess(after, 0.25 * before)
+                self.assertGreater(agreement, 0.5)
+                np.testing.assert_array_equal(fixed[anchor], clean[anchor])
+
+    def test_a_shot_without_drift_is_left_as_it_is(self):
+        import color_drift
+
+        still = self.scene(6)
+        frames = [still.copy() for _ in range(30)]
+        for i, frame in enumerate(frames):
+            frame[30:90, 4 * i:4 * i + 50] = (30, 200, 230)          # something bright passing by is not drift
+        gains, offsets, _ = color_drift.estimate(iter(frames), 0, 24)
+        fixed = np.array(list(color_drift.render((f for f in frames), gains, offsets, 0, 1)))
+        self.assertLess(np.abs(fixed.astype(int) - np.array(frames)).mean(), 0.3)
+
+    def test_refuses_a_cut_and_an_abrupt_light_change(self):
+        import color_drift
+
+        first, other = self.scene(7), self.scene(8)
+        with self.assertRaisesRegex(color_drift.Unsuitable, "frame 12 .*as after a cut"):
+            color_drift.estimate([first] * 12 + [other] * 12, 0, 24)
+        with self.assertRaisesRegex(color_drift.Unsuitable, "frame 12 .*abruptly"):
+            color_drift.estimate([first] * 12 + [first + 30] * 12, 0, 24)
+
+    def test_provider_keeps_frame_count_and_audio(self):
+        from surface import ffmpeg
+
+        path = os.path.join(FIXTURES, "video", "color-drift.mkv")
+        with tempfile.TemporaryDirectory() as output:
+            source = os.path.join(output, "with-audio.mkv")
+            subprocess.run([ffmpeg(), "-v", "error", "-i", path, "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=6", "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "copy", "-c:a", "pcm_s16le", source], check=True)
+            settings = {"anchor": 1.0, "strength": 1}
+            params = {"capability": "video.restore.color-drift@1", "inputs": {"video": {"path": source}},
+                      "settings": settings, "output_dir": output}
+            result = adapter.invoke(params)["outputs"]
+            with open(result["report"]["path"], encoding="utf-8") as file:
+                report = json.load(file)
+            self.assertEqual(report["anchor_frame"], 12)
+            self.assertEqual(report["frame_count"], 72)
+            self.assertTrue(result["video"]["props"]["has_audio"])
+
+            def background_change(filename):
+                video = cv2.VideoCapture(filename)
+                try:
+                    self.assertAlmostEqual(video.get(cv2.CAP_PROP_FPS), 12, places=2)
+                    patches = []
+                    while True:
+                        ok, frame = video.read()
+                        if not ok:
+                            break
+                        # The moving square never enters these rows.
+                        patches.append(frame[:24].astype(np.int16))
+                    self.assertEqual(len(patches), 72)
+                    return np.abs(np.array(patches) - patches[12]).mean()
+                finally:
+                    video.release()
+
+            corrected_drift = background_change(result["video"]["path"])
+            input_drift = background_change(source)
+            self.assertLess(corrected_drift, input_drift * 0.5)
+            settings["anchor"] = 20
+            with self.assertRaisesRegex(adapter.ProviderError, "anchor time"):
+                adapter.invoke(params)
+
+
 class BrightenFaces(unittest.TestCase):
     """Portraits built from the CC0 face fixture: single face, shadowed face, two-face group, and no-face scene."""
 
