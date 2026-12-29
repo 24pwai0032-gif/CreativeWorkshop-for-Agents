@@ -1658,7 +1658,8 @@ def invoke(params):
         raise ValueError("Cannot preserve 16-bit color PNG samples. Convert to 8-bit explicitly before editing.")
     if not keeps_depth:
         image = _to_8bit(image)
-    elif image.mode == "F" and settings.get("format") != "tiff":    # only a TIFF can keep these as they are
+    elif image.mode == "F" and capability != "image.analyze.properties" and settings.get("format") != "tiff":
+        # Only a TIFF can keep these as they are, and a report is about the file itself.
         image = _float_to_16bit(image)
     if capability in NEEDS_PIXELS and image.mode in ("RGB", "L") and _has_alpha(image):
         image = image.convert("RGBA" if image.mode == "RGB" else "LA")
