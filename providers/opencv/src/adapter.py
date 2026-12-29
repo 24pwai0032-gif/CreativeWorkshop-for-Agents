@@ -212,6 +212,22 @@ def merge_exposures(path, settings, out_dir, following):
                             "use the darker and brighter photos of one bracketed shot, straight from the camera") from exc
 
 
+def lift_signature(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import photos
+    import signature
+    try:
+        return {"image": signature.lift(path, settings, out_dir)}
+    except photos.Unreadable as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
+    except signature.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "photograph the paper from above in even light, filling most of the picture") from exc
+    except ValueError as exc:
+        raise ProviderError("input.invalid", str(exc), "check the settings and the size of the photo") from exc
+
+
 def join_continuation(path, settings, out_dir, following):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -226,7 +242,8 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
-HANDLERS = {"image.composite.merge-exposures": ("image", merge_exposures),
+HANDLERS = {"image.background.signature": ("image", lift_signature),
+            "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
             "video.analyze.track-faces": ("video", track_faces),
