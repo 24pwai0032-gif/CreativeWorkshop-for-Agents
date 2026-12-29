@@ -21,6 +21,13 @@ def _to_manifold(mesh):
     return solid
 
 
+def _cavity(outer, wall):
+    """The inside of the solid that is at least one wall away from its surface, whatever its shape."""
+    # Details far smaller than the wall do not matter inside, and erosion time grows with the number of faces.
+    inside = outer.simplify(wall * 0.05).minkowski_difference(manifold3d.Manifold.sphere(wall, 16))
+    return inside.simplify(wall * 0.02)
+
+
 def _drain_cylinder(bounds, wall_thickness, diameter, axis):
     radius = diameter / 2.0
     center = (bounds[0] + bounds[1]) / 2.0
@@ -68,11 +75,9 @@ def build(mesh, settings):
     outer = _to_manifold(welded)
     orig_vol = float(outer.volume())
 
-    center = (bounds[0] + bounds[1]) / 2.0
-    scales = (extents - 2.0 * wall) / extents
-    inner_verts = (np.asarray(welded.vertices, dtype=np.float64) - center) * scales + center
-    inner_mesh = trimesh.Trimesh(inner_verts, np.asarray(welded.faces, dtype=np.int64), process=False)
-    inner = _to_manifold(inner_mesh)
+    inner = _cavity(outer, wall)
+    if inner.is_empty():
+        raise ValueError(f"wall_thickness ({wall}) leaves no room inside this model; use a thinner wall")
 
     shell = outer - inner
     if hole > 0.0:
@@ -82,7 +87,16 @@ def build(mesh, settings):
             raise ValueError(
                 f"drain_hole ({hole}) is too wide for the interior cavity ({max_hole:.4f}); use a smaller diameter"
             )
-        shell = shell - _drain_cylinder(bounds, wall, hole, axis)
+        drain = _drain_cylinder(bounds, wall, hole, axis)
+        if (drain ^ inner).is_empty():
+            raise ValueError(
+                "the drain hole would not reach the hollow inside, because the model is not hollow above the middle "
+                "of its lowest side. Pick another hole_axis or set drain_hole to 0"
+            )
+        shell = shell - drain
+
+    # Corners that nearly touch become one when a file rounds them, which would tear the surface open.
+    shell = shell.with_precision(max(wall * 1e-3, float(np.max(extents)) * 1e-6)).remove_degenerates()
 
     if shell.is_empty():
         raise ValueError("hollowing removed the entire model; reduce wall_thickness or drain_hole")
