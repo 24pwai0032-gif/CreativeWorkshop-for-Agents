@@ -4,9 +4,11 @@ Everything is laid out on a square that goes from 0 to 1 and starts again at its
 a seam. A seed gives the same surface in every size: only the number of pixels that look at it changes.
 """
 import json
+import math
 import re
 
 import numpy as np
+from PIL import ImageColor
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
@@ -42,24 +44,31 @@ def _color(item):
         code = code.strip().lstrip("#")
         code = "".join(digit * 2 for digit in code[:3]) if len(code) < 6 else code[:6]
         return [int(code[at:at + 2], 16) for at in (0, 2, 4)]
+    if isinstance(code, str):
+        try:
+            return list(ImageColor.getrgb(code.strip())[:3])         # a name, such as red
+        except ValueError:
+            pass
     rgb = item.get("rgb") if isinstance(item, dict) else None
-    if isinstance(rgb, list) and len(rgb) >= 3 and all(isinstance(value, (int, float)) for value in rgb[:3]):
+    if isinstance(rgb, list) and len(rgb) >= 3 and all(
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) for value in rgb[:3]):
         return rgb[:3]
     raise ValueError(f"a colour of the palette cannot be read: {str(item)[:60]}")
 
 
 # ---------------------------------------------------------------- building blocks
 
-def _spread(size, knots):
-    """How much each knot of a ring counts for each pixel. The curve through them is smooth and closes at the edge."""
-    at = (np.arange(size) + 0.5) / size * knots
+def _between(knots, size, axis):
+    """Smooth curves through a ring of knots, one value for each pixel. They close at the edge."""
+    count = knots.shape[axis]
+    at = (np.arange(size) + 0.5) / size * count
     first = np.floor(at).astype(int)
     t = at - first
-    curve = ((1 - t) ** 3, 3 * t ** 3 - 6 * t ** 2 + 4, -3 * t ** 3 + 3 * t ** 2 + 3 * t + 1, t ** 3)
-    weights = np.zeros((size, knots), np.float32)
-    for step, weight in enumerate(curve):
-        np.add.at(weights, (np.arange(size), (first + step - 1) % knots), weight / 6)
-    return weights
+    total, shape = 0, (-1, 1) if axis == 0 else (1, -1)
+    # Added up knot by knot: a matrix product would round differently from one computer to the next.
+    for step, weight in enumerate(((1 - t) ** 3, 3 * t ** 3 - 6 * t ** 2 + 4, -3 * t ** 3 + 3 * t ** 2 + 3 * t + 1, t ** 3)):
+        total = total + np.take(knots, (first + step - 1) % count, axis) * (weight / 6).astype(np.float32).reshape(shape)
+    return total
 
 
 def _noise(rng, size, down, across, octaves=1, fade=0.5):
@@ -68,7 +77,7 @@ def _noise(rng, size, down, across, octaves=1, fade=0.5):
     for _ in range(octaves):
         knots = rng.standard_normal((down, across)).astype(np.float32)
         if down <= size and across <= size:     # finer than the pixels, it would only flicker
-            total += loudness * (_spread(size, down) @ knots @ _spread(size, across).T)
+            total += loudness * (_between(_between(knots, size, 0), size, 1))
         power += (loudness * 0.48) ** 2         # what the smooth curve leaves of the spread, in both directions
         down, across, loudness = down * 2, across * 2, loudness * fade
     return total / power ** 0.5
@@ -140,17 +149,17 @@ def _laid(rng, size, rows, columns, shifts, joint, s):
     return piece, edge - joint / 2 + crooked
 
 
-def _raised(edge, size, joint, round_off):
+def _raised(edge, size, joint, thinnest):
     """How much of each pixel is the piece, and how far its rounded rim has risen there."""
     part = np.clip(edge * size + 0.5, 0, 1)
-    return part, _ramp(edge, -joint * 0.15, max(joint * round_off, 1.5 / size))
+    return part, _ramp(edge, -joint * 0.15, max(joint * 0.8, thinnest))
 
 
 def _bricks(rng, size, s):
-    count, joint = s["count"], s["joint"] / s["count"] / 3
+    count, joint = s["count"], s["joint"] / s["count"] / 7.5
     rows = max(1, round(count * 1.5)) * 2                           # an even number, so that the bond closes
     piece, edge = _laid(rng, size, rows, count, np.arange(rows) % 2 * 0.5, joint, s)
-    part, rise = _raised(edge, size, joint, 0.5)
+    part, rise = _raised(edge, size, joint, 0.015 / count)
     grain = _noise(rng, size, count * 12, count * 12, 4, 0.7)
     dents = _ramp(_noise(rng, size, count * 5, count * 5, 3), 1.2, 2.2) * s["wear"]
     level = rng.uniform(-1, 1, rows * count)[piece] * 0.06
@@ -161,7 +170,7 @@ def _bricks(rng, size, s):
 def _tiles(rng, size, s):
     count, joint = s["count"], s["joint"] / s["count"] / 5
     piece, edge = _laid(rng, size, count, count, np.zeros(count), joint, {**s, "wear": s["wear"] * 0.3})
-    part, rise = _raised(edge, size, joint, 0.8)
+    part, rise = _raised(edge, size, joint, 0.03 / count)
     tilt = rng.uniform(-1, 1, count * count)[piece] * 0.03
     cloud = _noise(rng, size, count * 2, count * 2, 4)
     return 0.25 + rise * (0.65 + tilt) + 0.004 * cloud, piece, part, 0.25 * cloud, 0.2 + 0.03 * cloud
@@ -169,11 +178,12 @@ def _tiles(rng, size, s):
 
 def _planks(rng, size, s):
     count, joint = s["count"], s["joint"] / s["count"] / 14
-    piece, edge = _laid(rng, size, count, 2, rng.random(count), joint, {**s, "wear": s["wear"] * 0.5})
-    part, rise = _raised(edge, size, joint, 1)
+    boards = 1 if count < 6 else 2                                  # in each row, so that they stay long
+    piece, edge = _laid(rng, size, count, boards, rng.random(count), joint, {**s, "wear": s["wear"] * 0.5})
+    part, rise = _raised(edge, size, joint, 0.03 / count)
     y, x = _grid(size)
     # Every board is cut from another place of the same trunk.
-    place = rng.random((2, count * 2))
+    place = rng.random((2, count * boards))
     y, x = y + place[0][piece], x + place[1][piece]
     trunk = _noise(rng, size, max(2, count), 2, 2)
     rings = np.sin(2 * np.pi * (3 * trunk + 2.5 * _noise(rng, size, count * 3, 2, 2)))
@@ -189,7 +199,7 @@ def _flagstones(rng, size, s):
     piece, edge = _stones(size, _scatter(rng, count, 0.32, count % 2 == 0))
     edge = edge - joint / 2 + 0.12 * joint * _noise(rng, size, count * 4, count * 4, 2)
     part = np.clip(edge * size + 0.5, 0, 1)
-    rise = 0.8 * _ramp(edge, -joint * 0.15, max(joint * 0.8, 1.5 / size)) + 0.2 * _ramp(edge, 0, 0.3 / count)
+    rise = 0.8 * _ramp(edge, -joint * 0.15, max(joint * 0.8, 0.03 / count)) + 0.2 * _ramp(edge, 0, 0.3 / count)
     grain = _noise(rng, size, count * 8, count * 8, 4, 0.65)
     dents = _ramp(_noise(rng, size, count * 4, count * 4, 3), 1, 2.2) * s["wear"]
     level = rng.uniform(-1, 1, count * count)[piece] * 0.07
@@ -206,7 +216,7 @@ def _terrazzo(rng, size, s):
     part = np.clip(edge * size + 0.5, 0, 1)
     cloud = _noise(rng, size, count, count, 4)
     pits = _ramp(_noise(rng, size, count * 5, count * 5, 2), 2, 2.8) * s["wear"]
-    return 0.8 + 0.02 * part - 0.4 * pits + 0.004 * cloud, piece, part, 0.25 * cloud - pits, 0.25 + 0.05 * (1 - part)
+    return 0.8 + 0.02 * part - 0.4 * pits + 0.004 * cloud, piece, part, 0.25 * cloud - pits, 0.2 + 0.05 * (1 - part)
 
 
 def _marble(rng, size, s):
@@ -216,11 +226,13 @@ def _marble(rng, size, s):
     y = y + bend * _noise(rng, size, count, count, 4)
     x = x + bend * _noise(rng, size, count, count, 4)
     thin = 0.05 + 0.5 * s["joint"]
-    strong = _ramp(_look(_noise(rng, size, count, count, 2), y, x), -0.6, 1.2)
+    strong = _look(_noise(rng, size, count, count, 2), y, x)         # veins come and go
+    strong = 0.15 + 0.85 * _ramp(strong, *np.percentile(strong, (30, 85)))
     veins = np.exp(-np.abs(_look(_noise(rng, size, count, count, 3), y, x)) / thin) * strong
     fine = np.exp(-np.abs(_look(_noise(rng, size, count * 3, count * 3, 3), y, x)) / thin * 1.6) * strong
     cloud = _look(_noise(rng, size, count, count, 5), y, x)
-    veins = np.clip(np.maximum(veins, 0.5 * fine), 0, 1)
+    veins = np.maximum(veins, 0.5 * fine)
+    veins = np.clip(veins / np.percentile(veins, 99.5), 0, 1)        # the strongest is always plain to see
     scratches = _ramp(_noise(rng, size, count * 30, count * 30, 1), 1.5, 3) * s["wear"]
     return (0.8 - 0.03 * veins - 0.05 * scratches, np.zeros((size, size), int), 1 - 0.85 * veins,
             0.35 * cloud, 0.15 + 0.1 * veins + 0.3 * scratches)
@@ -249,31 +261,44 @@ def _woven(rng, size, s):
     row, column = np.floor(y * threads).astype(int), np.floor(x * threads).astype(int)
     down, across = y * threads - row - 0.5, x * threads - column - 0.5
     over = (row + column) % 2 == 0                                   # here the thread that runs across lies on top
-    wide = 0.5 - 0.2 * s["joint"]
+    wide = 0.5 - 0.3 * s["joint"]
+
+    def thread(span, along):
+        """How much of the pixel it covers, its height, and its twist. `along` is 0 on top and 1 at its lowest place."""
+        round_ = np.sqrt(np.clip(1 - (span / wide) ** 2, 0, 1))
+        twist = np.sin(2 * np.pi * (along + span) * 3) * round_
+        return (np.clip((wide - np.abs(span)) / threads * size + 0.5, 0, 1),
+                0.4 + 0.5 * round_ * np.cos(0.8 * np.pi * along) + 0.03 * twist, twist)
+
     span, along = np.where(over, down, across), np.where(over, across, down)
-    round_ = np.sqrt(np.clip(1 - (span / wide) ** 2, 0, 1))
-    top = 0.35 + 0.55 * round_ * np.cos(np.pi * along * 0.8)
-    twist = np.sin(2 * np.pi * (along * 3 + span * 3))
-    part = np.clip((wide - np.abs(span)) / threads * size + 0.5, 0, 1)
-    number = np.where(over, row % threads, threads + column % threads)
+    top, below = thread(span, along), thread(along, 1 - np.abs(span))
+    lies_across, seen = np.where(top[0] > 0.5, over, ~over), top[0]
+    height, twist = (seen * high + (1 - seen) * low for high, low in zip(top[1:], below[1:]))
+    part = np.maximum(top[0], below[0])
     fluff = _noise(rng, size, threads * 4, threads * 4, 2)
-    return (0.05 + part * (top + 0.03 * twist * round_) + 0.02 * fluff, number, part,
-            0.2 * twist * round_ + 0.2 * fluff, 0.9)
+    return (0.05 + part * (height - 0.05) + 0.02 * fluff, np.where(lies_across, row % threads, threads + column % threads),
+            part, 0.2 * twist + 0.2 * fluff - 0.5 * (1 - seen), 0.9)
 
 
 STYLES = {"bricks": _bricks, "tiles": _tiles, "planks": _planks, "flagstones": _flagstones, "terrazzo": _terrazzo,
           "marble": _marble, "plaster": _plaster, "woven": _woven}
+GAPS = ("bricks", "tiles", "planks", "flagstones", "woven")         # with something matt between the pieces
+FLATTER = {"bricks": 0.4, "woven": 0.33}
+FINER = {"bricks": 3, "terrazzo": 3, "woven": 4}                     # their pieces are this much smaller than 1 / count
 
 
 # ---------------------------------------------------------------- putting it together
 
-def _paint(rng, style, piece, part, spots, palette, variation):
+def _paint(rng, style, count, piece, part, spots, palette, variation):
     """Pieces take the colours by chance, and the last colour fills the joints and veins between them."""
-    between = palette[-1] if len(palette) > 1 else palette[0] * (0.45 if style != "marble" else 0.6)
+    between = palette[-1]
+    if len(palette) == 1:                                           # a darker tone of it, or a lighter one of black
+        between = palette[0] * 0.5 if palette[0].max() > 0.3 else 0.65 * palette[0] + 0.35
     own = palette[:-1] if len(palette) > 1 else palette
-    pieces = int(piece.max()) + 1
-    if style == "woven":                                            # one colour along and one across, as on a loom
-        chosen = np.where(np.arange(pieces) < pieces // 2, 0, len(own) - 1)
+    pieces = int(piece.max()) + 1 if style != "woven" else 8 * count
+    if style == "woven":                                            # by turns: one for threads across, one for those down
+        turn = np.arange(pieces // 2)
+        chosen = np.concatenate([turn * 2 % (len(own) + len(own) % 2), (turn * 2 + 1) % (len(own) + len(own) % 2)]) % len(own)
     elif pieces == 1:
         chosen = np.zeros(1, int)
     else:                                                           # as many of each colour, in any order
@@ -300,15 +325,21 @@ def make(palette_path, settings, out_dir):
     style, size = str(s.get("style", "bricks")), int(s.get("size", 1024))
     if style not in STYLES:
         raise ValueError(f"there is no style {style!r}; choose one of {', '.join(STYLES)}")
+    smallest = size / s["count"] / FINER.get(style, 1)
+    if smallest < 4:
+        raise ValueError(f"the {style} would be {smallest:.1f} pixels small; raise size or lower count")
     rng = np.random.default_rng([int(s.get("seed", 1)), list(STYLES).index(style)])
     height, piece, part, spots, matt = STYLES[style](rng, size, s)
-    color = _paint(rng, style, piece, part, spots, palette, float(s.get("variation", 0.5)))
+    color = _paint(rng, style, s["count"], piece, part, spots, palette, float(s.get("variation", 0.5)))
     height = np.clip(height, 0, 1).astype(np.float64)
     polish = float(s.get("polish", 0))
-    rough = np.clip(np.where(part > 0.5, matt * (1 - 0.9 * polish), 0.9) + 0.03 * spots, 0.03, 1)
-    normal = _normals(height, float(s.get("depth", 1)), "wrap")
+    shiny = matt * (1 - 0.9 * polish)
+    rough = np.clip(shiny + (0.9 - shiny) * (1 - part) * (style in GAPS) + 0.03 * spots, 0.03, 1)
+    # Bricks of half the size are half as deep. Without this, their sides would be steeper and the gaps black.
+    relief = 4 / s["count"] * FLATTER.get(style, 1)
+    normal = _normals(height, float(s.get("depth", 1)) * relief, "wrap")
     if str(s.get("green", "up")) == "down":
         normal = normal * (1, -1, 1)
     return {"color": _save(color, out_dir, "color"), "normal": _save((normal + 1) / 2, out_dir, "normal"),
             "height": _save(height, out_dir, "height"), "roughness": _save(rough, out_dir, "roughness"),
-            "occlusion": _save(_hollows(height, "wrap"), out_dir, "occlusion")}
+            "occlusion": _save(_hollows(height * min(relief, 2), "wrap"), out_dir, "occlusion")}

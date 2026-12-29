@@ -43,7 +43,7 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
   that; Blender, Unity, Maya and glTF use `up`.
 
 The surfaces are drawn, not photographed: good for games, plans and backgrounds,
-but a close-up of a real material needs a scan. The largest size, 4096, takes up to
-a minute and about 3 GB of memory.
+but a close-up of a real material needs a scan. The largest size, 4096, takes
+a minute or two and about 3 GB of memory.
 
 To give a photo of a surface the same maps, see [texture maps](texture-maps.md).
