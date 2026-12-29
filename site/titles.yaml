@@ -71,6 +71,7 @@ image.product.alpha-delivery-kit: Export transparent PNG and WebP sizes
 image.restore.face: Restore faces in a photo
 image.vectorize.trace: Trace an image to SVG
 image.web.responsive-set: Make responsive WebP images
+material.generate.procedural: Make a brick, wood or stone texture
 material.texture.channel-pack: Pack texture channels
 media.probe.file-type: Detect file type
 vector.convert.dxf: Convert SVG to DXF

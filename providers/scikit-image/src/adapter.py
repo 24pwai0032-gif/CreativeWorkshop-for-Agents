@@ -15,6 +15,7 @@ from skimage import color, exposure, feature, filters, io, measure, metrics, res
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # it runs isolated: name our own folder
 import low_light  # noqa: E402
 import screen_print  # noqa: E402
+import surface_maker  # noqa: E402
 
 PROVIDER = "scikit-image"
 # Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
@@ -629,6 +630,7 @@ HANDLERS = {
     "image.geometry.perspective": geometry_perspective,
     "image.geometry.straighten": geometry_straighten,
     "material.texture.maps": texture_maps,
+    "material.generate.procedural": surface_maker.make,
     "image.enhance.low-light": enhance_low_light,
 }
 
@@ -637,8 +639,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
-    others = {name: item["path"] for name, item in params["inputs"].items() if name != "image"}
-    return {"outputs": HANDLERS[cap](params["inputs"]["image"]["path"],
+    first = "palette" if cap == "material.generate.procedural" else "image"
+    others = {name: item["path"] for name, item in params["inputs"].items() if name != first}
+    return {"outputs": HANDLERS[cap](params["inputs"][first]["path"],
                                      params.get("settings") or {}, params["output_dir"], **others)}
 
 
