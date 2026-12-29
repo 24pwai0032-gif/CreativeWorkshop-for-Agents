@@ -96,6 +96,12 @@ def write(text, s, out_dir):
             twice.append(number)
         seen.setdefault(data, number)
         codes.append((number, _file_name(words, number, used), words, data, code))
+    if light is not None:
+        sample = io.BytesIO()
+        codes[0][-1].save(sample, kind="svg", dark=dark, light=light)
+        painted = re.findall(r'(?:fill|stroke)="([^"]*)"', sample.getvalue().decode())      # the library writes equal colours alike
+        if len(set(painted)) < 2:
+            raise ValueError(f"dark and light are both {dark}, so every QR code would be a blank square")
     out = os.path.join(out_dir, "qr-codes.zip")
     size, (wide, high) = float(s.get("size_mm", 30)), PAPERS[str(s.get("paper", "a4"))]
     if size > wide - 20:

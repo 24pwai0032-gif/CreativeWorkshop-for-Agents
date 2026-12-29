@@ -166,6 +166,14 @@ class BatchTests(unittest.TestCase):
         self.codes("name,url\nA/B,x\na b,y\na-b,y\ncon,z\nMüller,q\n,r\n")
         self.assertEqual(first, self.files)
 
+    def test_codes_nobody_could_see_are_refused(self):
+        for dark, light in (("white", "#ffffff"), ("#fff", "white"), ("#224488", "224488")):
+            with self.subTest(dark=dark, light=light):
+                self.assertIn("blank square", self.codes("https://a.example\n", dark=dark, light=light)[0])
+        for light in ("#224488", "transparent"):
+            with self.subTest(light=light):
+                self.assertEqual(self.codes("https://a.example\n", dark="white", light=light)[1]["codes"], 1)
+
     def test_mistakes_in_the_list_are_named(self):
         for text, settings, words in (("a,b\n1,2\n", {"content": "{c}"}, "no column named c. The list has: a, b"),
                                       ("name,url\nx,\n", {}, "entry 1 is empty"), ("name,url\n", {}, "no rows"), ("\n", {}, "empty"),
