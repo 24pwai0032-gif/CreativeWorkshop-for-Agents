@@ -481,13 +481,15 @@ def pdf_redact(inp, s, out_dir):
                 redactions += len(hits)
                 changed = True
             if rect is not None and (page_num == 0 or page_num == idx):
-                if not rect.intersects(page.rect * page.derotation_matrix):
+                # The box is meant on the page as it is shown. A page can be stored turned, and everything below counts from there.
+                area = (rect * page.derotation_matrix).normalize()
+                if rect.is_empty or not rect.intersects(page.rect):
                     raise ValueError(f"box must cover a nonempty area on page {idx}")
                 # Include the underlying glyphs and their accessibility text where the box cuts through a word.
                 for flags in (fitz.TEXTFLAGS_WORDS, fitz.TEXTFLAGS_WORDS | fitz.TEXT_IGNORE_ACTUALTEXT):
                     spoken_terms.extend(word[4] for word in page.get_text("words", flags=flags)
-                                        if rect.intersects(fitz.Rect(word[:4])))
-                page.add_redact_annot(rect, fill=fill)
+                                        if area.intersects(fitz.Rect(word[:4])))
+                page.add_redact_annot(area, fill=fill)
                 page.apply_redactions()
                 redactions += 1
                 changed = boxed = True
@@ -501,9 +503,9 @@ def pdf_redact(inp, s, out_dir):
             redactions += _drop_links(pdf, page, mentions)
             # Notes and form values are stored outside the page text, so redaction marks leave them in place.
             redactions += _drop(page.first_annot, page.delete_annot, lambda a: (
-                mentions(*a.info.values()) or (boxed and rect.intersects(a.rect))))
+                mentions(*a.info.values()) or (boxed and area.intersects(a.rect))))
             doomed = {w.xref for w in page.widgets()
-                      if mentions(w.field_value, w.field_label, w.choice_values) or (boxed and rect.intersects(w.rect))}
+                      if mentions(w.field_value, w.field_label, w.choice_values) or (boxed and area.intersects(w.rect))}
             for xref in doomed:
                 _clear_value(doc, xref)
             redactions += _drop(page.first_widget, page.delete_widget, lambda w: w.xref in doomed)
