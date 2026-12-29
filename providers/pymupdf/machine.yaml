@@ -32,6 +32,7 @@ bindings:
   - document.pdf.booklet@1
   - document.pdf.impose@1
   - document.pdf.interleave@1
+  - document.pdf.split-spreads@1
   - document.pdf.bookmarks@1
   - document.pdf.split-bookmarks@1
   - document.scan.cleanup@1

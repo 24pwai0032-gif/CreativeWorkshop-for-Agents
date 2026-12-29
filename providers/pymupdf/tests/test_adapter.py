@@ -1478,6 +1478,42 @@ class ScanCleanupTests(AdapterTestCase):
                 self.assertEqual(os.listdir(self.tmp), ["annotated.pdf"])
 
 
+class SpreadTests(AdapterTestCase):
+    def split(self, rotation=0, **settings):
+        path = os.path.join(self.tmp, "book.pdf")
+        with fitz.open() as book:
+            book.new_page(width=100, height=100)
+            for _ in range(3):
+                page = book.new_page(width=200, height=100)
+                page.draw_rect((0, 0, 100, 100), fill=(1, 0, 0), color=None)
+                page.draw_rect((100, 0, 200, 100), fill=(0, 0, 1), color=None)
+                page.set_rotation(rotation)
+            book.save(path)
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-spreads@1", "settings": settings,
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+
+    def test_cover_and_three_spreads(self):
+        reply = self.split(keep_cover=True)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual(len(doc), 7)
+            self.assertEqual([p.get_pixmap().pixel(50, 50) for p in doc][1:], [(255, 0, 0), (0, 0, 255)] * 3)
+
+    def test_offset_fold_and_right_first(self):
+        reply = self.split(right_to_left=True, split_percent=40)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([p.rect.width for p in doc], [60, 40] + [120, 80] * 3)
+            self.assertEqual(doc[2].get_pixmap().pixel(70, 50), (0, 0, 255))
+
+    def test_upside_down_scan(self):
+        reply = self.split(rotation=180, keep_cover=True)
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual(doc[1].get_pixmap().pixel(50, 50), (0, 0, 255))
+
+    def test_reject_edge(self):
+        self.assertIn("error", self.split(split_percent=100))
+
+
 class CompareTests(AdapterTestCase):
     def pdf(self, name, draw, size=(120, 90), rotation=0):
         path = os.path.join(self.tmp, name)
