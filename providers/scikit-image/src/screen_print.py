@@ -16,6 +16,7 @@ import inks
 
 MOST_PIXELS = 400_000_000       # of one film
 LONGEST = 4000                  # pixels of the picture that the inks are worked out on
+FAINT = 0.02                    # opacity below which nothing is printed
 FINE = 300                      # pixels per inch it is enlarged to, so that outlines are smooth
 
 
@@ -103,12 +104,15 @@ def _enlarge(rgb, alpha, size):
     return np.asarray(big), np.asarray(clear).clip(0, 1)
 
 
-def _pick(rgb, alpha, garment, s, notes):
-    """The inks, in no order, and whether they are mixed."""
+def _see_through(alpha):
+    """The areas that let the fabric show through on purpose. The soft rim of a shape is too narrow to count."""
+    return ndimage.binary_opening((alpha > FAINT) & (alpha < 0.98), np.ones((5, 5)))
+
+
+def _pick(rgb, seen, faded, garment, s, notes):
+    """The inks, in no order, and whether they print solid."""
     shading, most = s.get("shading", "auto"), int(s.get("colors", 6))
     given = [_parse(t, "inks") for t in s.get("inks", "").split(",") if t.strip()]
-    seen = alpha > 0.5
-    faded = ((alpha > 0.1) & (alpha < 0.9)).sum() > 0.1 * seen.sum()        # a soft shadow or glow needs dots
     flat = inks.flat_colors(rgb, seen) if shading == "solid" or shading == "auto" and not faded else None
 
     def differs(c, others, by=inks.SAME):
@@ -184,10 +188,10 @@ def separate(inp, s, out_dir):
             rgb, alpha, plain = cut
             if np.linalg.norm(inks.lab(plain / 255) - inks.lab(garment)) > inks.SAME:
                 notes.append(f"the plain background {_hex(plain / 255)} is left out. Set background to print to keep it")
-    seen = alpha > 0.5
+    seen = alpha > FAINT        # a see-through colour is still a colour, however light it prints
     if not seen.any():
         raise ValueError("nothing to print: the picture is fully transparent")
-    y, x = np.nonzero(alpha > 0.02)
+    y, x = np.nonzero(seen)
     part = slice(y.min(), y.max() + 1), slice(x.min(), x.max() + 1)
     rgb, alpha, seen = rgb[part], alpha[part], seen[part]
     if not seen.all():      # hidden pixels take the colour next to them, so that nothing else bleeds in at the rim
@@ -210,7 +214,11 @@ def separate(inp, s, out_dir):
     if sharp < 100:
         notes.append(f"the picture has only {sharp:.0f} pixels per inch at this size, so fine detail looks soft")
 
-    found, solid = _pick(rgb, alpha, garment, s, notes)
+    veil = _see_through(alpha)
+    found, solid = _pick(rgb, seen, bool(veil.any()), garment, s, notes)
+    if solid and veil.any():
+        alpha = np.where(veil, 1, alpha).astype(np.float32)
+        notes.append("see-through parts are printed at full strength. Set shading to dots to keep them light")
     found.sort(key=lambda c: -inks.lab(c)[0])       # light inks first: the darker ones cover the overlap
     palette = np.array([garment, *found])
     scale = max(min(FINE / sharp, LONGEST / max(rgb.shape[:2])), 1)

@@ -27,6 +27,8 @@ Set `garment` to the colour of the fabric. It is used as a colour of its own, so
 - `dots`: halftone dots, each ink at its own angle. Choose `lines` to suit the screen: a mesh of 200 threads per inch holds about 40 to 50 lines.
 - `grain`: small scattered squares that never overlap. They cannot form stripes, and suit soft photos. The squares are not made smaller for `dot_gain`.
 
+See-through parts of the picture print as lighter dots in the same ink. `solid` prints them at full strength and says so.
+
 Dots grow when the ink is pressed into the fabric. The films hold smaller dots to make up for that. If a test print looks too dark, raise `dot_gain`. Set it to 0 if the program that prints the films already corrects this.
 
 ## Lining up the screens

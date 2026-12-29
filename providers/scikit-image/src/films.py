@@ -100,18 +100,24 @@ def squares(chosen, size):
 
 
 def grow(plane, radius):
-    """Move the edges of an amount outwards, or inwards with a negative radius, by a part of a pixel if need be."""
+    """Move the edges of an amount outwards, or inwards with a negative radius, by a part of a pixel if need be.
+    There is no ink outside the picture, so ink that touches its border has an edge there too."""
     if abs(radius) < 0.05:
         return plane
     act = ndimage.grey_dilation if radius > 0 else ndimage.grey_erosion
+    left = abs(radius)
+    while left > 5:         # several small steps reach as far as a large one, and are much quicker
+        plane, left = _step(act, plane, 4), left - 4
+    low, part = divmod(left, 1)
+    near = _step(act, plane, int(low))
+    return near if part < 0.05 else (1 - part) * near + part * _step(act, plane, int(low) + 1)
 
-    def by(r):
-        if r == 0:
-            return plane
-        y, x = np.ogrid[-r:r + 1, -r:r + 1]
-        return act(plane, footprint=x * x + y * y <= (r + 0.3) ** 2, mode="nearest")
-    low, part = divmod(abs(radius), 1)
-    return by(int(low)) if part < 0.05 else (1 - part) * by(int(low)) + part * by(int(low) + 1)
+
+def _step(act, plane, r):
+    if r == 0:
+        return plane
+    y, x = np.ogrid[-r:r + 1, -r:r + 1]
+    return act(plane, footprint=x * x + y * y <= (r + 0.3) ** 2, mode="constant", cval=0)
 
 
 def pack(strips):

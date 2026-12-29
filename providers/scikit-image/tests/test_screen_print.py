@@ -47,6 +47,15 @@ class Prints:
 
 
 class ScreenPrintTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.adapter = subprocess.Popen([sys.executable, "-I", "-X", "utf8", ADAPTER], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.adapter.communicate()
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
 
@@ -57,9 +66,9 @@ class ScreenPrintTests(unittest.TestCase):
         request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
             "capability": "image.convert.screen-print@1", "inputs": {"image": {"path": path}},
             "settings": {"width": 60, "film_dpi": 300, **settings}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}
-        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
-                             capture_output=True, text=True, encoding="utf-8").stdout
-        return json.loads(out)
+        self.adapter.stdin.write(json.dumps(request) + "\n")
+        self.adapter.stdin.flush()
+        return json.loads(self.adapter.stdout.readline())
 
     def make(self, path, **settings):
         answer = self.call(path, **settings)
@@ -203,6 +212,62 @@ class ScreenPrintTests(unittest.TestCase):
         self.assertLess(away[light].max(), 5.5)
         self.assertNotIn("white base", [r["ink"] for r in self.make(art).inks])
         self.assertNotIn("white base", [r["ink"] for r in self.make(art, garment="#101010", base="off").inks])
+
+    def inset(self, film, by):
+        """Check that the film is one full rectangle that ends this many millimetres inside the print on every side."""
+        y, x = np.nonzero(film)
+        gaps = np.array([y.min(), film.shape[0] - 1 - y.max(), x.min(), film.shape[1] - 1 - x.max()]) * 25.4 / 300
+        np.testing.assert_allclose(gaps, by, atol=0.13)
+        self.assertTrue(film[y.min():y.max() + 1, x.min():x.max() + 1].all())
+
+    def test_the_base_is_inset_where_ink_reaches_the_edge_of_the_print(self):
+        square = np.zeros((400, 400, 4), np.uint8)
+        square[50:350, 50:350] = (240, 130, 20, 255)
+        for choke in (0.3, 2):
+            made = self.make(self.save(square), width=30, garment="#000000", choke=choke)
+            self.assertEqual(made.colors(), ["#ffffff", "#f08214"])
+            self.inset(made.films[1], 0)
+            self.inset(made.films[0], choke)
+        full = self.save(Image.new("RGB", (300, 300), (240, 130, 20)), "full.png")      # no margin at all
+        made = self.make(full, width=30, garment="#000000", choke=2, background="print")
+        self.inset(made.films[1], 0)
+        self.inset(made.films[0], 2)
+        shaded = self.make(PHOTO, width=30, garment="#000000", choke=2, background="print")
+        for side in (shaded.films[0][:20], shaded.films[0][-20:], shaded.films[0][:, :20], shaded.films[0][:, -20:]):
+            self.assertFalse(side.any())
+
+    def test_see_through_colours_keep_their_ink(self):
+        orange, blue = (240, 130, 20), (20, 60, 200)
+        alone = np.zeros((300, 300, 4), np.uint8)
+        alone[50:250, 50:250] = (*orange, 100)
+        made = self.make(self.save(alone), width=30, dot_gain=0)
+        self.assertEqual(made.colors(), ["#f08214"])
+        self.assertAlmostEqual(made.films[0].mean(), 100 / 255, delta=0.02)
+        for opacity in (20, 100, 200):
+            for side in (12, 200):          # also when it is only a small part of the artwork
+                pair = np.zeros((300, 600, 4), np.uint8)
+                pair[50:250, 50:300] = (*blue, 255)
+                pair[50:50 + side, 300:300 + side] = (*orange, opacity)
+                art = self.save(pair, "pair.png")
+                with self.subTest(opacity=opacity, side=side):
+                    made = self.make(art, dot_gain=0)
+                    self.assertEqual(made.colors(), ["#f08214", "#143cc8"])
+                    high, wide = made.films[0].shape
+                    edge = round(wide * 250 / (250 + side))
+                    part = made.films[0][:round(high * side / 200), edge + 2:]
+                    self.assertAlmostEqual(part.mean(), opacity / 255, delta=0.03 if side == 200 else 0.09)
+                    self.assertFalse(made.films[1][:, edge + 3:].any())
+                    self.assertGreater(made.films[1][:, :edge - 2].mean(), 0.999)
+        made = self.make(art, shading="solid")
+        self.assertEqual(made.colors(), ["#f08214", "#143cc8"])
+        self.assertIn("full strength", self.props["warnings"][0])
+        self.assertGreater(made.films[0][:, edge + 3:-2].mean(), 0.99)
+
+    def test_soft_rims_do_not_count_as_see_through(self):
+        im = Image.new("RGBA", (1600, 1600), (0, 0, 0, 0))
+        ImageDraw.Draw(im).ellipse([100, 100, 1500, 1500], fill=(*NAVY, 255))
+        self.make(self.save(im.resize((400, 400), Image.Resampling.LANCZOS)))
+        self.assertEqual(self.props["shading"], "solid")
 
     def test_white_alone_needs_no_base(self):
         im = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
