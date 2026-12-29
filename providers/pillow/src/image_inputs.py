@@ -1,4 +1,7 @@
 """Image loading, bit depth and built-in font checks shared by the Pillow tools."""
+import math
+from array import array
+
 from PIL import ExifTags, Image, ImageFont
 
 
@@ -33,18 +36,23 @@ def _open(ref, *, require_single_frame=False):
         return copied
 
 
-def _float_to_16bit(image):
-    """Turn 32-bit float grays, which PNG and most operations cannot handle, into 16-bit ones.
+# The range of float pictures: 0 is black and 1 is white. Resampling and sharpening overshoot a little, and highlights
+# reach up to one stop above white. Both are clipped. Anything further out is in another unit, such as meters or
+# 0 to 255. The file does not say which, and a guess would let a single pixel change the brightness of all others.
+FLOAT_LOWEST, FLOAT_HIGHEST = -0.125, 2.0
 
-    Float pictures run from 0 to 1. A little more than 1 is a highlight. Some programs store 8-bit or 16-bit numbers
-    as floats instead, which the highest value gives away.
-    """
+
+def _float_to_16bit(image):
+    """Turn 32-bit float grays, which PNG and most operations cannot handle, into 16-bit ones."""
+    # Not from the extrema: they skip samples that are not a number. One of those is enough to spoil the sum.
+    if not math.isfinite(sum(array("f", image.tobytes()))):
+        raise ValueError("some float values in this picture are not numbers, so they have no brightness. "
+                         "Replace them before editing it")
     low, high = image.getextrema()
-    if not (0 <= high <= 65535 and low > -65535):    # also when they are not numbers
-        raise ValueError("this picture's float values are outside of what a picture can hold. "
+    if low < FLOAT_LOWEST or high > FLOAT_HIGHEST:
+        raise ValueError(f"this picture's float values run from {low:g} to {high:g}, but black is 0 and white is 1. "
                          "Save it with values from 0 to 1, or as a 16-bit TIFF")
-    full = 65535 if high <= 2 else 257 if high <= 255 else 1
-    return image.point(lambda value: value * full + 0.5).convert("I").convert("I;16")
+    return image.point(lambda value: value * 65535 + 0.5).convert("I").convert("I;16")
 
 
 def _to_8bit(image):
