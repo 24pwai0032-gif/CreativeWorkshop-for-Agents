@@ -54,6 +54,7 @@ CAPABILITY_FIXTURES = {
     "document.convert.markup": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
     "document.convert.html-to-pdf": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.html"),
     "document.convert.office-format": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.xlsx"),
+    "document.generate.photo-calendar": os.path.join(ROOT, "conformance", "fixtures", "archive", "photos.zip"),
     "document.pdf.fill-form": os.path.join(ROOT, "conformance", "fixtures", "document", "form.pdf"),
     "document.pdf.mail-merge": os.path.join(ROOT, "conformance", "fixtures", "document", "form.pdf"),
     "document.extract.tables": os.path.join(ROOT, "conformance", "fixtures", "document", "table.pdf"),
@@ -74,6 +75,7 @@ CAPABILITY_FIXTURES = {
 }
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
+    "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "font.merge.combine": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
     "image.composite.panorama": {"following": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-right.jpg")},
