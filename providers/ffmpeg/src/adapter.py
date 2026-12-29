@@ -2116,7 +2116,10 @@ def video_timeline_trim(inp, s, out_dir):
     args = [*before, "-i", inp]
     if rest:
         args += ["-ss", f"{rest:.6f}"]
-    if end > start:
+        if end > start:     # -t here sometimes makes FFmpeg wait for itself forever, so let the filters stop
+            stop = f"{rest + end - start:.6f}"
+            args += ["-vf", f"trim=end={stop}", "-af", f"atrim=end={stop}"]
+    elif end > start:
         args += ["-t", f"{end - start:.4f}"]
     args += _video_encode_args() + [out]
     _run(args)

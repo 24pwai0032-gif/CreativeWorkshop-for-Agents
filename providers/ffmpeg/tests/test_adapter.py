@@ -2359,6 +2359,19 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertAlmostEqual(picture_numbers(still["result"]["outputs"]["image"]["path"])[0], at * 10, delta=3)
                     self.assertIn("result", self.invoke("video.analyze.color-scopes@1", "video", path, {"time": at}))
 
+    def test_trimming_a_recording_far_from_its_start_never_waits_forever(self):
+        """With -t after the file, FFmpeg froze in about one of ten tries, and left out the last picture."""
+        sound = ("-f", "lavfi", "-i", "sine=duration=40:sample_rate=16000")
+        for name, options in (("far.ts", sound), ("far-silent.ts", ())):
+            clip = self.make(name, "color=gray:size=64x48:rate=10:duration=40", *options)
+            with self.subTest(name), patch.object(adapter, "_run", wraps=adapter._run) as run:
+                made = adapter.video_timeline_trim(clip, {"start": 36.5, "end": 38.5}, tempfile.mkdtemp(dir=self.tmp))
+                self.assertNotIn("-t", run.call_args.args[0])
+                pictures = subprocess.check_output([FFMPEG, "-v", "error", "-i", made["video"]["path"], "-an",
+                                                    "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"])
+                self.assertEqual(len(pictures), 20)
+                self.assertAlmostEqual(made["video"]["props"]["duration"], 2, delta=0.1)
+
     def test_trim_rejects_reversed_times_but_zero_keeps_remainder(self):
         for cap, port, path in (("audio.edit.trim@1", "audio", self.audio), ("video.timeline.trim@1", "video", self.video)):
             bad = self.invoke(cap, port, path, {"start": 1, "end": 0.5})
