@@ -12,6 +12,9 @@ from PIL import ExifTags, Image, ImageCms
 from scipy import ndimage
 from skimage import color, exposure, feature, filters, io, measure, metrics, restoration, transform, util
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import low_light  # noqa: E402
+
 PROVIDER = "scikit-image"
 # Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
 UPRIGHT = {
@@ -400,6 +403,26 @@ def color_match(inp, s, out_dir, reference):
     return made
 
 
+def enhance_low_light(inp, s, out_dir):
+    rgb, alpha = _load_rgb(inp)
+    seen = None
+    if alpha is not None and alpha.min() < 1 and alpha.any():
+        rgb = _spread(rgb, alpha)
+        seen = alpha > (0.5 if alpha.max() > 0.5 else 0)
+    # The photo stays in its own colour space, as sRGB cannot hold all colours of a phone or a camera.
+    rgb = rgb.astype(np.float32)
+    result = low_light.brighten(rgb, seen, float(s.get("strength", 1)), float(s.get("clean", 0.5)))
+    changed = result is not None and float(np.abs(result - rgb).max()) >= 0.5 / 255
+    result = result if changed else rgb
+    made = _save_png(result, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
+    # The average of the pixels that show, from 0 for black to 100 for white.
+    for name, picture in (("brightness_before", rgb), ("brightness_after", result)):
+        shown = (picture @ low_light.LUMA) if seen is None else (picture @ low_light.LUMA)[seen]
+        made["image"]["props"][name] = round(100 * float(shown.mean(dtype=np.float64)), 1)
+    made["image"]["props"]["changed"] = changed
+    return made
+
+
 def analyze_compare(inp, s, out_dir):
     rgb1, alpha1 = _load_rgb(inp)
     ref_path = str(s.get("reference") or "").strip()
@@ -491,6 +514,7 @@ HANDLERS = {
     "image.analyze.sharpness": analyze_sharpness,
     "image.color.match": color_match,
     "image.composite.mockup": composite_mockup,
+    "image.enhance.low-light": enhance_low_light,
     "image.filter.denoise": filter_denoise,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
