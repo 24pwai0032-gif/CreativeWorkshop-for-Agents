@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -286,6 +287,36 @@ class FontToolsTests(unittest.TestCase):
         with TTFont(renamed["path"]) as font:
             names = {r.toUnicode() for r in font["name"].names if r.nameID in (1, 3, 4, 21, 25)}
         self.assertEqual(names, {"New", "New Bold", "New-Bold"})
+
+    def test_contours_of_control_points_alone_become_postscript_curves(self):
+        from fontTools.pens.areaPen import AreaPen
+        from fontTools.pens.boundsPen import BoundsPen
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+        path = os.path.join(self.tmp, "dots.ttf")
+        with TTFont(FONT) as font:
+            name = font.getBestCmap()[ord("o")]
+            pen = TTGlyphPen(None)
+            # TrueType lets a circle consist of the corners of a square around it.
+            pen.qCurveTo((100, 0), (100, 600), (700, 600), (700, 0), None)
+            pen.closePath()
+            pen.qCurveTo((300, 200), (500, 200), (500, 400), (300, 400), None)
+            pen.closePath()
+            font["glyf"][name] = pen.glyph()
+            font.save(path)
+        reply = self.invoke("font.convert.outlines@1", path, {"target": "otf"})
+        self.assertIn("result", reply, reply)
+        measured = []
+        for file in (path, reply["result"]["outputs"]["font"]["path"]):
+            with TTFont(file) as font:
+                glyphs, glyph = font.getGlyphSet(), font.getBestCmap()[ord("o")]
+                area, bounds = AreaPen(glyphs), BoundsPen(glyphs)
+                glyphs[glyph].draw(area)
+                glyphs[glyph].draw(bounds)
+                measured.append((abs(area.value), bounds.bounds))
+        self.assertAlmostEqual(measured[0][0], measured[1][0], delta=measured[0][0] * 0.01)
+        for was, now in zip(measured[0][1], measured[1][1]):
+            self.assertAlmostEqual(was, now, delta=2)
 
     def test_rename_reaches_the_names_inside_postscript_outlines(self):
         otf = self.invoke("font.convert.outlines@1", settings={"target": "otf"})["result"]["outputs"]["font"]["path"]
@@ -724,6 +755,8 @@ class FontToolsTests(unittest.TestCase):
 
 
 class OffsetTests(unittest.TestCase):
+    page = 'viewBox="0 0 100 100" width="100" height="100"'
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -734,7 +767,7 @@ class OffsetTests(unittest.TestCase):
         for port, body in zip(("vector", "other"), drawings):
             path = os.path.join(self.tmp, port + ".svg")
             with open(path, "w", encoding="utf-8") as f:
-                f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">{body}</svg>')
+                f.write(f'<svg xmlns="http://www.w3.org/2000/svg" {self.page}>{body}</svg>')
             inputs[port] = {"path": path}
         line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
             "capability": "vector.path.offset@1", "settings": settings, "inputs": inputs, "output_dir": self.tmp}}) + "\n"
@@ -777,11 +810,49 @@ class OffsetTests(unittest.TestCase):
 
     def test_the_page_grows_and_a_cut_line_is_only_a_line(self):
         parts, props = self.run_on('<rect width="100" height="100"/>', distance=10, show="line", color="#f0f", keep_drawing=False)
-        self.assertEqual((self.root.get("viewBox"), props["width"]), ("-10 -10 120 120", 120))
+        self.assertEqual((self.root.get("viewBox"), props["width"]), ("-10.25 -10.25 120.5 120.5", 120.5))
         self.assertEqual({key: value for key, value in parts[0][1].items() if key != "d"},
-                         {"id": "outline", "fill": "none", "stroke": "#f0f", "stroke-width": "0.5"})
+                         {"id": "outline", "fill": "none", "stroke": "#f0f", "stroke-width": "0.5", "stroke-linejoin": "round"})
         self.run_on('<rect x="40" y="40" width="9" height="9"/>', distance=3)
         self.assertEqual(self.root.get("viewBox"), "0 0 100 100")
+
+    def test_the_line_is_inside_the_page_with_all_of_its_width(self):
+        square = '<rect width="100" height="100"/>'
+        for settings, box in (({"distance": 3}, "-5 -5 110 110"), ({"distance": 3, "corners": "miter"}, "-5 -5 110 110"),
+                              ({"distance": -1}, "-1 -1 102 102"), ({"distance": -10}, "0 0 100 100")):
+            with self.subTest(settings=settings):
+                self.run_on(square, show="line", line_width=4, **settings)
+                self.assertEqual(self.root.get("viewBox"), box)
+        # The tip of a pointed corner reaches farther than half of the line.
+        self.run_on('<path d="M0 0H100L50 100Z"/>', distance=1, show="line", line_width=6, corners="miter", keep_drawing=False)
+        bottom = sum(float(n) for n in self.root.get("viewBox").split()[1::2])
+        self.assertAlmostEqual(bottom, 100 + (1 + 3) * math.hypot(1, 2), delta=0.05)
+
+    def test_units_and_the_printed_size_stay_when_the_page_has_a_size_of_its_own(self):
+        """100 units on 50 mm: 6 units are 3 mm on paper, whatever the page is measured in."""
+        pixel = 25.4 / 96
+        for page, paper in (('viewBox="0 0 100 100" width="50mm" height="50mm"', 50), ('viewBox="0 0 100 100" width="2in" height="2in"', 50.8),
+                            ('viewBox="0 0 100 100" width="400" height="400"', 400 * pixel), ('viewBox="0 0 100 100"', 100 * pixel)):
+            with self.subTest(page=page):
+                self.page = page
+                parts, props = self.run_on('<rect width="100" height="100" fill="#c00"/>', distance=6)
+                self.assertEqual(self.root.get("viewBox"), "-6 -6 112 112")
+                self.assertAlmostEqual(float(self.root.get("width")) * pixel, paper * 1.12, delta=0.01)
+                self.assertAlmostEqual(props["width"], float(self.root.get("width")), delta=0.001)
+                self.assertAlmostEqual(parts[0][0].bounds[2], 106, delta=0.05)
+                # The drawing inside is as large as before.
+                zoom = 1.0
+                for group in self.root.find("*[@id='drawing']").iter("{http://www.w3.org/2000/svg}g"):
+                    numbers = [float(n) for n in re.findall(r"[-.\de]+", group.get("transform", "1").partition("(")[2])] or [1.0]
+                    zoom *= numbers[0]
+                self.assertAlmostEqual(parts[1][0].bounds[2] * zoom, 100, delta=0.01)
+        self.page = 'viewBox="0 0 100 100" width="50mm" height="50mm"'
+        self.run_on('<rect width="100" height="100"/>', distance=3, show="line", line_width=4)
+        self.assertEqual(self.root.get("viewBox"), "-5 -5 110 110")
+        self.assertAlmostEqual(float(self.root.get("width")) * pixel, 55, delta=0.01)
+        self.page = 'viewBox="0 0 200 100" width="100" height="100"'                 # fitted into the page
+        shape = self.run_on('<rect width="200" height="100"/>', distance=10, keep_drawing=False)[0][0][0]
+        self.assertAlmostEqual(shape.bounds[2] - shape.bounds[0], 220, delta=0.1)
 
     def test_each_shape_keeps_its_colour_and_thin_ones_vanish(self):
         drawing = ('<rect x="10" y="10" width="20" height="20" fill="#c00" fill-opacity="0.5"/><circle cx="70" cy="70" r="10" fill="#00c"/>'
