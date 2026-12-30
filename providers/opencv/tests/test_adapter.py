@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 import cv2
@@ -1667,6 +1668,130 @@ class LongExposure(unittest.TestCase):
         self.assertIn("holds still", self.expose(blank)[0]["message"])
         self.assertEqual(self.expose(blank, steady=False)[0]["pictures"], 24)
         self.assertEqual(self.expose(ADAPTER)[0]["code"], "input.unreadable")
+
+
+class FocusStack(unittest.TestCase):
+    """A detailed scene. Its left side is near, its right side far, and each photo is sharp in one zone."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir, random = tmp.name, np.random.default_rng(5)
+        scene = cv2.resize(random.integers(60, 200, (12, 18, 3), np.uint8), (720, 480), interpolation=cv2.INTER_CUBIC)
+        for x, y, size, *color in random.integers(0, (720, 480, 30, 255, 255, 255), (700, 6)).tolist():
+            cv2.rectangle(scene, (x, y), (x + size + 4, y + size // 2 + 4), color, -1)
+        cls.scene = cv2.GaussianBlur(scene, (0, 0), 0.6)
+        cls.series = [cls.focused(at) for at in (0.15, 0.5, 0.85)]
+
+    @classmethod
+    def focused(cls, at):
+        """Sharp around one place across the picture, softer with the distance from it."""
+        distance, result = np.abs(np.linspace(0, 1, 720) - at), cls.scene.astype(np.float32)
+        for level in range(1, 9):
+            soft = cv2.GaussianBlur(cls.scene, (0, 0), level * 0.9).astype(np.float32)
+            weight = np.clip((distance - 0.17) * 14 - (level - 1), 0, 1)[None, :, None]
+            result = result * (1 - weight) + soft * weight
+        return np.rint(result).astype(np.uint8)
+
+    def stack(self, pictures, icc=None, **settings):
+        import photos
+        paths = []
+        for n, picture in enumerate(pictures):
+            paths.append(os.path.join(self.dir, f"{self._testMethodName}{n}.png"))
+            photos.write(paths[-1], picture, icc)
+        out = tempfile.mkdtemp(dir=self.dir)
+        if len(paths) > 2:
+            settings["extra_images"] = ", ".join(paths[2:])
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "image.composite.focus-stack@1", "settings": settings, "output_dir": out,
+            "inputs": {"image": {"path": paths[0]}, "following": {"path": paths[1]}}}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        image = reply["result"]["outputs"]["image"]
+        return cv2.imread(image["path"]), image["props"]
+
+    @staticmethod
+    def off(one, two):
+        return float(np.sqrt(np.mean((one.astype(float) - two) ** 2)))
+
+    def test_every_zone_is_as_sharp_as_the_scene(self):
+        result, props = self.stack(self.series)
+        self.assertEqual(result.shape, self.scene.shape)           # a tripod, so nothing is trimmed
+        best = min(self.off(photo, self.scene) for photo in self.series)
+        self.assertLess(self.off(result, self.scene), best / 4)
+        for left in range(0, 720, 120):
+            zone = np.s_[:, left:left + 120]
+            self.assertLess(self.off(result[zone], self.scene[zone]), 6, left)
+        self.assertEqual(props["photos"], 3)
+        self.assertTrue(all(share > 0.2 for share in props["sharpest_share"]), props)
+
+    def test_the_zoom_of_the_lens_and_a_moved_hand_are_undone(self):
+        moved = []
+        for photo, scale, shift in zip(self.series, (1.012, 1.0, 0.99), ((5, -3), (0, 0), (-4, 6))):
+            turn = cv2.getRotationMatrix2D((360, 240), 0.2 * shift[0], scale)
+            turn[:, 2] += shift
+            moved.append(cv2.warpAffine(photo, turn, (720, 480), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT))
+        result, props = self.stack(moved)
+        self.assertLess(props["width"], 720)
+        self.assertGreater(props["width"], 660)
+        # Trimmed, so find the place in the scene first.
+        place = cv2.minMaxLoc(cv2.matchTemplate(self.scene, result, cv2.TM_CCOEFF_NORMED))
+        self.assertGreater(place[1], 0.985)
+        unsteady, _ = self.stack(moved, align=False)
+        self.assertLess(self.off(result, self.scene[place[3][1]:, place[3][0]:][:result.shape[0], :result.shape[1]]),
+                        self.off(unsteady, self.scene))
+
+    def test_no_halos_and_the_colour_profile_stays(self):
+        white = np.full((200, 300, 3), 250, np.uint8)
+        cv2.circle(white, (150, 100), 50, (20, 20, 20), -1)
+        soft = cv2.GaussianBlur(white, (0, 0), 6)
+        result, _ = self.stack([soft, white], align=False)
+        self.assertLessEqual(int(result.max()), 250)
+        self.assertGreaterEqual(int(result.min()), 20)
+        self.assertLess(self.off(result, white), 8)
+
+    def test_photos_that_do_not_belong_together(self):
+        other = np.random.default_rng(9).integers(0, 255, (480, 720, 3), np.uint8)
+        self.assertIn("photo 1 does not show the same view", self.stack([other, self.series[1]])[0])
+        self.assertIn("different sizes: photo 1 is 720x480, others are 720x479", self.stack([self.series[0], self.series[1][:-1]])[0])
+
+    def many(self, count, size=64):
+        """A long series in which only the last photo is sharp."""
+        import photos
+        random = np.random.default_rng(3)
+        sharp = random.integers(0, 255, (size, size, 3), np.uint8)
+        paths = [os.path.join(self.dir, f"{self._testMethodName}{name}.png") for name in ("soft", "sharp")]
+        photos.write(paths[0], cv2.GaussianBlur(sharp, (0, 0), 4))
+        photos.write(paths[1], sharp)
+        return [paths[0]] * (count - 1) + [paths[1]], sharp
+
+    def test_the_longest_series_counts_every_photo(self):
+        import focus
+        paths, sharp = self.many(focus.MOST_PHOTOS)
+        out = focus.stack(paths, {"align": False}, tempfile.mkdtemp(dir=self.dir))
+        shares = out["props"]["sharpest_share"]
+        self.assertEqual((len(shares), out["props"]["photos"]), (focus.MOST_PHOTOS, focus.MOST_PHOTOS))
+        self.assertGreater(shares[-1], 0.99)                # number 299, beyond what one byte can count
+        self.assertLess(self.off(cv2.imread(out["path"]), sharp), 12)
+        with self.assertRaisesRegex(focus.Unsuitable, "300 is the most"):
+            focus.stack([*paths, paths[0]], {"align": False}, self.dir)
+
+    def test_a_long_series_needs_no_more_memory_than_a_short_one(self):
+        import focus
+        import tracemalloc
+        used = []
+        for count in (3, 12):
+            paths, _ = self.many(count, 512)
+            tracemalloc.start()
+            focus.stack(paths, {"align": False}, tempfile.mkdtemp(dir=self.dir))
+            used.append(tracemalloc.get_traced_memory()[1])
+            tracemalloc.stop()
+        self.assertLess(used[1], used[0] * 1.05)
+        with mock.patch.object(focus, "MOST_PIXELS", 512 * 512 - 1), self.assertRaisesRegex(focus.Unsuitable, "megapixels"):
+            focus.stack(paths, {}, self.dir)
 
 
 if __name__ == "__main__":
