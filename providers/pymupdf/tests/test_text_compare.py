@@ -113,6 +113,11 @@ class TextCompareTests(unittest.TestCase):
         self.assertEqual(self.changes(self.pdf("c.pdf", "You may re-sign."), self.pdf("d.pdf", "You may resign.")),
                          [("replaced", "re-sign.", "resign.")])
 
+    def test_words_broken_across_pages_are_not_a_change(self):
+        broken = self.pdf("a.pdf", "Ask for infor-", "mation about the well-", "known offer.")
+        whole = self.pdf("b.pdf", "Ask for information about the well-known offer.")
+        self.assertEqual(self.changes(broken, whole), [])
+
     def test_removed_words_stay_with_their_own_paragraph(self):
         first, middle, last = "Alpha stays here.", "Buyer pays the fee.", "Omega closes it."
         def pdf(name, *paragraphs):

@@ -29,11 +29,11 @@ p { margin: 0 0 8px 0; }
 def words(document, margin):
     """Every word as (text, page number, paragraph), in reading order. Chinese and Japanese are read by character."""
     found = []
+    broken = None  # A word can continue in another text block or on the next page.
     for number, page in enumerate(document, 1):
         keep = page.rect + (0, margin, 0, -margin)
         # Joined letters such as "ff" are read as separate ones, or typesetting alone would look like a change.
         flags = fitz.TEXTFLAGS_WORDS & ~fitz.TEXT_PRESERVE_LIGATURES
-        broken = None                                       # the last word, while it ends its line with a hyphen
         lines = page.get_text("words", flags=flags)
         for i, (x0, y0, x1, y1, text, block, line, _) in enumerate(lines):
             # get_text reports unrotated places; the margin is that of the page as it is shown.
@@ -42,14 +42,15 @@ def words(document, margin):
             ends_line = i + 1 == len(lines) or lines[i + 1][5:7] != (block, line)
             cut = ends_line and len(text) > 1 and text[-1] in "-\u00ad" and not CJK.search(text)
             text = unicodedata.normalize("NFC", text)
-            if broken and broken[1] == (number, block) and text[:1].islower():
-                head, soft = broken[0], broken[2]
+            start = (number, block)
+            if broken and text[:1].islower():
+                head, start, soft = broken
                 # A broken word is kept as "infor<BREAK>mation" until both versions are read: only they can tell
                 # whether that hyphen belongs to the word. A soft hyphen never does.
                 text = head + ("" if soft else BREAK) + text
                 found.pop()
-            broken = (text[:-1], (number, block), text[-1] == "\u00ad") if cut else None
-            found.extend((part, number, (number, block)) for part in PARTS.findall(text.replace("\u00ad", "")))
+            broken = (text[:-1], start, text[-1] == "\u00ad") if cut else None
+            found.extend((part, start[0], start) for part in PARTS.findall(text.replace("\u00ad", "")))
         if len(found) > MOST_WORDS:
             raise ValueError(f"a version has more than {MOST_WORDS} words; compare it in parts with "
                              "document.pdf.extract-pages")
