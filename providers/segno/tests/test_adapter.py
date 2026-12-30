@@ -193,6 +193,15 @@ class BatchTests(unittest.TestCase):
         self.assertIn("entry 2 is empty", self.codes("name,url\na,x\nb,\n,\n")[0])        # half a row is a mistake
         self.assertIn("no rows", self.codes("name,url\n,\n,\n")[0])
 
+    def test_line_breaks_inside_a_cell_are_kept(self):
+        card = "BEGIN:VCARD\nVERSION:3.0\nFN:Ana\n\nEND:VCARD"
+        for text, wanted in ((f'text\n"{card}"\n\nhttps://a.example\n', [card, "https://a.example"]),
+                             (f'"{card}"\n  \nhttps://a.example\n', [card, "https://a.example"]),
+                             (f'\nname,text\nAna,"{card}"\n\nBob,x\n', [card, "x"])):
+            for ending in ("\n", "\r\n", "\r"):
+                with self.subTest(text=text, ending=ending):
+                    self.assertEqual([row["content"] for row in self.codes(text.replace("\n", ending))[0]], wanted)
+
     def test_mistakes_in_the_list_are_named(self):
         for text, settings, words in (("a,b\n1,2\n", {"content": "{c}"}, "no column named c. The list has: a, b"),
                                       ("name,url\nx,\n", {}, "entry 1 is empty"), ("name,url\n", {}, "no rows"), ("\n", {}, "empty"),

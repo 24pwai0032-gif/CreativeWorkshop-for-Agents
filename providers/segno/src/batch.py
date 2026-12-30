@@ -18,19 +18,20 @@ PAPERS = {"a4": (210, 297), "letter": (215.9, 279.4)}
 
 def _rows(text, templates):
     """The list as dictionaries. A plain list of links has one column without a heading."""
-    lines = [line for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if line.strip()]
-    if not lines:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    first = next((line for line in text.split("\n") if line.strip()), None)
+    if first is None:
         raise ValueError("the list is empty")
-    first = lines[0]
+    text = text[text.index(first):]
     mark = max(",;\t", key=first.count)
     if not first.count(mark) or re.match(r"\s*(https?://|WIFI:|mailto:|tel:)", first, re.I):
         lone = first.strip().strip('"').lower()
         named = lone in ("text", "url", "link", "code", "number", "id") or "{" + lone + "}" in templates.lower()
         column = lone if named else "text"
         # Use a single field, even when a bare URL contains commas.
-        values = csv.reader(lines[int(named):], delimiter="\t", strict=True)
-        return [column], [{column: row[0].strip()} for row in values]
-    reader = csv.reader(io.StringIO("\n".join(lines)), delimiter=mark, strict=True)
+        values = [row[0] for row in csv.reader(io.StringIO(text), delimiter="\t", strict=True) if row and not row[0].isspace()]
+        return [column], [{column: value.strip()} for value in values[int(named):]]
+    reader = csv.reader(io.StringIO(text), delimiter=mark, strict=True)
     head = [name.strip() for name in next(reader)]
     if len(set(head)) < len(head) or not all(head):
         raise ValueError("every column needs a heading of its own in the first row")
