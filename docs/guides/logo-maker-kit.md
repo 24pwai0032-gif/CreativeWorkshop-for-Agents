@@ -21,7 +21,7 @@ On Windows use `bin\cw.cmd`. The folder holds:
 ## Sizes
 
 - The cut file and the embroidery are 80 mm wide. The 3D model is 80 mm on its longest side, and its base adds 4 mm all around. A tall logo is therefore smaller in 3D.
-- A plain rectangle behind the whole logo stays in the cut file as a plate. It is left out of the embroidery and the 3D model, so the artwork itself comes out larger there. Remove it from the SVG first if all three should match.
+- A coloured background rectangle can become a plate in the cut file. On a multicolour design, pure white counts as empty space when cutting. Embroidery and 3D can also omit a background rectangle, which makes the artwork larger. Remove it from the SVG first if all three should match.
 
 For another size, a wider beam or a single machine format, copy
 [the recipe](../../recipes/vector/craft/maker-kit.yaml), change its settings and run your copy, or use one step on its
