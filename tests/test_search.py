@@ -119,6 +119,8 @@ NEAR_THE_TOP = {
     "8 page zine from one sheet": "document.pdf.mini-zine",
     "turn a photo into line art": "image.convert.coloring-page",
     "kids coloring sheet": "image.convert.coloring-page",
+    "print address labels": "document.generate.labels",
+    "name badges from a list": "document.generate.labels",
 }
 NOT_BUILT = ("translate a pdf", "convert docx to pdf")
 

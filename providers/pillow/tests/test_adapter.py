@@ -2885,5 +2885,8 @@ class Adapter(unittest.TestCase):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_dither import DitherTests  # noqa: E402, F401
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_duotone import DuotoneTests  # noqa: E402,F401
+
 if __name__ == "__main__":
     unittest.main()

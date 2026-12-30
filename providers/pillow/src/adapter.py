@@ -33,6 +33,7 @@ from PIL import (
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dither as dither_mod  # noqa: E402
+import duotone as duotone_mod  # noqa: E402
 from image_inputs import _float_to_16bit, _int_to_16bit, _open, _plain_16bit, _reading, _several_frames, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 from print_sheet import print_sheet  # noqa: E402
@@ -1980,6 +1981,7 @@ IMAGE_TO_IMAGE = {
     "image.adjust.levels": levels,
     "image.adjust.threshold": threshold,
     "image.adjust.tint": tint,
+    "image.adjust.duotone": duotone_mod.apply_duotone,
     "image.adjust.white-balance": white_balance,
     "image.filter.blur": blur,
     "image.restore.lens-correction": lens_correction,
@@ -2021,6 +2023,7 @@ NEEDS_PIXELS = (
     "image.filter.sharpen",
     "image.filter.tilt-shift",
     "image.filter.dither",
+    "image.adjust.duotone",
 )
 
 SPECIAL = (
