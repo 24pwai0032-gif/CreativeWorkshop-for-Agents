@@ -2192,6 +2192,12 @@ def pdf_trim_margins(inp, s, out_dir):
     return margins.write(inp, s, out_dir)
 
 
+def pdf_grayscale(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import grayscale
+    return grayscale.write(inp, s, out_dir)
+
+
 HANDLERS = {
     "image.convert.cross-stitch": image_to_cross_stitch,
     "image.convert.pdf": images_to_pdf,
@@ -2200,6 +2206,7 @@ HANDLERS = {
     "document.pdf.fill-form": pdf_fill_form,
     "document.pdf.mail-merge": pdf_mail_merge,
     "document.pdf.compress": pdf_compress,
+    "document.pdf.grayscale": pdf_grayscale,
     "document.pdf.compare": pdf_compare,
     "document.compare.text": pdf_compare_text,
     "document.pdf.preflight": pdf_preflight,
@@ -2270,7 +2277,7 @@ def main():
                 fix = "use a PDF with files attached, each under its own plain file name"
             elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
-            elif capability == "document.pdf.trim-margins":
+            elif capability in ("document.pdf.grayscale", "document.pdf.trim-margins"):
                 fix = "use a PDF that opens without a password, and write pages as in 1,3-5"
             elif capability == "document.pdf.mini-zine":
                 fix = "use an unlocked PDF with 1 to 8 pages and no layers, and change the setting that the message names"
