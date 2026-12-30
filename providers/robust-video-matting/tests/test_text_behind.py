@@ -244,6 +244,12 @@ class TextBehind(unittest.TestCase):
                                  ("NotoSans.ttf", [58, 82, 85, 79, 71]),
                                  ("Vazirmatn.ttf", [538, 592, 718, 1302, 1218])])
 
+    def test_zero_width_after_a_bracket_stays_with_its_resolved_direction(self):
+        for mark in ("\u200b", "\u200d", "\ufeff"):
+            line = f"\u05d0a(2){mark}\u0661"
+            with self.subTest(mark=ascii(mark)):
+                self.assertEqual(list(title.directions(line)), [(0, f"a(2){mark}\u0661"), (1, "\u05d0")])
+
     def test_a_zero_width_character_does_not_split_a_number(self):
         # A zero-width character after a separator used to count as a second separator, so the number fell into parts
         # that ran from right to left. Runs as in the bracket tests, each in the order python-bidi's Rust engine gives.

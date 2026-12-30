@@ -86,11 +86,6 @@ def resolve_weak_types_without_zero_width(state):
     seen = [char for char in state["chars"] if char["orig"] != "BN"]
     # without those controls the line is one run, which here is as long as what is left in sight
     bidi.resolve_weak_types({"chars": seen, "runs": [{**run, "length": len(seen)} for run in state["runs"]]})
-    previous = state["base_dir"]
-    for char in state["chars"]:
-        if char["orig"] == "BN":        # the type of the character before it, as a mark takes it
-            char["type"] = previous
-        previous = char["type"]
 
 
 def directions(line):
@@ -109,11 +104,19 @@ def directions(line):
     # With embedding or override controls the module's runs are not always Unicode's: a zero-width character alone or
     # first in an embedding, or under an override, counts as a letter there. A line with one of them, or with the
     # control that closes them, keeps the module's own step.
-    if any(char in "\u202a\u202b\u202c\u202d\u202e" for char in line):
+    explicit = any(char in "\u202a\u202b\u202c\u202d\u202e" for char in line)
+    if explicit:
         bidi.resolve_weak_types(state)
     else:
         resolve_weak_types_without_zero_width(state)
     resolve_bracket_pairs(state)
+    if not explicit:
+        # A bracket only gets its direction above. Let following controls inherit it now.
+        previous = state["base_dir"]
+        for char in state["chars"]:
+            if char["orig"] == "BN":        # the type of the character before it, as a mark takes it
+                char["type"] = previous
+            previous = char["type"]
     bidi.resolve_neutral_types(state, False)
     bidi.resolve_implicit_levels(state, False)
     bidi.reorder_resolved_levels(state, False)
