@@ -242,6 +242,19 @@ def add_motion_blur(path, settings, out_dir):
         raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
 
 
+def lens_look(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import lens_look as look
+    import surface
+    try:
+        return {"video": look.apply(path, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except look.BadColor as exc:
+        raise ProviderError("input.invalid", str(exc), "give six hex digits, such as #4D8DFF") from exc
+
+
 def join_continuation(path, settings, out_dir, following):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -372,6 +385,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.effects.motion-blur": ("video", add_motion_blur),
             "video.composite.twin-takes": ("video", twin_takes),
             "video.frames.long-exposure": ("video", long_exposure_photo),
+            "video.effects.lens-look": ("video", lens_look),
             "video.generate.blocking": ("plan", preview),
             "video.restore.lock-background": ("video", lock_background),
             "video.restore.remove-object": ("video", remove_object),
