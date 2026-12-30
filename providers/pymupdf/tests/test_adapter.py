@@ -1717,6 +1717,19 @@ class TrimMarginsTests(AdapterTestCase):
                 wanted = fitz.Rect(140, 140, 460, 720) * before[0].rotation_matrix
                 self.assert_close(self.frame(before[0], after[0]), tuple(wanted))
 
+    def test_a_turned_scan_with_its_own_unit_is_still_a_scan(self):
+        sizes = []
+        for rotation in (0, 90, 270):
+            doc = self.scan(paper=(255, 255, 255))
+            doc[0].set_rotation(rotation)
+            doc.xref_set_key(doc[0].xref, "UserUnit", "0.5")        # every point of this page counts half
+            props, before, after = self.trim(fitz.open("pdf", doc.tobytes()), margin=0)
+            self.assertEqual(sorted((before[0].rect.width, before[0].rect.height)), [300, 400])
+            sizes.append(sorted((after[0].rect.width, after[0].rect.height)))
+        self.assert_close(sizes[0], (157.5, 286))                   # the type and the page number, at half the size
+        for turned in sizes[1:]:                                    # the dust is no more content than on the upright page
+            self.assert_close(turned, sizes[0])
+
     def test_untrimmed_signed_pages_keep_the_original_bytes(self):
         doc = fitz.open()
         doc.new_page()

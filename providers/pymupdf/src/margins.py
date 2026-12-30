@@ -48,7 +48,8 @@ def chosen(spec, total):
 def _is_scan(page):
     """Whether the page is a picture of a page: one image that covers nearly all of it."""
     whole = page.rect.get_area()
-    unrotated = page.rect * page.derotation_matrix
+    unit = (whole / page.cropbox.get_area()) ** 0.5     # a page can count in a unit of its own, and is turned in it
+    unrotated = page.rect * (fitz.Matrix(1 / unit, 1 / unit) * page.derotation_matrix * fitz.Matrix(unit, unit))
     return any((fitz.Rect(image["bbox"]) & unrotated).get_area() >= MOST * whole for image in page.get_image_info())
 
 

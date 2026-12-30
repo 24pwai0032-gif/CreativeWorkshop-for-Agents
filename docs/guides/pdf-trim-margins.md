@@ -70,4 +70,5 @@ The run says so when a page shows nothing but its background, and when what the
 pages show already reaches their edges, so that there was nothing to trim.
 Password-protected PDFs are refused. Remove the password with
 `document.pdf.decrypt` first. A signed PDF loses its signature, because its
-pages change, and the run says so.
+pages change, and the run says so. A file in which nothing is trimmed comes
+back byte for byte as it was, so its signature still holds.
