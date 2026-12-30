@@ -55,6 +55,25 @@ class Xhtml2PdfTests(unittest.TestCase):
                 self.assertIn(kind, error["message"])
                 self.assertFalse(os.path.exists(os.path.join(self.tmp, "document.pdf")))
 
+    def test_refuses_latex_and_typst_and_guides_markdown(self):
+        for name, data, kind, hint in (
+            ("notes.tex", b"\\documentclass{article}", "LaTeX", "HTML"),
+            ("notes.typ", b"= Heading", "Typst", "HTML"),
+            ("notes.markdown", b"# Title", "Markdown", "markdown-to-pdf.yaml"),
+        ):
+            with self.subTest(name):
+                path = os.path.join(self.tmp, name)
+                with open(path, "wb") as f:
+                    f.write(data)
+                error = self.call({"method": "invoke", "params": {
+                    "capability": "document.convert.html-to-pdf@1", "settings": {},
+                    "inputs": {"document": {"path": path}}, "output_dir": self.tmp,
+                }})[0]["error"]["data"]
+                self.assertEqual(error["code"], "input.unsupported")
+                self.assertIn(kind, error["message"])
+                self.assertIn(hint, error["fix"])
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "document.pdf")))
+
     def test_converts_html_to_pdf(self):
         doc = self.call({"method": "invoke", "params": {
             "capability": "document.convert.html-to-pdf@1", "settings": {"encoding": "utf-8"},
