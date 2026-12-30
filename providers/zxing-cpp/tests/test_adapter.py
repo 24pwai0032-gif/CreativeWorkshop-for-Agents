@@ -117,6 +117,15 @@ class ReadCodes(unittest.TestCase):
                 report, = self.read(soft.convert(mode).point(lambda value: value * scale), suffix="tif")
                 self.assertEqual([code["text"] for code in report["codes"]], [TEXT])
 
+    def test_adjacent_integer_grays_stay_distinct(self):
+        for low, high in ((20_000_000, 20_000_001), (-1_000_000_000, -999_999_999),
+                          (-2_147_483_648, 2_147_483_647)):
+            with self.subTest(low=low, high=high):
+                picture = Image.new("I", self.qr.size)
+                picture.putdata([low if value < 128 else high for value in self.qr.tobytes()])
+                report, = self.read(picture, suffix="tif")
+                self.assertEqual([code["text"] for code in report["codes"]], [TEXT])
+
     def test_32_bit_grays_without_a_code(self):
         for mode, value in (("I", 40000), ("F", 0.5)):
             with self.subTest(mode=mode):

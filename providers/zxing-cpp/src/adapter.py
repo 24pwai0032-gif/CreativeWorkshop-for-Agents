@@ -22,7 +22,8 @@ def _from_32bit(image):
     if low == high:
         return Image.new("L", image.size, 255)
     scale = 255 / (high - low)
-    return image.convert("F").point(lambda value: value * scale - low * scale).convert("L")
+    # Scaling before conversion keeps adjacent 32-bit integers distinct above 2**24.
+    return image.point(lambda value: value * scale - low * scale).convert("L")
 
 
 def _open(path):
