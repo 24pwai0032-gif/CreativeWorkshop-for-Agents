@@ -1,0 +1,20 @@
+source: github.com/skia-python/skia-python
+name: skia-python
+discovered: '2026-12-30'
+via:
+- contributor
+language: C++
+license: BSD-3-Clause
+forms:
+- library
+integration: library
+install: pip install skia-python
+activity:
+  stars: 338
+  last_push: '2026-12-17'
+  latest_release: '144.1'
+  archived: false
+status: integrated
+selected_for:
+- design.comic.page
+notes: 'design: Python access to Skia, the 2D drawing library of Chrome and Android.'
