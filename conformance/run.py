@@ -102,6 +102,7 @@ EXTRA_FIXTURES = {      # when a second input needs more than any file of its ty
     },
     "vector.convert.icon-font": {"codes": os.path.join(ROOT, "conformance", "fixtures", "data", "icons.json")},
     "video.effects.hide-areas": {"areas": os.path.join(ROOT, "conformance", "fixtures", "data", "areas.json")},
+    "video.composite.titles": {"titles": os.path.join(ROOT, "conformance", "fixtures", "text", "titles.txt"), "font": None},      # the tiny sample font lacks these letters
     "video.timeline.slideshow": {"beats": os.path.join(ROOT, "conformance", "fixtures", "data", "beats.json")},
     "video.timeline.apply-edit-blueprint": {
         "blueprint": os.path.join(ROOT, "conformance", "fixtures", "data", "edit-blueprint.json"),
