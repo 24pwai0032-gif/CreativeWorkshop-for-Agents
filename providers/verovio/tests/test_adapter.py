@@ -117,11 +117,16 @@ class MusicTests(Files):
         long = tune("CDEF|" * 200)
         root, _, props = self.draw(long, paper="a4")
         self.assertEqual([round(float(root.get(side)) / 96 * 25.4, 2) for side in ("width", "height")], [210, 297])
+        for side in ("width", "height"):
+            self.assertEqual(props[side], round(float(root.get(side))))
         self.assertGreater(props["pages"], 1)
         pages = [heights(self.draw(long, paper="a4", page=n + 1)[0]) for n in range(props["pages"])]
         self.assertEqual(sum(map(len, pages)), 800)                     # every note is on one page
         self.assertIn(str(props["pages"]), self.stops("setting.invalid", long, paper="a4", page=99))
         self.assertEqual(self.draw(long)[2]["pages"], 1)
+
+    def test_unpaged_output_never_loses_the_last_bars(self):
+        self.stops("music.too-large", tune("CDEF|" * 300), paper="none", width=200, size=300)
 
     def test_width_and_size(self):
         self.assertEqual(self.draw(tune("CDEF|" * 8), width=1500)[2]["width"], 1500)

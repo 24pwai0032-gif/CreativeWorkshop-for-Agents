@@ -131,6 +131,9 @@ def engrave(path, font, settings, out_dir):
         loaded = kit.loadData(music)
         written = kit.getMEI() if loaded else ""
         pages = kit.getPageCount() if loaded else 0
+        if paper == "none" and pages > 1:
+            raise Stop("music.too-large", "the score does not fit in one picture",
+                       "increase width, reduce size, or choose a4 or us-letter paper and select a page")
         drawn = kit.renderToSVG(page) if 1 <= page <= pages else ""
     if font and not named:
         raise Stop("font.unusable", "this font cannot be used", "give a TTF or OTF font")
@@ -161,7 +164,7 @@ def engrave(path, font, settings, out_dir):
     ET.ElementTree(root).write(out, encoding="utf-8", xml_declaration=True)
     left_out = sorted({remark.split(": ", 1)[-1] for remark in remarks if "not supported" in remark or "not fully supported" in remark})
     return {"vector": {"path": out, "format": "svg", "props": {
-        "format": "svg", "width": round(width), "height": round(height), "pages": pages, "notes": notes, "left_out": left_out}}}
+        "format": "svg", "width": round(float(root.get("width"))), "height": round(float(root.get("height"))), "pages": pages, "notes": notes, "left_out": left_out}}}
 
 
 def describe(_params):
