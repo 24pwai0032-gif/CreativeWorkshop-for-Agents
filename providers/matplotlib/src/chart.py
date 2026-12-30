@@ -41,9 +41,40 @@ def _amount(value, unit="", places=None, short=False):
     return f"{minus}{text}{letter}{unit if unit in ('', '%', '°') else ' ' + unit}"
 
 
+def _enough(values, step):
+    """The fewest decimals that keep these numbers within a twentieth of a step."""
+    return next((n for n in range(15) if all(abs(v - round(v, n)) <= step / 20 for v in values)), 15)
+
+
 def _places(values):
-    """Decimals that the numbers of a table really have, at most two."""
-    return next((n for n in (0, 1) if all(abs(v - round(v, n)) < 1e-9 for v in values)), 2)
+    """Decimals that the numbers of a table really have. More than two only if they are needed to tell them apart."""
+    marks = sorted({0.0, *values})
+    if len(marks) < 2:
+        return 0
+    usual = next((n for n in (0, 1) if all(abs(v - round(v, n)) < 1e-9 for v in values)), 2)
+    return max(usual, _enough(values, min(b - a for a, b in zip(marks, marks[1:]))))
+
+
+class Ticks(ticker.Formatter):
+    """Numbers on an axis, with the decimals that their distance needs."""
+
+    def __init__(self, unit="", short=False):
+        self.unit, self.short, self.marks = unit, short, []
+
+    def format_ticks(self, values):
+        self.marks = sorted(values)
+        return [self(value) for value in values]
+
+    def __call__(self, value, _=None):
+        marks = self.marks if len(self.marks) > 1 else [0, abs(value) or 1]
+        step = min(b - a for a, b in zip(marks, marks[1:]))
+
+        def scale(v):
+            return next((limit for limit in (1e12, 1e9, 1e6, 1e3) if abs(v) >= limit), 1)
+
+        short = self.short and all(_enough([v / scale(v)], step / scale(v)) <= 2 for v in marks)
+        size = scale(value) if short else 1
+        return _amount(value, self.unit, _enough([value / size], step / size), short)
 
 
 class Chart:
@@ -215,7 +246,7 @@ class Chart:
         share = self.stack == "share" and len(self.series) > 1 and self.kind in ("bar", "column", "area")
         limit = max(map(abs, axis.get_view_interval()))
         axis.set_major_locator(ticker.MaxNLocator(5, steps=[1, 2, 2.5, 5, 10]))
-        axis.set_major_formatter(lambda v, _: _amount(v, "%" if share else self.unit, short=limit >= 10000, places=None if limit >= 0.1 else 6))
+        axis.set_major_formatter(Ticks("%" if share else self.unit, limit >= 10000))
         self.axes.grid(axis=axis.axis_name, color=self.theme["grid"], linewidth=1)
         self.axes.set_axisbelow(True)
 
@@ -256,7 +287,7 @@ class Chart:
             whole = all(v == int(v) for v in where)
             axes.xaxis.set_major_locator(ticker.MaxNLocator(8, integer=whole))
             years = whole and 1000 <= min(where) and max(where) <= 2999
-            axes.xaxis.set_major_formatter(lambda v, _: str(int(v)) if years else _amount(v))
+            axes.xaxis.set_major_formatter((lambda v, _: str(int(v))) if years else Ticks())
         self._value_axis(axes.yaxis)
 
     def _pie(self):
@@ -272,7 +303,7 @@ class Chart:
         wedges = self.axes.pie([v for _, v, _ in parts], colors=colours, startangle=90, counterclock=False, radius=1,
                                wedgeprops={"width": ring, "edgecolor": self.theme["paper"], "linewidth": 2})[0]
         if self.values != "hide":
-            names = [f"{name}  {_amount(100 * v / total, '%', 0 if v / total >= 0.095 or v / total * 100 % 1 == 0 else 1)}" for name, v, _ in parts]
+            names = [f"{name}  {'<0.1%' if v / total < 0.0005 else _amount(100 * v / total, '%', 0 if v / total >= 0.095 or v / total * 100 % 1 == 0 else 1)}" for name, v, _ in parts]
         else:
             names = [name for name, _, _ in parts]
         self.axes.legend(wedges, [self._wrap(n, self.width * 0.4, 2) for n in names], loc="center left", bbox_to_anchor=(1.05, 0.5),
@@ -329,6 +360,8 @@ def write(path, settings, out_dir, font=None):
     svg = re.sub(r'(<svg [^>]*?)width="([\d.]+)pt"', r'\1width="\2"', svg.replace(f'height="{chart.height}pt"', f'height="{chart.height}"', 1), count=1)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(svg)
-    return {"vector": {"path": out, "format": "svg", "props": {
-        "width": chart.width, "height": chart.height, "type": chart.kind, "rows": len(table.names), "series": len(chart.series),
-        "skipped_columns": table.skipped}}}
+    props = {"width": chart.width, "height": chart.height, "type": chart.kind, "rows": len(table.names), "series": len(chart.series),
+             "skipped_columns": table.skipped}
+    if table.unsure:
+        props["numbers_to_check"] = [f"{cell} was read as {value:.15g}" for cell, value in table.unsure.items()]
+    return {"vector": {"path": out, "format": "svg", "props": props}}

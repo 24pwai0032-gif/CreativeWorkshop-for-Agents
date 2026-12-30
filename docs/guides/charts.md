@@ -22,6 +22,8 @@ February,1850,410
 ```
 
 - Commas, semicolons, tabs and `|` work as separators, and both `1,234.5` and `1.234,5` are understood.
+- A column with both `1.20` and `2,30` stops with an error, because one of them would be drawn wrong. `1,234` alone can mean two things: the
+  other numbers decide, and then the separator. If only the separator does, the result says how it was read in `numbers_to_check`.
 - `$1,200`, `42%` and `(80)` for minus 80 are numbers. When all numbers have the same sign, the chart shows it.
 - An empty cell is a gap in a line, not a zero.
 - Dates such as `2026-03-31`, `2026-03` and `Mar 2026` get their true distance on a line chart.

@@ -71,6 +71,24 @@ class TableTests(Files):
         self.assertEqual(self.table("a,b\nZürich,1\n", encoding="utf-8-sig").heading, "a")
         self.stops("table.encoding", self.table, "a,b\nZürich,1\n", encoding="latin-1")
         self.stops("table.not-csv", self.table, b"PK\x03\x04")
+        self.assertEqual(self.table("PKR,USD\n280,1\n560,2\n").series, {"USD": [1, 2]})
+
+    def test_a_number_never_changes_its_size(self):
+        both = self.stops("table.mixed-numbers", self.table, "a;b\nx;1.20\ny;2,30\n")
+        self.assertTrue("1.20" in both and "2,30" in both)
+        self.assertEqual(self.table("a;b;c\nx;1.20;2,30\ny;3.40;4,50\n").series, {"b": [1.2, 3.4], "c": [2.3, 4.5]})
+        self.assertEqual(self.table("a;b\nx;0.125\ny;1.250\n").series["b"], [0.125, 1.25])
+        self.assertEqual(self.table("a;b\n31.12.2025;1.5\n31.01.2026;2.5\n").series["b"], [1.5, 2.5])
+        self.assertEqual(self.table('a,b\nx,"12,34,567"\n').series["b"], [1234567])
+        for cell, comma in (("1.20", True), ("2,30", False), ("1.2.3", True), ("1,2,3", False), ("1,234.5", True)):
+            with self.subTest(cell), self.assertRaises(ValueError):
+                number(cell, comma)
+        self.stops("table.not-numbers", self.table, "Tea;1,5.2\nCoffee;9\n")
+
+    def test_says_how_it_read_a_number_that_could_be_two(self):
+        self.assertEqual(self.table("a;b\nx;1,250\ny;2,000\n").unsure, {"1,250": 1.25})
+        self.assertEqual(self.table("a;b;c\nx;1,250;0,5\n").unsure, {})
+        self.assertEqual(self.table('a,b\nx,"1,250"\n').unsure, {})
 
     def test_headings(self):
         self.assertEqual(list(self.table(SALES).series), ["2024", "2025"])
@@ -124,6 +142,38 @@ class ChartTests(Files):
         drawn = self.chart("a,b\nx,2\ny,-3\nz,\n", type="column").axes.patches
         self.assertEqual([p.get_height() for p in drawn], [2, -3, 0])
         self.assertEqual([p.get_y() for p in drawn], [0, 0, 0])
+
+    def read_back(self, svg):
+        """(the words of the drawing, the heights of its columns in pixels)"""
+        root = ET.fromstring(svg, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+        words = [node.text.strip() for node in root.iter(ET.Comment)]
+        heights = []
+        for path in root.iter("{http://www.w3.org/2000/svg}path"):
+            if path.get("clip-path") and path.get("d").rstrip().endswith("z"):
+                ys = [float(y) for y in path.get("d").replace("M", " ").replace("L", " ").replace("z", " ").split()[1::2]]
+                heights.append(max(ys) - min(ys))
+        return words, heights
+
+    def test_small_and_close_numbers_in_the_picture(self):
+        for cells, labels in {("0.001", "0.002", "0.004"): None, ("1.234", "1.235", "1.3"): ["1.234", "1.235", "1.300"], ("12.5", "13", "14.25"): ["12.50", "13.00", "14.25"],
+                              ("1000000", "1000001", "1000003"): ["1,000,000", "1,000,001", "1,000,003"]}.items():
+            with self.subTest(cells):
+                svg, _ = self.write("a,rate\n" + "".join(f"n{i},{cell}\n" for i, cell in enumerate(cells)), type="column")
+                words, heights = self.read_back(svg)
+                for label in labels or cells:
+                    self.assertIn(label, words)
+                self.assertEqual(len(heights), 3)
+                for height, cell in zip(heights, cells):
+                    self.assertAlmostEqual(height / heights[0], float(cell) / float(cells[0]), places=3)
+
+    def test_every_tick_has_its_own_number(self):
+        for numbers in ((0.001, 0.002, 0.004), (0.00001, 0.00003, 0.00002), (100.001, 100.002, 100.004), (1000001, 1000002, 1000004), (12000, 15000, 90000), (-0.002, 0.001, 0.003)):
+            with self.subTest(numbers):
+                made = self.chart("year,n\n" + "".join(f"{2001 + i},{n:f}\n" for i, n in enumerate(numbers)), type="line")
+                axis = made.axes.yaxis
+                for value, words in zip(axis.get_majorticklocs(), [label.get_text() for label in axis.get_ticklabels()]):
+                    size = {"K": 1e3, "M": 1e6}.get(words[-1], 1)
+                    self.assertAlmostEqual(float(words.rstrip("KM").replace(",", "").replace("\u2212", "-")) * size, value, places=9)
 
     def test_bars_start_at_zero(self):
         made = self.chart("a,b\nx,1000\ny,1001\n", type="column")
