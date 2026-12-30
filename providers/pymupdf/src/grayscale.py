@@ -362,7 +362,7 @@ def write(inp, s, out_dir):
             colourful = sum(shows_colour(doc[number]) for number in numbers)
             signed = doc.get_sigflags() > 0
             _Conversion(doc).run(numbers)
-            doc.save(out, garbage=4, deflate=True, no_new_id=True)
+            doc.save(out, garbage=4, deflate=True, no_new_id=True, encryption=fitz.PDF_ENCRYPT_KEEP)
         with fitz.open(out) as made:
             left = [number + 1 for number in numbers if shows_colour(made[number])]
             props = {"format": "pdf", "pages": len(made), "converted": len(numbers), "colour_pages": colourful,

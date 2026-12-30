@@ -2921,6 +2921,19 @@ class GrayscaleTests(AdapterTestCase):
         for was, now in zip(before, after):
             self.assertEqual(self.picture(now).tobytes(), self.picture(was).tobytes())
 
+    def test_grayscale_keeps_owner_permissions(self):
+        path = os.path.join(self.tmp, "restricted.pdf")
+        with fitz.open() as doc:
+            doc.new_page().insert_text((32, 32), "red", color=(1, 0, 0))
+            doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="owner", permissions=fitz.PDF_PERM_PRINT)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.grayscale@1", "settings": {},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        with fitz.open(path) as before, fitz.open(reply["result"]["outputs"]["document"]["path"]) as after:
+            self.assertEqual(after.permissions, before.permissions)
+            self.assertEqual(after.metadata["encryption"], before.metadata["encryption"])
+            self.assertFalse(self.colour(after[0]))
+
     def test_locked_and_signed_documents(self):
         locked = os.path.join(self.tmp, "locked.pdf")
         doc = fitz.open()
