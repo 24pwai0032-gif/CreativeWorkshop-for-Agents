@@ -192,6 +192,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/adefossez"><img src="https://github.com/adefossez.png?size=52" width="26" height="26" alt="adefossez" title="adefossez: demucs · powers 2 utilities"></a>
 <a href="https://github.com/ArtifexSoftware"><img src="https://github.com/ArtifexSoftware.png?size=52" width="26" height="26" alt="ArtifexSoftware" title="ArtifexSoftware: pdf2docx · powers 1 utility"></a>
 <a href="https://github.com/blender"><img src="https://github.com/blender.png?size=52" width="26" height="26" alt="blender" title="blender: blender · powers 4 utilities"></a>
+<a href="https://github.com/cdelker"><img src="https://github.com/cdelker.png?size=52" width="26" height="26" alt="cdelker" title="cdelker: ziamath · powers 1 utility"></a>
 <a href="https://github.com/chaiNNer-org"><img src="https://github.com/chaiNNer-org.png?size=52" width="26" height="26" alt="chaiNNer-org" title="chaiNNer-org: spandrel · powers 1 utility"></a>
 <a href="https://github.com/colour-science"><img src="https://github.com/colour-science.png?size=52" width="26" height="26" alt="colour-science" title="colour-science: colour · powers 3 utilities"></a>
 <a href="https://github.com/contentauth"><img src="https://github.com/contentauth.png?size=52" width="26" height="26" alt="contentauth" title="contentauth: c2pa-python · powers 2 utilities"></a>
@@ -245,6 +246,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/rastikerdar"><img src="https://github.com/rastikerdar.png?size=52" width="26" height="26" alt="rastikerdar" title="rastikerdar: vazirmatn · powers 2 utilities"></a>
 <a href="https://github.com/Rikorose"><img src="https://github.com/Rikorose.png?size=52" width="26" height="26" alt="Rikorose" title="Rikorose: DeepFilterNet · powers 1 utility"></a>
 <a href="https://github.com/rism-digital"><img src="https://github.com/rism-digital.png?size=52" width="26" height="26" alt="rism-digital" title="rism-digital: verovio · powers 1 utility"></a>
+<a href="https://github.com/roniemartinez"><img src="https://github.com/roniemartinez.png?size=52" width="26" height="26" alt="roniemartinez" title="roniemartinez: latex2mathml · powers 1 utility"></a>
 <a href="https://github.com/rosettatype"><img src="https://github.com/rosettatype.png?size=52" width="26" height="26" alt="rosettatype" title="rosettatype: hyperglot · powers 1 utility"></a>
 <a href="https://github.com/rtmigo"><img src="https://github.com/rtmigo.png?size=52" width="26" height="26" alt="rtmigo" title="rtmigo: img2texture · powers 1 utility"></a>
 <a href="https://github.com/RxLaboratory"><img src="https://github.com/RxLaboratory.png?size=52" width="26" height="26" alt="RxLaboratory" title="RxLaboratory: Duik · powers 1 utility"></a>
@@ -265,7 +267,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/zxing-cpp"><img src="https://github.com/zxing-cpp.png?size=52" width="26" height="26" alt="zxing-cpp" title="zxing-cpp: zxing-cpp · powers 1 utility"></a>
 </p>
 
-<sub>75 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
+<sub>77 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
 <!-- pioneers:end -->
 
 ## License
