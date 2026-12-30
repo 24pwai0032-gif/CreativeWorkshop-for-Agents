@@ -20,6 +20,8 @@ def _number(cell, row, name, decimal_comma):
         return None
     # Spreadsheets that separate cells with semicolons write 1,5 for one and a half, and 1.234,5.
     if decimal_comma and text.count(",") == 1 and text.rfind(",") > text.rfind("."):
+        if "." in text and not re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})+,\d+", text):
+            raise ValueError(f"row {row}, column {name!r}: {cell.strip()!r} has invalid thousands groups")
         text = text.replace(".", "").replace(",", ".")
     elif "," in text:
         if not re.fullmatch(r"[+-]?\d{1,3}(,\d{3})+(\.\d*)?", text):
