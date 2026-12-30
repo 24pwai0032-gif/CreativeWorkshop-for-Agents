@@ -74,10 +74,12 @@ def frames(rows, *, fps, seconds_per_row, hold):
     if moving + hold > LONGEST:
         raise OverflowError(f"the video would last {moving + hold:.0f} s and the limit is {LONGEST} s")
     total = max(2, round((moving + hold) * fps))
+    # Leave a frame for the final standings even when there is no hold.
+    last = min(moving * fps, total - 1)
     follow = 1 - math.exp(-1 / (GLIDE * fps))
     places = None
     for frame in range(total):
-        at = min(len(rows) - 1, frame / fps / seconds_per_row)
+        at = min(1.0, frame / last) * (len(rows) - 1)
         low = int(at)
         high = min(low + 1, len(rows) - 1)
         share = at - low
