@@ -24,8 +24,10 @@ are dark all over.
 
 - A page number alone is content, so the page stays. To take such pages out as
   well, raise `tolerance` to about 0.05. Try it on a copy and check the list.
-- A page with one faint pencil note can be taken for empty. Set `tolerance` to
-  0 for such documents.
+- A page with only a faint pencil note, or with only a line of print in the outer
+  3% of the paper, can be taken for empty. When no mark may get lost, set
+  `tolerance` to 0. Then a page goes only when it has one even shade up to its
+  edges, and a single speck keeps it.
 - Bookmarks and links to pages that stay keep working.
 
 For a double-sided print, `keep_pairs` takes out a sheet only when both sides
