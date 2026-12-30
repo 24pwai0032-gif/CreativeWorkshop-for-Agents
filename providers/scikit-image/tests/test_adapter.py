@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from xml.etree import ElementTree
 
 import numpy as np
@@ -63,6 +64,37 @@ class BracketInFolderTests(unittest.TestCase):
                                   capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("(6, 8, 3)", done.stdout)
+
+
+class ReaderSearchTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(ADAPTER))
+        self.addCleanup(sys.path.remove, os.path.dirname(ADAPTER))
+        import adapter
+        self.adapter = adapter
+        self.plugins = getattr(adapter.io, "manage_plugins", None)
+        if self.plugins is None:
+            self.skipTest("this scikit-image has no plugins")
+
+    def test_the_search_function_is_put_back_when_searching_fails(self):
+        search = self.plugins.glob
+        with mock.patch.dict(self.plugins.plugin_meta_data, clear=True), \
+                mock.patch.object(self.plugins, "_scan_plugins", side_effect=OSError("unreadable")):
+            with self.assertRaises(OSError):
+                self.adapter._find_picture_readers()
+        self.assertIs(self.plugins.glob, search)
+
+    def test_readers_that_are_already_registered_are_left_alone(self):
+        search = self.plugins.glob
+        readers = {kind: list(found) for kind, found in self.plugins.plugin_store.items()}
+        self.assertTrue(readers["imread"])
+        with mock.patch.object(self.plugins, "_scan_plugins") as scan, \
+                mock.patch.object(self.plugins, "reset_plugins") as reset:
+            self.adapter._find_picture_readers()
+        scan.assert_not_called()
+        reset.assert_not_called()
+        self.assertIs(self.plugins.glob, search)
+        self.assertEqual({kind: list(found) for kind, found in self.plugins.plugin_store.items()}, readers)
 
 
 class ScikitImageTests(AdapterTestCase):
