@@ -68,6 +68,7 @@ bindings:
   - font.inspect.kerning@1
   - font.inspect.metadata@1
   - font.inspect.compare@1
+  - font.inspect.glyph-sheet@1
   - font.instance.static@1
   - font.merge.combine@1
   - font.subset.characters@1
