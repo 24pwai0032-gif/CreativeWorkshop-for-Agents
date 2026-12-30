@@ -198,16 +198,18 @@ class CaesiumTests(unittest.TestCase):
         src = os.path.join(self.tmp, "portrait.jpg")
         with open(src, "wb") as f:
             f.write(base64.b64decode(ROTATED_JPEG))
-        for cap in ("image.compress.lossy@1", "image.compress.optimize@1"):
+        for cap, settings in (("image.compress.lossy@1", {}), ("image.compress.optimize@1", {}),
+                              ("image.animated.optimize@1", {}), ("image.animated.optimize@1", {"lossless": True}),
+                              ("image.animated.optimize@1", {"max_size_kb": 100})):
             out = self.call({"method": "invoke", "params": {
-                "capability": cap, "inputs": {"image": {"path": src, "format": "jpeg"}},
+                "capability": cap, "settings": settings, "inputs": {"image": {"path": src, "format": "jpeg"}},
                 "output_dir": tempfile.mkdtemp(dir=self.tmp),
             }})[0]["result"]["outputs"]["image"]
             with open(out["path"], "rb") as f:
                 data = f.read()
             # Orientation entry (tag 0x0112, SHORT, count 1, value 6) in either byte order.
             self.assertTrue(b"\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06" in data
-                            or b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00" in data, cap)
+                            or b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00" in data, (cap, settings))
 
 
     def save(self, name, data):
@@ -270,6 +272,16 @@ class CaesiumTests(unittest.TestCase):
             with self.subTest(capability=capability):
                 self.assertEqual(self.compress(noted, capability, {}), plain)
                 self.assertEqual(len(self.compress(noted, capability, {"keep_metadata": True})), os.path.getsize(noted))
+
+    def test_metadata_between_jpeg_scans_is_removed_on_a_size_fallback(self):
+        # Exercise the segment parser without depending on how the encoder partitions scans.
+        scan = b"\xff\xda\x00\x08\x01\x01\x00\x00\x00\x00\x21\xff\x00\x42"
+        clean = b"\xff\xd8" + scan * 2 + b"\xff\xd9"
+        for marker in (b"\xff\xfe", b"\xff\xe1"):
+            with self.subTest(marker=marker):
+                source = b"\xff\xd8" + scan + marker + b"\x00\x09private" + scan + b"\xff\xd9"
+                self.assertFalse(adapter._nothing_private(source))
+                self.assertEqual(adapter._bare(source, clean), clean)
 
     def test_a_jpeg_saved_at_a_low_quality_does_not_grow(self):
         low = self.compress(PHOTO, "image.compress.lossy@1", {"quality": 5})

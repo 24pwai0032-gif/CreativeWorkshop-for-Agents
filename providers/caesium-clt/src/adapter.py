@@ -168,25 +168,46 @@ GIF_NEEDS = (b"NETSCAPE2.0", b"ANIMEXTS1.0", b"ICCRGBG1012")
 def _jpeg_parts(data):
     """A JPEG as its start, the segments before the picture, the picture, and whatever follows it."""
     found, at = [(b"start", data[:2])], 2
-    while data[at:at + 2] != b"\xff\xda":
-        end = at + 2 + int.from_bytes(data[at + 2:at + 4], "big")
-        marker, label = data[at + 1], data[at + 4:end]
-        if data[at] != 0xFF or marker < 0xC0 or marker == 0xFF or 0xD0 <= marker <= 0xD9 or end > len(data):
+    scanning = False
+    picture = None
+    while True:
+        if scanning:
+            # Skip compressed data, including stuffed bytes and restart markers.
+            while True:
+                at = data.index(b"\xff", at)
+                if data[at + 1] == 0xFF:
+                    at += 1
+                elif data[at + 1] == 0 or 0xD0 <= data[at + 1] <= 0xD7:
+                    at += 2
+                else:
+                    break
+            scanning = False
+        marker = data[at + 1]
+        if data[at] != 0xFF or marker < 0xC0 or marker == 0xFF or 0xD0 <= marker <= 0xD8:
             raise ValueError("not a JPEG segment")
-        # Comments and what applications add are notes, except what a viewer needs to show the picture right.
+        if marker == 0xD9:
+            if picture is None:
+                raise ValueError("missing JPEG scan")
+            found.append((b"picture", data[picture:at + 2]))
+            at += 1
+            break
+        end = at + 2 + int.from_bytes(data[at + 2:at + 4], "big")
+        if end < at + 4 or end > len(data):
+            raise ValueError("invalid JPEG segment length")
+        # Comments and application metadata can also occur between progressive scans.
+        label = data[at + 4:end]
         note = marker == 0xFE or 0xE1 <= marker <= 0xEF and not (
             marker == 0xE2 and label.startswith(b"ICC_PROFILE\0") or marker == 0xEE and label.startswith(b"Adobe"))
-        found.append((b"note" if note else data[at:at + 2], data[at:end]))
+        scanning = marker == 0xDA
+        if scanning and picture is None:
+            picture = at
+        if picture is None:
+            found.append((b"note" if note else data[at:at + 2], data[at:end]))
+        elif note:
+            found.append((b"picture", data[picture:at]))
+            found.append((b"note", data[at:end]))
+            picture = end
         at = end
-    start = at
-    while True:                         # past every scan and the tables between them, to the end of the picture
-        at = data.index(b"\xff", at) + 1
-        marker = data[at]
-        if marker == 0xD9:
-            break
-        if marker not in (0, 0xFF, *range(0xD0, 0xD8)):
-            at += 1 + int.from_bytes(data[at + 1:at + 3], "big")
-    found.append((b"picture", data[start:at + 1]))
     return found + [(b"note", data[at + 1:])] * (at + 1 < len(data))
 
 
@@ -369,9 +390,10 @@ def compress_optimize(inp, s, out_dir):
 
 def animated_optimize(inp, s, out_dir):
     max_size_kb = int(s.get("max_size_kb", 0))
+    upright = ["--keep-orientation"]        # a phone photo given here must not come out sideways
     if max_size_kb <= 0:
         args = ["--lossless"] if s.get("lossless", False) else ["-q", str(int(s.get("quality", 80)))]
-        return _run_compress(inp, args, out_dir)
+        return _run_compress(inp, upright + args, out_dir)
 
     limit = max_size_kb * 1024
     scratch = os.path.join(out_dir, "_budget")
@@ -379,7 +401,7 @@ def animated_optimize(inp, s, out_dir):
     try:
         lossless_dir = os.path.join(scratch, "lossless")
         os.makedirs(lossless_dir, exist_ok=True)
-        res = _run_compress(inp, ["--lossless"], lossless_dir)
+        res = _run_compress(inp, upright + ["--lossless"], lossless_dir)
         size = res["image"]["props"]["bytes_after"]
         if size <= limit:
             src = res["image"]["path"]
@@ -402,7 +424,7 @@ def animated_optimize(inp, s, out_dir):
             mid = (lo + hi) // 2
             step_dir = os.path.join(scratch, f"q{mid}")
             os.makedirs(step_dir, exist_ok=True)
-            cand = _run_compress(inp, ["-q", str(mid)], step_dir)
+            cand = _run_compress(inp, upright + ["-q", str(mid)], step_dir)
             cand_size = cand["image"]["props"]["bytes_after"]
             if cand_size < smallest:
                 smallest = cand_size
