@@ -245,6 +245,20 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
+def correct_color_drift(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import color_drift
+    import surface
+    try:
+        return color_drift.correct(path, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except color_drift.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "use one shot without cuts or sudden light changes, and an anchor inside the clip") from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -271,6 +285,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
             "video.restore.remove-object": ("video", remove_object),
+            "video.restore.color-drift": ("video", correct_color_drift),
             "video.timeline.join-continuation": ("video", join_continuation)}
 
 
