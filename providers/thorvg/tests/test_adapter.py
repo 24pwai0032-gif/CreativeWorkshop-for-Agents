@@ -389,6 +389,17 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(json.loads(converted), _lottie(_square(MOVING)))
         self.assertIn("1 animation and 1 theme", props["warnings"][0])
 
+    def test_escaped_picture_survives_packaging(self):
+        uri = "data:image/png;base64," + urllib.parse.quote_from_bytes(base64.b64encode(_picture()), safe="")
+        package, _ = self.convert(_with_picture(u="", p=uri, e=1), "lottie")
+        with zipfile.ZipFile(io.BytesIO(package)) as archive:
+            self.assertEqual(archive.read("images/image_0.png"), _picture())
+
+    def test_a_missing_picture_asset_is_refused(self):
+        for animation in (_lottie(_layer(2, refId="pic")), _with_picture()):
+            with self.subTest(animation=animation):
+                self.assertEqual(self.refused(animation, "lottie")["code"], "animation.missing-pictures")
+
     def test_a_missing_picture_is_named(self):
         problem = self.refused(_with_picture(u="images/", p="hero.png", e=0), "lottie")
         self.assertEqual(problem["code"], "animation.missing-pictures")

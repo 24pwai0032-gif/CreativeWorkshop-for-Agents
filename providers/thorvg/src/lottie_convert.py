@@ -12,6 +12,7 @@ import os
 import posixpath
 import re
 import shutil
+import urllib.parse
 import zipfile
 
 import lottie_file
@@ -63,7 +64,11 @@ def _layers(lottie):
 
 def _embed(lottie, files):
     """Write the pictures and sounds of a package into the animation itself."""
-    used, missing = {layer.get("refId") for layer in _layers(lottie)}, []
+    layers = _layers(lottie)
+    used = {layer.get("refId") for layer in layers}
+    pictures = {asset.get("id") for asset in lottie.get("assets") or [] if asset.get("p")}
+    missing = [str(layer.get("refId", "?")) for layer in layers
+               if layer.get("ty") == 2 and layer.get("refId") not in pictures]
     for asset in lottie.get("assets") or []:
         if "layers" in asset or not asset.get("p") or asset["p"].startswith("data:"):
             continue
@@ -104,7 +109,7 @@ def _package(lottie):
         ending = ENDINGS.get(embedded[1].lower()) if embedded else None
         if ending:
             try:
-                data = base64.b64decode(embedded[2])
+                data = base64.b64decode(urllib.parse.unquote_to_bytes(embedded[2]))
             except binascii.Error:
                 continue        # leave it as it was found
             name = pictures.setdefault(data, f"image_{len(pictures)}.{ending}")
