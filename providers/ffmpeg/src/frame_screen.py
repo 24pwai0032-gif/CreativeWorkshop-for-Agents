@@ -93,6 +93,8 @@ def supersample(zooms, source_w, inner_w, width, height):
 
 def rounded(radius):
     """A geq expression for a white rectangle with smooth round corners on black."""
+    if radius <= 0.5:
+        return "255"
     r = _num(radius)
     dx = f"max(max({r}-X-0.5,X+0.5-(W-{r})),0)"
     dy = f"max(max({r}-Y-0.5,Y+0.5-(H-{r})),0)"
