@@ -39,6 +39,7 @@ bindings:
   - video.composite.twin-takes@1
   - video.frames.action-photo@1
   - video.frames.long-exposure@1
+  - video.effects.lens-look@1
   - video.generate.blocking@1
   - video.restore.lock-background@1
   - video.restore.remove-object@1
