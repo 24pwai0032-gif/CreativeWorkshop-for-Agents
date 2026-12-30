@@ -5031,6 +5031,30 @@ class CameraMoveTests(unittest.TestCase):
                 self.assertIn(setting + ":", text)
 
 
+class AssDrawingTests(unittest.TestCase):
+    def test_the_shapes_drawn_in_an_ass_file_are_not_shown_as_words(self):
+        line = "Dialogue: 0,0:00:0{0}.00,0:00:0{0}.90,Default,,0,0,0,,{1}\n"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "signs.ass")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+                        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                        + line.format(1, "{\\p1}m 0 0 l 100 0 100 40 0 40{\\p0}")
+                        + line.format(2, "{\\an8\\pos(10,10)\\p4}m 0 0 l 9 9{\\p0}Shop, open")
+                        + line.format(3, "Plain, with commas"))
+            for fmt in ("srt", "vtt"):
+                made = adapter.video_subtitle_convert(path, {"format": fmt}, tempfile.mkdtemp(dir=folder))["subtitle"]
+                with open(made["path"], encoding="utf-8") as f:
+                    text = f.read()
+                self.assertNotIn("m 0 0", text, fmt)
+                self.assertEqual(text.count("-->"), 2, text)        # the line that was only a drawing is gone
+                self.assertIn("Shop, open", text)
+                self.assertIn("Plain, with commas", text)
+            made = adapter.video_subtitle_convert(path, {"format": "ass"}, tempfile.mkdtemp(dir=folder))["subtitle"]
+            with open(made["path"], encoding="utf-8") as f:
+                self.assertEqual(f.read().count("m 0 0"), 2)        # ASS can draw them, so they stay
+
+
 class SubtitleSyncTests(unittest.TestCase):
     """Captions that arrive late, early, or drift are put back on the speech."""
 

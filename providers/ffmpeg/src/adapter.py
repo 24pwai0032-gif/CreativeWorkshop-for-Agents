@@ -1679,6 +1679,25 @@ _CAPTION_COMMANDS = {
     ".vtt": r"</?[a-z][^<>]*>|<[\d:.]+>", ".ass": _ASS_COMMANDS, ".ssa": _ASS_COMMANDS}
 
 
+def _without_drawings(text):
+    """ASS text without its vector drawings, which other subtitle formats would show as letters and numbers."""
+    def line(found):
+        parts, drawing, shown = re.split(r"(\{[^{}]*\})", found[2]), False, []
+        for part in parts:
+            if part.startswith("{"):
+                for scale in re.findall(r"\\p(\d+)", part):        # \p1 starts a drawing and \p0 ends it
+                    drawing = int(scale) > 0
+                shown.append(part)
+            elif not drawing:
+                shown.append(part)
+        kept = "".join(shown)
+        if kept != found[2] and not re.sub(r"\{[^{}]*\}|\\[Nnh]|\s", "", kept):
+            return ""                   # the line was nothing but a drawing
+        return found[1] + kept + found[3]
+
+    return re.sub(r"(?m)^(Dialogue:(?:[^,\n]*,){9})([^\n]*)(\n?)", line, text)
+
+
 def _free_characters(text):
     """Private characters that this text does not use itself, to stand for the ones FFmpeg would act on."""
     start = next(start for start in range(0x10FF00, 0x100000, -6) if not re.search(f"[{chr(start)}-{chr(start + 5)}]", text))
@@ -1729,6 +1748,8 @@ def video_subtitle_convert(inp, s, out_dir):
         source, ext, shields = inp, os.path.splitext(inp)[1].lower(), {}
         if ext in _CAPTION_COMMANDS:
             text, source = _read_subtitles(inp), os.path.join(stage, f"subtitles{ext}")
+            if ext in (".ass", ".ssa") and fmt != "ass":
+                text = _without_drawings(text)
             shields = _free_characters(text)
             with open(source, "w", encoding="utf-8", newline="\n") as f:
                 f.write(_shield_captions(text, ext, shields))
