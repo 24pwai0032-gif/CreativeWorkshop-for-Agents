@@ -34,6 +34,7 @@ import camera_move  # noqa: E402
 import slideshow  # noqa: E402
 import chart_race  # noqa: E402
 import frame_screen  # noqa: E402
+import fit_size  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import subtitle_sync  # noqa: E402
 
@@ -179,6 +180,32 @@ class FrameScreenPlanTests(unittest.TestCase):
         for bad in ("red", "#123456,#123456,#123456", ""):
             with self.assertRaises(ValueError):
                 frame_screen.colours(bad)
+
+
+class FitSizePlanTests(unittest.TestCase):
+    def test_the_budget_is_split_between_picture_and_sound(self):
+        video, audio = fit_size.rates(10_000_000, 60, 30, True)
+        self.assertEqual(audio, 128_000)
+        self.assertLess((video + audio) * 60 / 8, 10_000_000)
+        self.assertGreater((video + audio) * 60 / 8, 9_500_000)
+        self.assertEqual(fit_size.rates(10_000_000, 60, 30, False)[1], 0)
+        self.assertEqual(fit_size.rates(1_000_000, 60, 30, True)[1], 24_000)
+
+    def test_an_impossible_target_has_a_smallest_one_that_works(self):
+        self.assertIsNone(fit_size.rates(1_000_000, 3600, 30, True))
+        smallest = fit_size.smallest_target(3600, 30, True)
+        self.assertIsNotNone(fit_size.rates(int(smallest * fit_size.MEGABYTE), 3600, 30, True))
+        self.assertIsNone(fit_size.rates(int((smallest - 0.1) * fit_size.MEGABYTE), 3600, 30, True))
+
+    def test_the_picture_shrinks_only_when_there_is_too_little_detail(self):
+        self.assertEqual(fit_size.picture(1920, 1080, 30, 8_000_000), (1920, 1080, 30))
+        self.assertEqual(fit_size.picture(1920, 1080, 30, 1_000_000), (960, 540, 30))
+        self.assertEqual(fit_size.picture(1080, 1920, 60, 1_000_000), (540, 960, 30))
+        self.assertEqual(fit_size.picture(1920, 1080, 30, 30_000), (256, 144, 30))
+        self.assertEqual(fit_size.picture(128, 96, 30, 30_000), (128, 96, 30))
+
+    def test_a_result_that_came_out_too_large_gets_a_lower_rate(self):
+        self.assertEqual(fit_size.next_rate(1_000_000, 11_000_000, 10_000_000), 863_636)
 
 
 class CameraTests(unittest.TestCase):
@@ -1490,6 +1517,72 @@ class FFmpegAdapterTests(unittest.TestCase):
                                ({"zooms": [{"at": 30}]}, "video.bad-zooms")):
             res = self.invoke("video.effects.frame-screen@1", "video", video, settings)
             self.assertEqual(res["error"]["data"]["code"], code, res)
+
+    def fit_clip(self, name="fit.mkv", size="640x360", extra=()):
+        path = os.path.join(self.tmp, name)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"testsrc2=size={size}:rate=30:duration=6,noise=alls=20:allf=t,format=yuv420p",
+                        "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-c:a", "aac", *extra, path], check=True, capture_output=True)
+        return path
+
+    def fit_size(self, video, **settings):
+        return self.invoke("video.encode.fit-size@1", "video", video, settings)
+
+    def test_fit_size_lands_under_the_target_and_keeps_length_and_sound(self):
+        video = self.fit_clip(size="1280x720")
+        self.assertGreater(os.path.getsize(video), 2_000_000)
+        out = self.fit_size(video, target_mb=2)["result"]["outputs"]["video"]
+        self.assertLessEqual(os.path.getsize(out["path"]), 2_000_000)
+        self.assertGreater(os.path.getsize(out["path"]), 1_500_000)
+        self.assertAlmostEqual(out["props"]["duration"], 6, delta=0.2)
+        self.assertTrue(out["props"]["has_audio"])
+
+    def test_fit_size_makes_the_picture_smaller_unless_told_not_to(self):
+        video = self.fit_clip(size="1280x720")
+        small = self.fit_size(video, target_mb=0.4)["result"]["outputs"]["video"]["props"]
+        self.assertTrue(small["resized"])
+        self.assertLess(small["height"], 720)
+        kept = self.fit_size(video, target_mb=1.5, resize="keep")["result"]["outputs"]["video"]["props"]
+        self.assertEqual((kept["width"], kept["height"], kept["resized"]), (1280, 720, False))
+        self.assertLessEqual(kept["size_bytes"], 1_500_000)
+
+    def test_fit_size_can_remove_the_sound(self):
+        out = self.fit_size(self.fit_clip(), target_mb=0.5, sound="remove")["result"]["outputs"]["video"]
+        self.assertFalse(out["props"]["has_audio"])
+        self.assertLessEqual(out["props"]["size_bytes"], 500_000)
+
+    def test_fit_size_hands_back_a_file_that_already_fits_unchanged(self):
+        video = self.fit_clip("fits.mp4")
+        out = self.fit_size(video, target_mb=50)["result"]["outputs"]["video"]
+        self.assertTrue(out["props"]["unchanged"])
+        self.assertTrue(filecmp.cmp(video, out["path"], shallow=False))
+
+    def test_fit_size_converts_a_small_file_of_another_kind_and_trims_an_odd_side(self):
+        path = os.path.join(self.tmp, "odd.mkv")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=161x121:rate=15:duration=1,format=yuv444p", "-c:v", "ffv1", path],
+                       check=True, capture_output=True)
+        props = self.fit_size(path, target_mb=5)["result"]["outputs"]["video"]["props"]
+        self.assertEqual((props["width"], props["height"], props["unchanged"]), (160, 120, False))
+        self.assertLessEqual(props["size_bytes"], 5_000_000)
+
+    def test_fit_size_keeps_sound_that_starts_late_in_its_place(self):
+        path = os.path.join(self.tmp, "late.mkv")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4",
+                        "-itsoffset", "2", "-f", "lavfi", "-i", "sine=duration=2",
+                        "-c:v", "libx264", "-crf", "5", "-c:a", "aac", path], check=True, capture_output=True)
+        out = self.fit_size(path, target_mb=0.3)["result"]["outputs"]["video"]["path"]
+        heard = subprocess.run([FFMPEG, "-hide_banner", "-i", out, "-af", "silencedetect=noise=-50dB:d=0.5",
+                                "-f", "null", "-"], capture_output=True, text=True).stderr
+        self.assertAlmostEqual(float(re.search(r"silence_end: ([\d.]+)", heard)[1]), 2, delta=0.2)
+
+    def test_fit_size_refuses_a_target_that_is_too_small_and_names_one_that_works(self):
+        video = self.fit_clip()
+        res = self.fit_size(video, target_mb=0.01)
+        self.assertEqual(res["error"]["data"]["code"], "video.target-too-small", res)
+        smallest = float(re.search(r"at least ([\d.]+) MB", res["error"]["data"]["fix"])[1])
+        self.assertIn("result", self.fit_size(video, target_mb=smallest))
 
     def test_slideshow_shows_each_picture_for_the_given_seconds(self):
         pictures = [self.still("red.png", "red"), self.still("lime.png", "lime"), self.still("blue.png", "blue")]
