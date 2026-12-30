@@ -107,7 +107,7 @@ def _faces(root):
 
 def draw(path, font, settings, out_dir):
     text = _source(path)
-    with tempfile.TemporaryDirectory(prefix="diagram-") as folder:
+    with tempfile.TemporaryDirectory(prefix="diagram-", dir=out_dir) as folder:
         root = _run(text, settings, font, folder)
     if any(not (image.get("href") or image.get("{http://www.w3.org/1999/xlink}href") or "").startswith("data:") for image in root.iter(SVG + "image")):
         raise Stop("text.picture", "the diagram has an icon or picture from another place", "remove the icon; nothing is downloaded while drawing")

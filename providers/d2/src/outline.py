@@ -34,8 +34,9 @@ class Face:
 
     def shape(self, text):
         """[(glyph name, x, y)] and the width, in font units."""
+        text = unicodedata.normalize("NFC", text)
         for letter in text:
-            if ord(letter) not in self.letters and unicodedata.category(letter) not in ("Cf", "Cc", "Zs", "Mn"):
+            if ord(letter) not in self.letters and unicodedata.category(letter) not in ("Cf", "Cc", "Zs"):
                 raise MissingLetter(letter)
         placed, at = [], 0
         for part, leftwards in in_visual_order(text):

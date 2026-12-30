@@ -8,6 +8,13 @@ upstream:
   version: "0.12.1"
   license: MPL-2.0
   forms: [cli, library]
+  also:
+    - repo: https://github.com/fonttools/fonttools
+      version: "4.69.1"
+      license: MIT
+    - repo: https://github.com/harfbuzz/uharfbuzz
+      version: "0.57.0"
+      license: Apache-2.0
 integration: cli
 
 runtime:

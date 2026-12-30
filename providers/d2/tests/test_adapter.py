@@ -135,6 +135,12 @@ class OutlineTests(Files):
     def order(self, text):
         return [(part, leftwards) for part, leftwards in outline.in_visual_order(text)]
 
+    def test_a_missing_combining_mark_is_reported(self):
+        with open(os.path.join(ROOT, "conformance", "fixtures", "font", "sample.ttf"), "rb") as f:
+            face = outline.Face(f.read())
+        with self.assertRaises(outline.MissingLetter):
+            face.shape("A\u0301")
+
     def test_text_order(self):
         self.assertEqual(self.order("Pay 1,200 (PKR)"), [("Pay 1,200 (PKR)", False)])
         self.assertEqual(self.order("رقم 1,200"), [("1,200", False), ("رقم ", True)])
