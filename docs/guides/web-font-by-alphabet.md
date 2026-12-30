@@ -26,5 +26,5 @@ and bytes each one has.
 - When you only need a few letters, for a logo or a headline, use
   `font.subset.characters`. It makes a single file.
 
-Fonts that forbid embedding are refused. Whether you may put a font on a
+Fonts that forbid embedding, or being cut into parts, are refused. Whether you may put a font on a
 website is decided by its licence, so check that first.

@@ -29,6 +29,7 @@ PARTS = (
     ("math", "2100-214F 2190-22FF 27C0-27EF 2900-2AFF 1D400-1D7FF"),
     ("symbols", "2000-206F 2300-27BF 2B00-2BFF 1F000-1FAFF"),
 )
+WIDTHS = {1: 50, 2: 62.5, 3: 75, 4: 87.5, 6: 112.5, 7: 125, 8: 150, 9: 200}      # narrow and wide fonts; 5 is normal
 CHUNK = 220         # Chinese, Japanese and Korean have too many characters for one file
 STAMP = (2020, 1, 1, 0, 0, 0)
 JOINERS = {0x20, 0x25CC, 0x200C, 0x200D}      # scripts that join or stack letters need these next to them
@@ -82,11 +83,29 @@ def _face(font):
         weight = f"{axes['wght'].minValue:g} {axes['wght'].maxValue:g}"
     if "wdth" in axes:
         lines["font-stretch"] = f"{axes['wdth'].minValue:g}% {axes['wdth'].maxValue:g}%"
+    elif os2 and os2.usWidthClass in WIDTHS:
+        lines["font-stretch"] = f"{WIDTHS[os2.usWidthClass]:g}%"
     italic = bool(os2 and os2.fsSelection & 1) or bool(font["head"].macStyle & 2)
     slope = "italic" if italic else "normal"
     if "slnt" in axes and axes["slnt"].minValue != axes["slnt"].maxValue:
         slope = f"oblique {-axes['slnt'].maxValue:g}deg {-axes['slnt'].minValue:g}deg"
     return {"font-style": slope, "font-weight": weight, **lines}
+
+
+def _allowed(font):
+    """Fonts say in a few bits what their maker permits. Splitting makes subsets, which is a permission of its own."""
+    bits = font["OS/2"].fsType if font.get("OS/2") else 0
+    if bits & 0x0002 and not bits & 0x000C:
+        raise ValueError("this font says it may not be embedded in web pages. Ask its maker for a web licence")
+    if bits & 0x0100:
+        raise ValueError("this font says it may not be cut into parts. Use the whole font, or ask its maker for a licence that allows it")
+    if bits & 0x0200:
+        raise ValueError("this font says that only its bitmaps may be embedded, not its outlines. Ask its maker for a web licence")
+
+
+def _quoted(name):
+    """A name as a string of a style sheet, which may also stand inside an HTML page, where </style> would end it."""
+    return '"' + "".join(c if c.isprintable() and c not in '"\\<>&' else f"\\{ord(c):x} " for c in name) + '"'
 
 
 def _cut(data, codes, whole):
@@ -106,8 +125,7 @@ def write(path, s, out_dir, characters, name_of):
     with open(path, "rb") as f:
         data = f.read()
     font = TTFont(io.BytesIO(data), recalcTimestamp=False)
-    if font.get("OS/2") and font["OS/2"].fsType & 0x0002 and not font["OS/2"].fsType & 0x000C:
-        raise ValueError("this font says it may not be embedded in web pages. Ask its maker for a web licence")
+    _allowed(font)
     whole = set(characters(font))
     if not whole:
         raise ValueError("the font shows no characters")
@@ -128,12 +146,12 @@ def write(path, s, out_dir, characters, name_of):
     style = "-italic" if face["font-style"] != "normal" else ""
     weight = "variable" if " " in face["font-weight"] else face["font-weight"]
     stem = re.sub(r"[^a-z0-9]+", "-", family.lower()).strip("-") or "font"
-    quoted = family.replace("\\", "\\\\").replace('"', '\\"')
+    quoted = _quoted(family)
     rules, files = [], {}
     for name, codes in parts:
         file = f"{stem}-{weight}{style}-{name}.woff2"
         files[file] = _cut(data, codes, whole)
-        lines = {"font-family": f'"{quoted}"', **face, "font-display": str(s.get("display", "swap")),
+        lines = {"font-family": quoted, **face, "font-display": str(s.get("display", "swap")),
                  "src": f'url("{base}{file}") format("woff2")', "unicode-range": ranges(codes)}
         rules.append(f"/* {name} */\n@font-face {{\n" + "".join(f"  {k}: {v};\n" for k, v in lines.items()) + "}\n")
         names.append({"part": name, "file": file, "characters": len(codes), "bytes": len(files[file])})
@@ -143,7 +161,7 @@ def write(path, s, out_dir, characters, name_of):
                        for name, codes in parts)
     local = css.replace(f'url("{base}', 'url("') if base else css
     page = (f'<!doctype html>\n<html lang="en"><meta charset="utf-8"><title>{html.escape(family)}</title>\n<style>\n{local}'
-            f'body{{font:24px "{quoted}",serif;margin:2rem;overflow-wrap:anywhere}}small{{display:block;font:12px sans-serif;color:#666}}\n</style>\n{sample}\n</html>\n')
+            f'body{{font:24px {quoted},serif;margin:2rem;overflow-wrap:anywhere}}small{{display:block;font:12px sans-serif;color:#666}}\n</style>\n{sample}\n</html>\n')
     out = os.path.join(out_dir, "web-font.zip")
     listing = json.dumps({"family": family, "parts": names}, indent=2, ensure_ascii=False)
     with zipfile.ZipFile(out, "w") as archive:

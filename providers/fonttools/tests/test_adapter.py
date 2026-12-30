@@ -284,6 +284,36 @@ class FontToolsTests(unittest.TestCase):
             names = {r.toUnicode() for r in font["name"].names if r.nameID in (1, 3, 4, 21, 25)}
         self.assertEqual(names, {"New", "New Bold", "New-Bold"})
 
+    def test_contours_of_control_points_alone_become_postscript_curves(self):
+        from fontTools.pens.areaPen import AreaPen
+        from fontTools.pens.boundsPen import BoundsPen
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+        path = os.path.join(self.tmp, "dots.ttf")
+        with TTFont(FONT) as font:
+            name = font.getBestCmap()[ord("o")]
+            pen = TTGlyphPen(None)
+            # TrueType lets a circle consist of the corners of a square around it.
+            pen.qCurveTo((100, 0), (100, 600), (700, 600), (700, 0), None)
+            pen.closePath()
+            pen.qCurveTo((300, 200), (500, 200), (500, 400), (300, 400), None)
+            pen.closePath()
+            font["glyf"][name] = pen.glyph()
+            font.save(path)
+        reply = self.invoke("font.convert.outlines@1", path, {"target": "otf"})
+        self.assertIn("result", reply, reply)
+        measured = []
+        for file in (path, reply["result"]["outputs"]["font"]["path"]):
+            with TTFont(file) as font:
+                glyphs, glyph = font.getGlyphSet(), font.getBestCmap()[ord("o")]
+                area, bounds = AreaPen(glyphs), BoundsPen(glyphs)
+                glyphs[glyph].draw(area)
+                glyphs[glyph].draw(bounds)
+                measured.append((abs(area.value), bounds.bounds))
+        self.assertAlmostEqual(measured[0][0], measured[1][0], delta=measured[0][0] * 0.01)
+        for was, now in zip(measured[0][1], measured[1][1]):
+            self.assertAlmostEqual(was, now, delta=2)
+
     def test_rename_reaches_the_names_inside_postscript_outlines(self):
         otf = self.invoke("font.convert.outlines@1", settings={"target": "otf"})["result"]["outputs"]["font"]["path"]
         for family, ps, full, inner in (
@@ -725,7 +755,7 @@ class WebRangeTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def font(self, codes, family="Test Sans", weight=400, embed=0, italic=False):
+    def font(self, codes, family="Test Sans", weight=400, embed=0, italic=False, width=5):
         path = os.path.join(self.tmp, "font.ttf")
         names = [".notdef", *(f"u{code:X}" for code in codes)]
         pen = TTGlyphPen(None)
@@ -740,7 +770,7 @@ class WebRangeTests(unittest.TestCase):
         builder.setupHorizontalMetrics({name: (600, 0) for name in names})
         builder.setupHorizontalHeader(ascent=800, descent=-200)
         builder.setupNameTable({"familyName": family, "styleName": "Regular"})
-        builder.setupOS2(usWeightClass=weight, fsType=embed, fsSelection=1 if italic else 64)
+        builder.setupOS2(usWeightClass=weight, usWidthClass=width, fsType=embed, fsSelection=1 if italic else 64)
         builder.setupPost()
         builder.save(path)
         return path
@@ -789,11 +819,33 @@ class WebRangeTests(unittest.TestCase):
         files, rules = self.split(self.font([65, 66], 'My "Best" Font', 700, italic=True), url="/fonts", display="optional")
         rule = rules["latin"]
         self.assertEqual((rule["font-family"], rule["font-weight"], rule["font-style"], rule["font-display"]),
-                         ('"My \\"Best\\" Font"', "700", "italic", "optional"))
+                         ('"My \\22 Best\\22  Font"', "700", "italic", "optional"))
         self.assertEqual(rule["src"], 'url("/fonts/my-best-font-700-italic-latin.woff2") format("woff2")')
         self.assertIn('url("my-best-font-700-italic-latin.woff2")', files["preview.html"].decode())       # opens from the folder
         self.assertEqual(rule["unicode-range"], "U+41-42")
         self.assertEqual(self.split(self.font([65]), family="Brand")[1]["latin"]["font-family"], '"Brand"')
+
+    def test_narrow_and_wide_fonts_say_so(self):
+        for width, wanted in ((1, "50%"), (3, "75%"), (4, "87.5%"), (5, None), (7, "125%"), (9, "200%")):
+            with self.subTest(width=width):
+                self.assertEqual(self.split(self.font([65], width=width))[1]["latin"].get("font-stretch"), wanted)
+
+    def test_what_the_maker_forbids_is_not_done(self):
+        for bits, words in ((0x0100, "may not be cut into parts"), (0x0108, "may not be cut into parts"), (0x0200, "only its bitmaps"),
+                            (0x0204, "only its bitmaps"), (0x0002, "may not be embedded")):
+            with self.subTest(bits=hex(bits)):
+                self.assertIn(words, self.split(self.font([65], embed=bits))[0])
+        for bits in (0, 0x0004, 0x0008):
+            self.assertIsNotNone(self.split(self.font([65], embed=bits))[1])
+
+    def test_a_family_name_cannot_leave_the_style_sheet(self):
+        name = 'A</style><script>alert("1")</script>&\\ é'
+        for files, rules in (self.split(self.font([65]), family=name), self.split(self.font([65], name))):
+            page, css = files["preview.html"].decode(), files["fonts.css"].decode()
+            self.assertEqual((page.count("</style>"), page.count("<script"), css.count("<")), (1, 0, 0))
+            written = rules["latin"]["font-family"]
+            self.assertEqual(re.sub(r"\\([0-9a-f]+) ", lambda m: chr(int(m[1], 16)), written[1:-1]), name)
+            self.assertIn(f"font:24px {written},serif", page)
 
     def test_large_alphabets_come_in_pieces_and_parts_can_be_chosen(self):
         path = self.font([65, 0x3B1, *range(0x4E00, 0x4E00 + 500)])
