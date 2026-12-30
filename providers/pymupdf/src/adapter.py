@@ -2088,6 +2088,12 @@ def image_to_cross_stitch(inp, s, out_dir):
     return cross_stitch.write(inp, s, out_dir)
 
 
+def pdf_trim_margins(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import margins
+    return margins.write(inp, s, out_dir)
+
+
 HANDLERS = {
     "image.convert.cross-stitch": image_to_cross_stitch,
     "image.convert.pdf": images_to_pdf,
@@ -2099,6 +2105,7 @@ HANDLERS = {
     "document.pdf.compare": pdf_compare,
     "document.pdf.preflight": pdf_preflight,
     "document.pdf.booklet": pdf_booklet,
+    "document.pdf.trim-margins": pdf_trim_margins,
     "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
@@ -2163,6 +2170,8 @@ def main():
                 fix = "use a PDF with files attached, each under its own plain file name"
             elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
+            elif capability == "document.pdf.trim-margins":
+                fix = "use a PDF that opens without a password, and write pages as in 1,3-5"
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
