@@ -104,6 +104,9 @@ FIRST = {
     "make a coloring page from a photo": "image.convert.coloring-page",
     "colouring page": "image.convert.coloring-page",
     "photo to coloring book page": "image.convert.coloring-page",
+    "branded qr code": "design.code.qr-branded",
+    "qr code in my brand colours": "design.code.qr-branded",
+    "make a qr code": "design.code.qr",
 }
 NEAR_THE_TOP = {
     "turn a 3D model into a paper model": "3d.format.papercraft",
@@ -116,6 +119,7 @@ NEAR_THE_TOP = {
     "8 page zine from one sheet": "document.pdf.mini-zine",
     "turn a photo into line art": "image.convert.coloring-page",
     "kids coloring sheet": "image.convert.coloring-page",
+    "qr code with my logo": "design.code.qr-branded",
 }
 NOT_BUILT = ("translate a pdf", "convert docx to pdf")
 
