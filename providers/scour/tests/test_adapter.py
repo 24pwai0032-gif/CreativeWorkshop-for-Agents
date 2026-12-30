@@ -795,6 +795,10 @@ class TestScourAdapter(unittest.TestCase):
                 ('viewBox="0 0 100 100"', '<rect x="20" y="30" width="60" height="0.5"/>', 0, "20 30 60 0.5", (60, 0.5)),
                 ('viewBox="0 0 100 100"', '<path d="M20 30H80" stroke="black" stroke-width="0.2"/>', 0,
                  "20 29.9 60 0.2", (60, 0.2)),
+                ('viewBox="0 0 11000 100"', '<rect x="20" y="30" width="10000" height="2"/>', 0,
+                 "20 30 10000 2", (10000, 2)),
+                ('viewBox="0 0 100 11000"', '<rect x="20" y="30" width="2" height="10000"/>', 0,
+                 "20 30 2 10000", (2, 10000)),
                 # A map in degrees: the numbers keep the digits that artwork of this size needs.
                 ('viewBox="-180 -90 360 180"', '<path d="M12.345678 45.678901l0.004 0 0 0.003z"/>', 0,
                  "12.345678 45.678901 0.004 0.003", (0.004, 0.003)),
