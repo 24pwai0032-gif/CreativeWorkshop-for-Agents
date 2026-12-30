@@ -8,7 +8,7 @@ outputs:
   vector: { type: Vector, primary: true, description: "the map, with its letters as outlines" }
 settings:
   region: { type: string, enum: [auto, world, africa, asia, europe, north-america, south-america, oceania, middle-east, south-asia, southeast-asia, usa, canada, brazil, india, china, australia, indonesia, russia, south-africa], default: auto, description: "auto takes the smallest map with all places of the table; a name of a country shows its states" }
-  column: { type: string, default: "", description: "heading of the column to colour by; empty takes the first one after the names" }
+  column: { type: string, default: "", description: "heading of the column to colour by; empty takes the first one after the names, or before them if there is none after" }
   title: { type: string, default: "" }
   note: { type: string, default: "", description: "small words under the map, such as the source of the numbers" }
   labels: { type: string, enum: [none, names, values, both], default: none, description: "write on the places that have room" }

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -152,6 +153,62 @@ class MapTests(Files):
         self.assertEqual(len(draw.limits([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000000], "auto", 5)), 4)
         self.assertEqual(draw.limits([3, 3], "auto", 5), [])
         self.stops("setting.invalid", "France,1\nSpain,2", breaks="few")
+
+    def legend(self, content, **settings):
+        """(fills of the places, {colour in the legend: its words})"""
+        words, write = {}, draw.Map.legend
+
+        def heard(picture, legend, y, gaps):
+            words.update(legend)
+            return write(picture, legend, y, gaps)
+
+        with mock.patch.object(draw.Map, "legend", heard):
+            fills, root, _ = self.draw(content, **settings)
+        self.assertLessEqual(set(words), {rect.get("fill") for rect in root.iter(SVG + "rect")})
+        return {name.split(":")[0]: fill for name, fill in fills.items() if fill in words}, words
+
+    def test_close_numbers_keep_their_colours(self):
+        names = "France Spain Italy Poland Sweden Norway".split()
+        for numbers in ([1000, 1001, 1002, 1003, 1004, 1005], [0.0010, 0.0011, 0.0012, 0.0013, 0.0014, 0.0015], [5000000, 5000001, 5000002, 5000003, 5000004, 5000005], [0, 0, 0, 0, 0, 9]):
+            for breaks in ("auto", "even"):
+                with self.subTest(numbers, breaks=breaks):
+                    fills, words = self.legend("".join(f"{name},{n:.4f}\n" for name, n in zip(names, numbers)), breaks=breaks)
+                    self.assertEqual(len(set(words.values())), len(words))
+                    self.assertGreaterEqual(len(set(fills.values())), min(4, len(set(numbers))))
+                    for name, n in zip(names, numbers):
+                        self.assertTrue(self.holds(words[fills[name]], n), (n, words[fills[name]]))
+
+    @staticmethod
+    def holds(words, n):
+        """Whether the words of the legend are true for a number."""
+        found = [float(part.rstrip("M").replace(",", "")) * (1e6 if part.endswith("M") else 1) for part in re.findall(r"[\d.,]+M?", words)]
+        if words.startswith("under"):
+            return n < found[0]
+        if words.endswith("more"):
+            return n >= found[0]
+        return found[0] <= n < found[1] if len(found) > 1 else abs(n - found[0]) < 1e-9
+
+    def test_no_line_is_lost_as_a_heading(self):
+        for content in ("Frnace,West\nJapan,East", "Frnace,5\nJapan,6", "Frnace,n/a\nJapan,6", "Frnace,2000\nJapan,2001"):
+            with self.subTest(content):
+                self.assertIn("is it France?", self.stops("map.unknown-place", content))
+                self.assertEqual(self.draw(content, unknown="skip")[2]["left_out"], ["Frnace"])
+        self.assertIn("call its first cell country", self._fix("Zzyzx,West\nJapan,East"))
+        for content in ("Country,Side\nJapan,East", "Country Name,2020\nJapan,5", "Where,Sales\nJapan,5", "\u00dclke,Dil\nJapan,x", "\u0645\u0644\u06a9,\u0632\u0628\u0627\u0646\nJapan,x"):
+            with self.subTest(content):
+                self.assertNotIn("left_out", self.draw(content)[2])
+        self.assertNotIn("left_out", self.draw("Where,Side\nJapan,East", column="side")[2])
+
+    def test_the_first_column_after_the_names(self):
+        fills = self.draw("Owner,Country,Sales\nOlivia,France,15\nDaniel,Japan,20\n")[0]
+        self.assertIn("France: 15", fills)
+        self.assertIn("Japan: 20", fills)
+        self.assertIn("France: 5", self.draw("x,country,code\n5,France,FR\n6,Spain,ES\n")[0])
+
+    def test_numbers_keep_their_size(self):
+        self.stops("table.mixed-numbers", "country;x\nFrance;1.20\nSpain;2,30")
+        self.assertEqual(self.draw("country;x\nFrance;1,250\nSpain;2,000")[2]["number_to_check"], "1,250 was read as 1.25")
+        self.assertIn("Pakistan: 240", self.draw("PK,240\nIN,1400\n")[0])
 
     def test_labels(self):
         with open(SCORES, encoding="utf-8") as f:

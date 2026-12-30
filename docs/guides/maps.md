@@ -18,6 +18,9 @@ bin/cw run vector.render.raster map.svg -o map.png
 
 - **Places:** names or ISO codes. Names work in English and in many other languages, such as `Deutschland`, `پاکستان` or `日本`, and so do
   the spellings of the World Bank, such as `Korea, Rep.`.
+- **Heading:** the first line is the heading if its first cell says `country`, `state` or the like, or if it has words above a column of numbers.
+  If it could also be a misspelled place, it counts as one, so that no line is lost.
+- **Numbers:** `1,234.5` and `1.234,5` both work. A column with `1.20` and `2,30` stops with an error, because one of them would be wrong.
 - **Names alone:** a list of countries without a second column marks them, for example the ones you have visited.
 - **Words:** a column of words, such as languages, gets one colour for each word and a legend. Up to 8, or as many as you give in `colors`.
 - **Maps:** the world, continents, the Middle East, South Asia and Southeast Asia, and the states of the USA, Canada, Brazil, India, China,

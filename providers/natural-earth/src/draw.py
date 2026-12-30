@@ -1,19 +1,22 @@
 """Colour the countries or states of a map by the numbers or words of a table."""
+import bisect
 import math
 import os
 import re
+import unicodedata
 from xml.sax.saxutils import escape, quoteattr
 
 import geometry
 import places
 from letters import Writer
 from stop import Stop
-from table import comma_is_decimal, number, rows_of, sign_of
+from table import EMPTY, NUMBER, decimal_comma, number, rows_of, sign_of
 
 THEMES = {"light": {"paper": "#ffffff", "ink": "#191919", "soft": "#5f6368", "land": "#e9ebee", "low": "#b5d2f3", "high": "#0b3a75", "middle": "#eeeeee", "minus": "#8f2d0a"},
           "dark": {"paper": "#17191c", "ink": "#efefef", "soft": "#a9adb3", "land": "#3a3f46", "low": "#1d4472", "high": "#c4e0ff", "middle": "#5b5f66", "minus": "#ffb48f"}}
 WORDS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-HEADINGS = {"country", "countries", "land", "pays", "pais", "state", "states", "name", "place"}
+HEADINGS = set("country countries nation nations land lander pays pais paises paese paesi ulke negara kraj страна країна χωρα ملک دولة بلد देश 国 国家 國家 国名 국가 나라 "
+               "state states province provinces region regions territory area entity economy location geo geography place places name names code iso iso2 iso3".split())
 NAMES = {"usa": "the United States", "middle-east": "the Middle East", "world": "the world"}
 
 
@@ -33,14 +36,19 @@ def _light(colour):
     return sum(int(colour[i:i + 2], 16) * weight for i, weight in ((1, 0.299), (3, 0.587), (5, 0.114))) > 140
 
 
-def said(value, unit):
-    """1234567 as 1.23M"""
-    size, tail = abs(value), ""
-    for limit, letters in ((1e12, "T"), (1e9, "B"), (1e6, "M")):
-        if size >= limit:
-            size, tail = size / limit, letters
+def said(value, unit, step=0):
+    """1234567 as 1.23M, or with more digits when a neighbour is only a step away."""
+    for limit, tail in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1, "")):
+        size = abs(value) / limit
+        if size < 1 and limit > 1:
+            continue
+        places = 0 if size >= 1000 or size == round(size) else 2 - math.floor(math.log10(size))
+        while step and places < 15 and abs(round(size, places) - size) * limit > step / 20:
+            places += 1
+        if places <= 3 or limit == 1:           # 1,234,001 and not 1.234001M
             break
-    text = f"{size:,.0f}" if size >= 1000 or size == round(size) else f"{size:.3g}"
+    text = f"{size:,.{places}f}"
+    text = text.rstrip("0").rstrip(".") if "." in text else text
     text = f"−{text}{tail}" if value < 0 else text + tail
     if unit and unit in "$€£¥₹₩₽₺₨":
         return text.replace("−", "−" + unit, 1) if value < 0 else unit + text
@@ -73,17 +81,21 @@ class Data:
             raise Stop("map.no-places", "no column has names of countries" + ("" if region == "auto" else f" or states for {region}"),
                        "write the name or the code of a country or state on each line, such as: France,68")
         self.members = lists[self.kind]
-        head = rows[0] if _is_heading(rows[0], column, self.names) else None
+        wanted = str(settings.get("column", "")).strip()
+        head = rows[0] if _is_heading(rows, column, self.names, wanted) else None
         body = rows[1:] if head else rows
         self.values, self.heading, self.unit, self.words = {}, "", "", False
-        cells = self._column(head, body, column, str(settings.get("column", "")).strip())
-        comma = comma_is_decimal([cell for row in rows for cell in row], separator)
+        cells = self._column(head, body, column, wanted)
+        self.unsure = ""                        # a number that could be read in two ways, and how it was read
         if cells:
+            shaped = sum(bool(NUMBER.match(cell)) for cell in cells) > sum(cell.lower() not in EMPTY for cell in cells) / 2
+            comma, unsure = decimal_comma(cells if shaped else [], [cell for row in rows for cell in row], separator, self.heading)
             try:
                 read = [number(cell, comma) for cell in cells]
                 if not any(value is not None for value in read):
                     raise Stop("table.no-values", f"the column {self.heading!r} is empty", "choose another one with column")
                 self.unit = sign_of(cells)
+                self.unsure = f"{unsure} was read as {number(unsure, comma):.15g}" if unsure else ""
             except ValueError as exc:
                 numbers = [cell for cell in cells if _is_number(cell, comma)]
                 if len(numbers) > len(cells) / 2:
@@ -106,7 +118,8 @@ class Data:
             hints = [(name, places.near(name, self.names)) for name in self.unknown]
             listed = ", ".join(f"{name!r}" + (f" (is it {hint}?)" if hint else "") for name, hint in hints[:6])
             raise Stop("map.unknown-place", f"these are not on the map: {listed}" + (f" and {len(hints) - 6} more" if len(hints) > 6 else ""),
-                       "correct the names, or leave them out with unknown: skip")
+                       "correct the names, or leave them out with unknown: skip"
+                       + (". If the first line is the heading, call its first cell country" if not head and rows[0][column] in self.unknown else ""))
         if not self.values:
             raise Stop("table.no-values", "no place in the table has a value", "check the column with the values")
 
@@ -118,7 +131,8 @@ class Data:
                 raise Stop("setting.invalid", f"there is no column {wanted!r}", "columns in this table: " + ", ".join(filter(None, head or ["none have a heading"])))
         else:
             # Another name or code of the place, as in many downloads, is not a value.
-            at = next((i for i in range(len(body[0]) if body else 0) if i != taken and any(row[i] for row in body)
+            order = [*range(taken + 1, len(body[0])), *range(taken)] if body else []
+            at = next((i for i in order if any(row[i] for row in body)
                        and sum(places.plain(row[i]) in self.names for row in body) < max(1, len(body) / 2)), None)
             if at is None:
                 return None
@@ -126,14 +140,31 @@ class Data:
         return [row[at] for row in body]
 
 
-def _is_heading(row, column, names):
-    """A first line without a known place is the heading, unless it looks like a line with a misspelled one."""
-    if places.plain(row[column]) in names:
+def _is_heading(rows, column, names, wanted):
+    """Whether the first line is the heading. If it could also be a line with a misspelled place, it is not, so that no line is lost."""
+    first = rows[0]
+    if places.plain(first[column]) in names:
         return False
-    others = [cell for i, cell in enumerate(row) if i != column and cell]
-    if any(_is_number(cell, False) and not re.fullmatch(r"(1[89]|20)\d\d", cell) for cell in others):
+    others = [i for i, cell in enumerate(first) if i != column and cell]
+    if wanted and any(first[i].casefold() == wanted.casefold() for i in others):
+        return True
+    if any(NUMBER.match(first[i]) and not re.fullmatch(r"(1[89]|20)\d\d", first[i]) for i in others):
         return False
-    return bool(others) or places.plain(row[column]) in HEADINGS or not places.near(row[column], names)
+    if not first[column] or HEADINGS.intersection(re.split(r"[\W_]+", _bare(first[column]))):
+        return True
+    if places.near(first[column], names):
+        return False
+    # Words above a column of numbers are a heading.
+    for i in others:
+        below = [row[i] for row in rows[1:] if row[i].lower() not in EMPTY]
+        if first[i].lower() not in EMPTY and not NUMBER.match(first[i]) and below and sum(bool(NUMBER.match(cell)) for cell in below) > len(below) / 2:
+            return True
+    return False
+
+
+def _bare(words):
+    """Small letters without accents."""
+    return "".join(c for c in unicodedata.normalize("NFD", words.casefold()) if not unicodedata.combining(c))
 
 
 def _is_number(cell, comma):
@@ -148,7 +179,18 @@ def _nice(value, spread):
     if not value or not spread:
         return value
     step = 10 ** math.floor(math.log10(spread))
-    return round(value / step * 2) / 2 * step
+    return float(f"{round(value / step * 2) / 2 * step:.12g}")
+
+
+def _parting(value, ranked, slack):
+    """A round number near this one that leaves nearly as many of the ranked numbers below."""
+    below, near = bisect.bisect_left(ranked, value), abs(value) / 4
+    for _ in range(14):
+        found = _nice(value, near)
+        if abs(bisect.bisect_left(ranked, found) - below) <= slack:
+            return found
+        near /= 10
+    return value
 
 
 def limits(values, wanted, steps):
@@ -168,11 +210,13 @@ def limits(values, wanted, steps):
         found = {_nice(value, near) for value in exact}
     else:                                       # as many places in each colour, so that one giant does not hide all differences
         ranked = sorted(values)
+        if ranked[(len(ranked) - 1) // steps] == ranked[(len(ranked) - 1) * (steps - 1) // steps]:
+            ranked = sorted(set(values))        # most are the same, such as zero
         found = set()
         for i in range(1, steps):
             at = (len(ranked) - 1) * i / steps
             value = ranked[int(at)] + (ranked[min(int(at) + 1, len(ranked) - 1)] - ranked[int(at)]) * (at % 1)
-            found.add(_nice(value, abs(value) / 4 if value else 0))
+            found.add(_parting(value, ranked, len(ranked) / steps / 4))
     if low < 0 < high:
         near = min(found, key=abs, default=None)
         if len(found) > 1 or near is None:
@@ -244,10 +288,13 @@ class Map:
         filled = {place: scale[sum(value >= cut for cut in cuts)] for place, value in values.items()}
         unit = str(self.settings.get("unit", "")).strip() or self.data.unit
         if not cuts:
-            return filled, [(scale[0], said(shown[0], unit))]
+            return filled, [(scale[0], said(shown[0], unit) if len(single) == 1 else f"{self.value_said(single[0])} to {self.value_said(single[-1])}")]
+        marks = single if exact else sorted({single[0], *cuts, single[-1]})
+        step = min(b - a for a, b in zip(marks, marks[1:]))
         if exact:
-            return filled, [(colour, said(value, unit)) for colour, value in zip(scale, single)]
-        names = ["under " + said(cuts[0], unit)] + [f"{said(a, unit)} to {said(b, unit)}" for a, b in zip(cuts, cuts[1:])] + [said(cuts[-1], unit) + " and more"]
+            return filled, [(colour, said(value, unit, step)) for colour, value in zip(scale, single)]
+        edges = [said(cut, unit, step) for cut in cuts]
+        names = ["under " + edges[0]] + [f"{a} to {b}" for a, b in zip(edges, edges[1:])] + [edges[-1] + " and more"]
         return filled, list(zip(scale, names))
 
     def region(self):
@@ -368,7 +415,12 @@ class Map:
         value = self.data.values[place]
         if value is True:
             return ""
-        return value if self.data.words else said(value, str(self.settings.get("unit", "")).strip() or self.data.unit)
+        return value if self.data.words else self.value_said(value)
+
+    def value_said(self, value):
+        """With enough digits to see a hundredth of the difference between the smallest and the largest number."""
+        values = self.data.values.values()
+        return said(value, str(self.settings.get("unit", "")).strip() or self.data.unit, (max(values) - min(values)) / 5)
 
     def names(self, shapes, filled, x0, y0, across, down):
         """Write on the places that have room, largest first. Says how many had none."""
@@ -416,6 +468,8 @@ def write(table, font, settings, out_dir):
     props = {"format": "svg", "width": width, "height": height, "region": name, "places": len(picture.shown)}
     if data.unknown:
         props["left_out"] = data.unknown
+    if data.unsure:
+        props["number_to_check"] = data.unsure
     if hidden:
         props["without_label"] = hidden
     return {"vector": {"path": out, "format": "svg", "props": props}}
