@@ -48,6 +48,7 @@ bindings:
   - image.adjust.levels@1
   - image.adjust.threshold@1
   - image.adjust.tint@1
+  - image.adjust.duotone@1
   - image.adjust.white-balance@1
   - image.filter.blur@1
   - image.restore.lens-correction@1
