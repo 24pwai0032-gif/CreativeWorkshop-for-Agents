@@ -29,6 +29,7 @@ import font_changes  # noqa: E402
 import icon_font  # noqa: E402
 import inspect_kerning  # noqa: E402
 import web_ranges  # noqa: E402
+import path_simplify  # noqa: E402
 
 PROVIDER = "fonttools"
 
@@ -713,6 +714,9 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap == "vector.convert.icon-font":
         return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
+    if cap == "vector.path.simplify":
+        inputs = params["inputs"]
+        return {"outputs": path_simplify.write(inputs["vector"]["path"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     inputs = params["inputs"]
@@ -727,7 +731,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": fontTools.__version__,
-            "bindings": [f"{k}@1" for k in [*HANDLERS, "vector.convert.icon-font"]]}
+            "bindings": [f"{k}@1" for k in [*HANDLERS, "vector.convert.icon-font", "vector.path.simplify"]]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}

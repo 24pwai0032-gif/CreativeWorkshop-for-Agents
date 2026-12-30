@@ -73,6 +73,7 @@ bindings:
   - font.subset.characters@1
   - font.subset.web-ranges@1
   - vector.convert.icon-font@1
+  - vector.path.simplify@1
 
 version: 0.5.0
 status: experimental
