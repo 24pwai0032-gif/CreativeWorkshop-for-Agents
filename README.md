@@ -242,6 +242,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/RapidAI"><img src="https://github.com/RapidAI.png?size=52" width="26" height="26" alt="RapidAI" title="RapidAI: RapidOCR · powers 2 utilities"></a>
 <a href="https://github.com/rastikerdar"><img src="https://github.com/rastikerdar.png?size=52" width="26" height="26" alt="rastikerdar" title="rastikerdar: vazirmatn · powers 2 utilities"></a>
 <a href="https://github.com/Rikorose"><img src="https://github.com/Rikorose.png?size=52" width="26" height="26" alt="Rikorose" title="Rikorose: DeepFilterNet · powers 1 utility"></a>
+<a href="https://github.com/rism-digital"><img src="https://github.com/rism-digital.png?size=52" width="26" height="26" alt="rism-digital" title="rism-digital: verovio · powers 1 utility"></a>
 <a href="https://github.com/rosettatype"><img src="https://github.com/rosettatype.png?size=52" width="26" height="26" alt="rosettatype" title="rosettatype: hyperglot · powers 1 utility"></a>
 <a href="https://github.com/rtmigo"><img src="https://github.com/rtmigo.png?size=52" width="26" height="26" alt="rtmigo" title="rtmigo: img2texture · powers 1 utility"></a>
 <a href="https://github.com/RxLaboratory"><img src="https://github.com/RxLaboratory.png?size=52" width="26" height="26" alt="RxLaboratory" title="RxLaboratory: Duik · powers 1 utility"></a>
@@ -262,7 +263,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/zxing-cpp"><img src="https://github.com/zxing-cpp.png?size=52" width="26" height="26" alt="zxing-cpp" title="zxing-cpp: zxing-cpp · powers 1 utility"></a>
 </p>
 
-<sub>72 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
+<sub>73 pioneers · who built what: [PIONEERS.md](PIONEERS.md)</sub>
 <!-- pioneers:end -->
 
 ## License
