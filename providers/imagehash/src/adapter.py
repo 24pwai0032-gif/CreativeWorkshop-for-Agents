@@ -1,9 +1,11 @@
 """ImageHash provider: speaks provider-protocol@1 for perceptual image hashing."""
 import hashlib
 import json
+import math
 import os
 import sys
 import zipfile
+from array import array
 
 import imagehash
 from PIL import Image, ImageChops, ImageOps, ImageStat
@@ -16,8 +18,20 @@ PROVIDER = "imagehash"
 
 
 def _to_8bit(image):
-    """Scale 16-bit grays to 8-bit; Pillow's own convert() clips them to white."""
-    if not image.mode.startswith("I;16"):
+    """Scale deep grays to 8-bit; Pillow's own convert() clips them, and every such picture hashes alike."""
+    if image.mode == "F":
+        low, high = image.getextrema()
+        # The extrema skip values that are not a number; one of those spoils the sum.
+        if not (math.isfinite(sum(array("f", image.tobytes()))) and low >= -0.125 and high <= 2.0):
+            raise ValueError("this picture's float values are not all between -0.125 and 2: 0 is black and 1 is "
+                             "white. Save it with values from 0 to 1, or as a 16-bit TIFF")
+        return image.point(lambda value: value * 255 + 0.5).convert("L")       # the conversion clips
+    if image.mode == "I":
+        low, high = image.getextrema()
+        if low < 0 or high > 65535:
+            raise ValueError("this picture has whole-number values outside 0 to 65535, so it cannot be read as a "
+                             "16-bit gray. Save it as an unsigned 16-bit TIFF")
+    elif not image.mode.startswith("I;16"):
         return image
     samples = image.convert("I")
     transparent = samples.info.pop("transparency", None)
@@ -39,11 +53,23 @@ def _visible_image(im, flatten=True):
     return im
 
 
+def _refuse_sequence(im):
+    """Hashes describe one still picture, so do not pass off the first frame of a sequence as the whole file."""
+    frames = getattr(im, "n_frames", 1)
+    # Phone and camera photos (MPO) keep a preview or depth map as a second picture; viewers show the first one.
+    if frames <= 1 or im.format == "MPO":
+        return
+    kind = "pages" if im.format == "TIFF" else "frames"
+    raise ValueError(f"this file has {frames} {kind}, and a perceptual hash describes one still picture. "
+                     "Use a single frame or page, for example one frame saved from the animation")
+
+
 def perceptual_hash(inp, s, out_dir):
     size = int(s.get("hash_size", 8))
     if size not in (4, 8, 16, 32):
         raise ValueError("hash_size must be 4, 8, 16 or 32 for wavelet hashing")
     with Image.open(inp) as im:
+        _refuse_sequence(im)
         im = _visible_image(im)
         data = {
             "hash_size": size,

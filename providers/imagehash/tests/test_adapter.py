@@ -114,6 +114,34 @@ class ImageHashTests(unittest.TestCase):
         for key in ("phash", "dhash", "ahash", "whash"):
             self.assertEqual(len(res["props"][key]), 16)
 
+    def hashes_of(self, image, name):
+        path = os.path.join(self.tmp, name)
+        image.save(path)
+        return self.call({"method": "invoke", "params": {
+            "capability": "image.analyze.perceptual-hash@1", "settings": {},
+            "inputs": {"image": {"path": path}}, "output_dir": self.tmp,
+        }})[0]
+
+    def test_32_bit_grays_hash_like_their_8_bit_copy(self):
+        with Image.open(IMG) as source:
+            gray = source.convert("L")
+        wanted = self.hashes_of(gray, "g8.png")["result"]["outputs"]["hashes"]["props"]
+        whole = gray.convert("I").point(lambda value: value * 257)
+        decimal = gray.convert("F").point(lambda value: value * (1 / 255))
+        for name, image in (("whole.tif", whole), ("float.tif", decimal)):
+            with self.subTest(name):
+                got = self.hashes_of(image, name)["result"]["outputs"]["hashes"]["props"]
+                for key in ("phash", "dhash", "ahash", "whash"):
+                    differing = (int(got[key], 16) ^ int(wanted[key], 16)).bit_count()
+                    self.assertLessEqual(differing, 2, key)        # rounding can tip a bit
+
+    def test_32_bit_values_without_a_known_brightness_are_refused(self):
+        for mode, value, note in (("I", 70000, "0 to 65535"), ("I", -1, "0 to 65535"),
+                                  ("F", 255.0, "0 is black"), ("F", float("nan"), "0 is black")):
+            with self.subTest(mode=mode, value=value):
+                reply = self.hashes_of(Image.new(mode, (40, 30), value), "odd.tif")
+                self.assertIn(note, reply.get("error", {}).get("message", ""))
+
     def test_transparent_images_hash_their_visible_shape(self):
         hashes = []
         for name, box in (("left", (4, 4, 28, 28)), ("right", (36, 36, 60, 60))):
@@ -161,6 +189,42 @@ class ImageHashTests(unittest.TestCase):
         keyed.paste(Image.new("I;16", (128, 256), 1), (0, 0))
         holed.paste((0, 0), (0, 0, 128, 256))
         self.assertEqual(hashes(keyed, transparency=1), hashes(holed))
+
+    def hash_reply(self, path):
+        return self.call({"method": "invoke", "params": {
+            "capability": "image.analyze.perceptual-hash@1", "settings": {},
+            "inputs": {"image": {"path": path}}, "output_dir": self.tmp,
+        }})[0]
+
+    def test_sequences_are_not_hashed_as_their_first_frame(self):
+        first = Image.new("RGB", (20, 20), "white")
+        second = Image.new("RGB", (20, 20), "black")
+        still = os.path.join(self.tmp, "still.gif")
+        first.save(still)
+        self.assertNotIn("error", self.hash_reply(still))
+        for name, fmt, kind in (("sequence.gif", "GIF", "frames"), ("sequence.webp", "WEBP", "frames"),
+                                ("anim.png", "PNG", "frames"), ("pages.tiff", "TIFF", "pages")):
+            with self.subTest(name=name):
+                path = os.path.join(self.tmp, name)
+                first.save(path, fmt, save_all=True, append_images=[second])
+                reply = self.hash_reply(path)
+                self.assertIn("error", reply)
+                self.assertIn(f"2 {kind}", reply["error"]["message"])
+                self.assertIn("single frame or page", reply["error"]["message"])
+
+    def test_phone_photo_with_a_second_picture_hashes_like_the_photo(self):
+        photo = Image.linear_gradient("L").convert("RGB").rotate(90)
+        plain, phone = os.path.join(self.tmp, "plain.jpg"), os.path.join(self.tmp, "phone.jpg")
+        photo.save(phone, "MPO", save_all=True, append_images=[Image.new("RGB", (10, 10), "black")])
+        with Image.open(phone) as im:
+            self.assertEqual((im.format, im.n_frames), ("MPO", 2))
+            im.seek(0)
+            im.save(plain, "JPEG", quality=95)       # the picture viewers show, saved on its own
+        replies = [self.hash_reply(path) for path in (plain, phone)]
+        for reply in replies:
+            self.assertNotIn("error", reply)
+        first, second = (reply["result"]["outputs"]["hashes"]["props"] for reply in replies)
+        self.assertEqual(first, second)
 
     def test_invalid_wavelet_grid_lists_supported_sizes(self):
         res = self.call({"method": "invoke", "params": {
