@@ -313,6 +313,23 @@ def twin_takes(path, settings, out_dir, second):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
+def long_exposure_photo(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import long_exposure
+    import surface
+    try:
+        return {"image": long_exposure.expose(path, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except long_exposure.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "choose a part where the camera stays on one view with 'start' and 'end', or turn 'steady' "
+                            "off for a video from a tripod") from exc
+    except ValueError as exc:
+        raise ProviderError("input.invalid", str(exc), "give times in seconds within the length of the video") from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -354,6 +371,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.effects.motion-blur": ("video", add_motion_blur),
             "video.composite.twin-takes": ("video", twin_takes),
+            "video.frames.long-exposure": ("video", long_exposure_photo),
             "video.generate.blocking": ("plan", preview),
             "video.restore.lock-background": ("video", lock_background),
             "video.restore.remove-object": ("video", remove_object),
