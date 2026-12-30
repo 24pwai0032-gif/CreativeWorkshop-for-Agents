@@ -1156,5 +1156,274 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("font.instance.static", self.combine(latin, variable))
 
 
+
+class KerningInspectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cw-font-kern-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _build_font(self, name, chars, *, fea=None, legacy_kern=None, flavor=None):
+        glyph_names = [".notdef"]
+        cmap = {}
+        for ch in chars:
+            gname = ch if (ch.isascii() and ch.isalpha()) else f"g{ord(ch):04X}"
+            if gname not in glyph_names:
+                glyph_names.append(gname)
+            cmap[ord(ch)] = gname
+
+        fb = FontBuilder(1000, isTTF=True)
+        fb.setupGlyphOrder(glyph_names)
+        fb.setupCharacterMap(cmap)
+        glyphs = {}
+        for gname in glyph_names:
+            pen = TTGlyphPen(None)
+            if gname != ".notdef":
+                pen.moveTo((50, 0))
+                pen.lineTo((50, 700))
+                pen.lineTo((550, 700))
+                pen.lineTo((550, 0))
+                pen.closePath()
+            glyphs[gname] = pen.glyph()
+        fb.setupGlyf(glyphs)
+        fb.setupHorizontalMetrics({g: (600, 50) for g in glyph_names})
+        fb.setupHorizontalHeader(ascent=800, descent=-200)
+        fb.setupNameTable({"familyName": name, "styleName": "Regular"})
+        fb.setupOS2()
+        fb.setupPost()
+        font = fb.font
+        if fea:
+            addOpenTypeFeaturesFromString(font, fea)
+        if legacy_kern:
+            kern_table = newTable("kern")
+            kern_table.version = 0
+            sub = KernTable_format_0()
+            sub.format = 0
+            sub.version = 0
+            sub.coverage = 1
+            sub.kernTable = dict(legacy_kern)
+            kern_table.kernTables = [sub]
+            font["kern"] = kern_table
+        ext = flavor or "ttf"
+        path = os.path.join(self.tmp, f"{name}.{ext}")
+        font.flavor = flavor
+        font.recalcTimestamp = False
+        font.save(path)
+        return path
+
+    def _call(self, font_path, settings=None):
+        out_dir = tempfile.mkdtemp(dir=self.tmp)
+        req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "invoke",
+            "params": {
+                "capability": "font.inspect.kerning@1",
+                "inputs": {"font": {"path": font_path}},
+                "settings": settings or {},
+                "output_dir": out_dir,
+            },
+        }
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        proc = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", ADAPTER],
+            input=json.dumps(req) + "\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=True,
+        )
+        return json.loads(proc.stdout.strip())
+
+    def _run(self, font_path, settings=None):
+        resp = self._call(font_path, settings)
+        self.assertNotIn("error", resp, resp.get("error"))
+        out = resp["result"]["outputs"]["kerning"]
+        with open(out["path"], encoding="utf-8") as f:
+            return json.load(f), out["props"], out["path"]
+
+    def test_fixture_without_kerning_reports_cleanly_and_deterministically(self):
+        report1, props1, path1 = self._run(FONT)
+        report2, _, path2 = self._run(FONT)
+        self.assertFalse(report1["has_kerning"])
+        self.assertEqual(report1["effective_source"], "none")
+        self.assertEqual(report1["summary"]["pair_count"], 0)
+        self.assertEqual(props1["pair_count"], 0)
+        self.assertTrue(any("no kerning" in w.lower() for w in report1["warnings"]))
+        with open(path1, "rb") as f1, open(path2, "rb") as f2:
+            self.assertEqual(f1.read(), f2.read())
+        self.assertEqual(report1, report2)
+
+    def test_gpos_format1_pairs_stats_script_coverage_and_latin_audit(self):
+        fea = """
+        languagesystem DFLT dflt;
+        languagesystem latn dflt;
+        languagesystem latn TRK;
+        feature kern {
+            pos A V -80;
+            pos T o -60;
+            pos W e -40;
+            pos L T -70;
+            pos V a -50;
+            pos r v 25;
+        } kern;
+        """
+        font_path = self._build_font("KernedSans", "AVToWeLVarv", fea=fea)
+        report, props, _ = self._run(font_path)
+        self.assertTrue(report["has_kerning"])
+        self.assertEqual(report["effective_source"], "gpos")
+        self.assertEqual(report["summary"]["pair_count"], 6)
+        self.assertEqual(report["summary"]["negative_pair_count"], 5)
+        self.assertEqual(report["summary"]["positive_pair_count"], 1)
+        self.assertEqual(report["summary"]["min_adjustment"], -80)
+        self.assertEqual(report["summary"]["max_adjustment"], 25)
+        self.assertEqual(report["summary"]["min_em_percent"], -8.0)
+        self.assertEqual(report["tightest_pairs"][0]["pair_text"], "AV")
+        self.assertEqual(report["tightest_pairs"][0]["value"], -80)
+        self.assertEqual(report["widest_pairs"][0]["pair_text"], "rv")
+        self.assertEqual(report["widest_pairs"][0]["value"], 25)
+
+        scripts = {s["script"]: s for s in report["tables"]["gpos"]["script_coverage"]}
+        self.assertIn("latn", scripts)
+        self.assertEqual(scripts["latn"]["languages"], ["TRK", "dflt"])
+        self.assertEqual(scripts["latn"]["features"], ["kern"])
+
+        audit_map = {p["pair"]: p for p in report["common_pair_audit"]["pairs"]}
+        self.assertTrue(audit_map["AV"]["kerned"])
+        self.assertEqual(audit_map["AV"]["value"], -80)
+        self.assertTrue(audit_map["To"]["kerned"])
+        self.assertFalse(audit_map["VA"]["kerned"])
+        self.assertTrue(audit_map["VA"]["supported"])
+        self.assertEqual(props["audit_kerned"], 6)
+
+    def test_gpos_format2_class_kerning_and_exception_precedence(self):
+        fea = """
+        languagesystem DFLT dflt;
+        languagesystem latn dflt;
+        @leftA = [A g00C1];
+        @rightVW = [V W];
+        feature kern {
+            pos A V -90;
+            pos @leftA @rightVW -60;
+        } kern;
+        """
+        font_path = self._build_font("ClassKern", "A\u00c1VW", fea=fea)
+        report, _, _ = self._run(font_path, {"include_all_pairs": True})
+        self.assertTrue(report["has_kerning"])
+        self.assertEqual(report["summary"]["pair_count"], 4)
+        self.assertGreater(report["tables"]["gpos"]["format2_subtables"], 0)
+        self.assertGreater(report["tables"]["gpos"]["format2_class_pairs"], 0)
+        by_pair = {(p["left_glyph"], p["right_glyph"]): p["value"] for p in report["pairs"]}
+        self.assertEqual(by_pair[("A", "V")], -90)
+        self.assertEqual(by_pair[("A", "W")], -60)
+        self.assertEqual(by_pair[("g00C1", "V")], -60)
+        self.assertEqual(by_pair[("g00C1", "W")], -60)
+
+    def test_legacy_kern_table_fallback_and_warning(self):
+        font_path = self._build_font(
+            "LegacyKern",
+            "AVToox",
+            legacy_kern={("A", "V"): -75, ("T", "o"): -45, ("o", "x"): 15},
+        )
+        report, props, _ = self._run(font_path)
+        self.assertTrue(report["has_kerning"])
+        self.assertEqual(report["effective_source"], "kern")
+        self.assertEqual(report["summary"]["pair_count"], 3)
+        self.assertEqual(props["legacy_kern_pair_count"], 3)
+        self.assertEqual(props["gpos_pair_count"], 0)
+        self.assertTrue(any("legacy kern" in w.lower() for w in report["warnings"]))
+
+    def test_gpos_and_legacy_kern_mismatch_warning(self):
+        fea = """
+        languagesystem DFLT dflt;
+        feature kern {
+            pos A V -80;
+            pos T o -55;
+        } kern;
+        """
+        font_path = self._build_font(
+            "DualKern",
+            "AVTo",
+            fea=fea,
+            legacy_kern={("A", "V"): -70},
+        )
+        report, _, _ = self._run(font_path)
+        self.assertEqual(report["effective_source"], "gpos")
+        self.assertEqual(report["summary"]["pair_count"], 2)
+        self.assertEqual(report["tightest_pairs"][0]["value"], -80)
+        self.assertTrue(any("different pair counts" in w.lower() for w in report["warnings"]))
+
+    def test_script_filter_and_vertical_kerning(self):
+        fea = """
+        languagesystem DFLT dflt;
+        languagesystem latn dflt;
+        languagesystem cyrl dflt;
+        lookup latn_kern {
+            pos A V -50;
+        } latn_kern;
+        lookup cyrl_kern {
+            pos g0410 g0412 -35;
+        } cyrl_kern;
+        feature kern {
+            script latn;
+            lookup latn_kern;
+            script cyrl;
+            lookup cyrl_kern;
+        } kern;
+        feature vkrn {
+            pos A <0 0 0 -110> V <0 0 0 0>;
+        } vkrn;
+        """
+        font_path = self._build_font("MultiScript", "AV\u0410\u0412", fea=fea)
+        latn_rep, _, _ = self._run(font_path, {"script": "latn"})
+        self.assertEqual(latn_rep["summary"]["pair_count"], 1)
+        self.assertEqual(latn_rep["tightest_pairs"][0]["pair_text"], "AV")
+
+        missing_rep, _, _ = self._run(font_path, {"script": "arab"})
+        self.assertFalse(missing_rep["has_kerning"])
+        self.assertFalse(missing_rep["tables"]["gpos"]["script_matched"])
+        self.assertTrue(any("arab" in w for w in missing_rep["warnings"]))
+
+        vert_rep, _, _ = self._run(font_path, {"direction": "vertical"})
+        self.assertTrue(vert_rep["has_kerning"])
+        self.assertEqual(vert_rep["summary"]["pair_count"], 1)
+        self.assertEqual(vert_rep["tightest_pairs"][0]["value"], -110)
+
+    def test_custom_audit_pairs_top_pairs_and_woff2(self):
+        fea = """
+        languagesystem DFLT dflt;
+        feature kern {
+            pos A V -85;
+            pos T o -45;
+            pos W e -30;
+        } kern;
+        """
+        font_path = self._build_font("WebKern", "AVToWe", fea=fea, flavor="woff2")
+        report, _, _ = self._run(font_path, {"audit_pairs": "AV, To, ZQ", "top_pairs": 1})
+        self.assertEqual(report["font"]["flavor"], "woff2")
+        self.assertEqual(len(report["tightest_pairs"]), 1)
+        self.assertEqual(report["tightest_pairs"][0]["pair_text"], "AV")
+        audit = report["common_pair_audit"]
+        self.assertEqual(audit["summary"]["checked"], 3)
+        self.assertEqual(audit["summary"]["supported"], 2)
+        self.assertEqual(audit["summary"]["kerned"], 2)
+        self.assertEqual(audit["summary"]["missing_glyphs"], 1)
+        self.assertEqual(audit["summary"]["coverage_percent"], 100.0)
+
+    def test_invalid_settings_report_clear_errors(self):
+        for bad_settings, expected in (
+            ({"audit_pairs": "ABC"}, "two-character"),
+            ({"script": "latin_long"}, "1-4 character"),
+            ({"direction": "diagonal"}, "horizontal, vertical, or both"),
+            ({"top_pairs": -1}, "between 0 and 500"),
+        ):
+            with self.subTest(bad_settings=bad_settings):
+                resp = self._call(FONT, bad_settings)
+                self.assertIn("error", resp)
+                self.assertIn(expected, resp["error"]["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
