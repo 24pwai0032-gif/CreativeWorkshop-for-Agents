@@ -38,6 +38,7 @@ import auto_clip as clipping  # noqa: E402
 import slideshow as slides  # noqa: E402
 import chart_race  # noqa: E402
 import frame_screen as framing  # noqa: E402
+import fit_size as fitting  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -1518,6 +1519,87 @@ def video_encode_compress(inp, s, out_dir):
     args += _video_encode_args("mp4", crf=crf, preset=preset) + [out]
     _run(args)
     return {"video": _video_out(out, "mp4")}
+
+
+def _ready_to_share(inp, info, sound):
+    """Whether the file already plays where an MP4 is asked for, so that it can be handed over as it is."""
+    return (inp.lower().endswith((".mp4", ".m4v")) and info["video_codec"] == "h264" and not info["hdr"]
+            and info["pixels"] in ("yuv420p", "yuvj420p") and (not info["has_audio"] or sound and info["audio_codec"] == "aac"))
+
+
+def _two_pass(source, look, sound, video, preset, out, log):
+    """Encode twice: the first run learns where the picture needs bits, the second spends exactly that many."""
+    common = ["-map", "0:V:0", "-vf", look, "-c:v", "libx264", "-preset", preset, "-b:v", str(video),
+              "-pix_fmt", "yuv420p", "-passlogfile", log]
+    _run(source + common + ["-pass", "1", "-an", "-f", "null", "-"])
+
+    def second(rate):
+        common[common.index("-b:v") + 1] = str(rate)
+        _run(source + common + ["-pass", "2"] + sound + ["-movflags", "+faststart", out])
+    return second
+
+
+def video_encode_fit_size(inp, s, out_dir):
+    info = _probe(inp, exclude_cover_art=True) if os.path.isfile(inp) else None
+    if not info or not info["has_video"] or not info["width"]:
+        raise Stop("video.missing-picture", "No picture found in the input", "choose a video")
+    target_mb = float(s.get("target_mb", 10))
+    if not 0 < target_mb < 1e6:
+        raise Stop("video.bad-target", "The target size must be more than 0 MB", "for example target_mb 10")
+    target = int(target_mb * fitting.MEGABYTE)
+    sound = info["has_audio"] and s.get("sound", "keep") != "remove"
+    preset, seconds = str(s.get("preset", "medium")), info["duration"]
+    out = os.path.join(out_dir, "video.mp4")
+
+    def done(width_changed, unchanged=False):
+        result = _video_out(out, "mp4")
+        result["props"].update(size_bytes=os.path.getsize(out), target_bytes=target,
+                               resized=width_changed, unchanged=unchanged)
+        return {"video": result}
+
+    if os.path.getsize(inp) <= target and _ready_to_share(inp, info, sound):
+        shutil.copyfile(inp, out)
+        return done(False, unchanged=True)
+    if seconds <= 0:
+        raise Stop("video.unknown-length", "The length of this video cannot be read", "convert it with video.format.convert first")
+
+    source = _picture(inp, info)
+    audio_map = ["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-c:a", "aac"] if sound else ["-an"]
+    if os.path.getsize(inp) <= target:      # small enough, only the format is wrong: keep the quality, not the budget
+        _run(source + ["-map", "0:V:0", "-vf", _sdr(info) + (_square(info) or "null,").rstrip(","), "-c:v", "libx264",
+                       "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p"] + audio_map + ["-movflags", "+faststart", out])
+        if os.path.getsize(out) <= target:
+            return done(False)
+
+    fps = _playback_rate(info)
+    budget = fitting.rates(target, seconds, min(fps, 60), sound)
+    if not budget:
+        smallest = fitting.smallest_target(seconds, min(fps, 60), sound)
+        raise Stop("video.target-too-small", f"{target_mb:g} MB is too small for {seconds:.0f} seconds of video",
+                   f"ask for at least {smallest:g} MB" + (", set sound to remove" if sound else "") +
+                   ", or shorten the video with video.timeline.trim")
+    video, audio = budget
+    width, height = _shown_width(info), info["height"]
+    if s.get("resize", "auto") == "keep":
+        new_width, new_height, rate = width, height, min(fps, 60)
+    else:
+        new_width, new_height, rate = fitting.picture(width, height, fps, video)
+    resized = (new_width, new_height) != (width, height)
+    look = f"fps={rate:g}," + _sdr(info)
+    look += f"scale={new_width}:{new_height}:flags=lanczos,setsar=1" if resized else (_square(info) or "null,").rstrip(",")
+    if sound:
+        audio_map += ["-b:a", str(audio)] + ["-ac", "1" if audio <= 48_000 or info["channels"] == 1 else "2"]
+
+    with tempfile.TemporaryDirectory() as work:
+        encode = _two_pass(source, look, audio_map, video, preset, out, os.path.join(work, "pass"))
+        for _ in range(4):                  # hold the result to the promise, not to the plan
+            encode(video)
+            if os.path.getsize(out) <= target:
+                return done(resized)
+            video = fitting.next_rate(video, os.path.getsize(out), target)
+    os.remove(out)
+    raise Stop("video.target-too-small", f"This video could not be brought under {target_mb:g} MB",
+               "ask for a larger size, set sound to remove, or shorten the video")
 
 
 def video_format_convert(inp, s, out_dir):
@@ -4771,6 +4853,7 @@ HANDLERS = {
     "video.encode.change-frame-rate": ("video", video_encode_change_fps),
     "video.encode.package-stream": ("video", video_encode_package_stream),
     "video.encode.compress": ("video", video_encode_compress),
+    "video.encode.fit-size": ("video", video_encode_fit_size),
     "video.format.convert": ("video", video_format_convert),
     "video.format.to-animation": ("video", video_format_to_animation),
     "video.restore.clean-up": ("video", video_restore_clean_up),
