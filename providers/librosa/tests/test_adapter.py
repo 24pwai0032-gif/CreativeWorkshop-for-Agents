@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))       # tests run
 from test_declip import DeclipTests  # noqa: E402,F401
 from test_fit_music import FitMusicTests  # noqa: E402,F401
 from test_loop import LoopTests  # noqa: E402,F401
+from test_mix_mics import MixMicsTests  # noqa: E402,F401
 from test_multicam_clock import MulticamClockTests  # noqa: E402,F401
 from test_multicam_edit import MulticamEditTests  # noqa: E402,F401
 from test_multicam_render import RenderTests  # noqa: E402,F401
