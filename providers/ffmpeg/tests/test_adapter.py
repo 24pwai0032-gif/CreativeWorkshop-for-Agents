@@ -34,6 +34,8 @@ import subtitle_sync  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+# The macOS build writes DASH but cannot read it
+DASH_READER = re.search(r"^ D\S* +dash ", subprocess.run([FFMPEG, "-hide_banner", "-demuxers"], capture_output=True, text=True).stdout, re.M)
 
 
 def face(path, start=0.0, end=4.0, size=60):
@@ -2126,7 +2128,7 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def assertSquare(self, box):
         self.assertGreater(box[1], 20)
-        self.assertAlmostEqual(box[0] / box[1], 1, delta=0.05)
+        self.assertLessEqual(abs(box[0] - box[1]), max(2, 0.05 * box[1]))      # each side may round to the next pixel
 
     def test_joined_clips_keep_the_shape_of_non_square_pixels(self):
         wide = self.wide_clip()
@@ -3719,11 +3721,32 @@ class PackageStreamTests(unittest.TestCase):
             return json.load(stream)
 
     def decode(self, path, fmt, audio=False):
+        if fmt == "dash" and not DASH_READER:
+            return self.decode_pieces(path, audio)
         maps = ["-map", "0:v"]
         if audio:
             maps += ["-map", "0:a"]
         return subprocess.run([FFMPEG, "-v", "error", "-xerror", "-f", fmt, "-i", path,
                                *maps, "-f", "null", "-"], capture_output=True, check=True)
+
+    def decode_pieces(self, manifest, audio):
+        """Join the pieces that the manifest lists for each version, as a player does, and decode them."""
+        folder, kinds = os.path.dirname(manifest), set()
+        for group in ET.parse(manifest).findall(".//{*}AdaptationSet"):
+            for version in group.findall("{*}Representation"):
+                names = version.find("{*}SegmentTemplate")
+                count = sum(1 + int(run.get("r", 0)) for run in names.findall(".//{*}S"))
+                first = int(names.attrib["startNumber"])
+                pieces = [names.attrib["initialization"]] + [
+                    names.attrib["media"].replace("$Number%05d$", f"{number:05d}") for number in range(first, first + count)]
+                joined = b""
+                for piece in pieces:
+                    with open(os.path.join(folder, piece.replace("$RepresentationID$", version.attrib["id"])), "rb") as stream:
+                        joined += stream.read()
+                subprocess.run([FFMPEG, "-v", "error", "-xerror", "-f", "mp4", "-i", "-", "-f", "null", "-"],
+                               input=joined, capture_output=True, check=True)
+                kinds.add(group.attrib["contentType"])
+        self.assertEqual(kinds, {"video", "audio"} if audio else {"video"})
 
     def test_hls_zip_has_master_playlist_and_segments(self):
         archive = self.render(format="hls")
@@ -4968,6 +4991,24 @@ class AutoClipTests(unittest.TestCase):
         self.assertTrue(20.0 <= loud[0]["end"] <= 23.0, loud[0])
         self.assertTrue(20.0 <= quiet[0]["start"] <= 23.0, quiet[0])
         self.assertTrue(41.0 <= quiet[0]["end"] <= 44.0, quiet[0])
+
+    def test_auto_clip_keeps_the_shape_of_widescreen_tape(self):
+        """HDV and DV store a wide picture in fewer or more pixels than players show."""
+        for stored, pixels in (("1280x360", "1/2"), ("480x360", "4/3")):
+            tape = os.path.join(self.tmp, stored + ".mp4")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.talk, "-t", "26", "-vf", f"scale={stored.replace('x', ':')},setsar={pixels}",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", tape], check=True, capture_output=True)
+            for aspect, shape in (("keep", (640, 360)), ("1:1", (360, 360)), ("9:16", (198, 352))):
+                with self.subTest(stored=stored, aspect=aspect):
+                    made = self.edited(tape, {"aspect_ratio": aspect})
+                    seen = self.probe(made["path"])
+                    self.assertEqual((seen["width"], seen["height"]), shape)
+                    facts = subprocess.run([FFMPEG, "-hide_banner", "-i", made["path"]], capture_output=True, text=True).stderr
+                    self.assertIn("SAR 1:1", facts)
+                    straight = self.edited(self.talk, {"aspect_ratio": aspect, "end": 26})
+                    compared = subprocess.run([FFMPEG, "-hide_banner", "-i", made["path"], "-i", straight["path"], "-lavfi", "ssim", "-f", "null", "-"],
+                                              capture_output=True, text=True).stderr
+                    self.assertGreater(float(re.search(r"All:([\d.]+)", compared).group(1)), 0.85)
 
     def test_find_clips_respects_length_limits_and_count(self):
         _, data = self.found({"min_duration": 15, "max_duration": 20, "max_clips": 2})

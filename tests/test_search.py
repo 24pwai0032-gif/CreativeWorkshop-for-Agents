@@ -96,6 +96,8 @@ FIRST = {
     "fix barrel distortion": "image.restore.lens-correction",
     "remove chromatic aberration": "image.restore.lens-correction",
     "remove color fringes": "image.restore.lens-correction",
+    "make a zine": "document.pdf.mini-zine",
+    "fold a pdf into a mini zine": "document.pdf.mini-zine",
 }
 NEAR_THE_TOP = {
     "turn a 3D model into a paper model": "3d.format.papercraft",
@@ -104,6 +106,8 @@ NEAR_THE_TOP = {
     "remove echo from a recording": "audio.restore.dereverb",
     "wide angle distortion": "image.restore.lens-correction",
     "color fringing": "image.restore.lens-correction",
+    "one page zine": "document.pdf.mini-zine",
+    "8 page zine from one sheet": "document.pdf.mini-zine",
 }
 NOT_BUILT = ("translate a pdf", "convert docx to pdf")
 

@@ -2435,6 +2435,14 @@ class Adapter(unittest.TestCase):
                 edge += [rgb.getpixel((x, y)) for y in range(120) for x in (0, 199)]
                 self.assertTrue(all(abs(p[0] - 200) <= 2 for p in edge), "no black corners or sides")
 
+    def test_lens_correction_fill_covers_widescreen_corners(self):
+        path = os.path.join(self.dir, "wide.png")
+        Image.new("RGB", (1920, 1080), "white").save(path)
+        out = self._lens({"distortion": -0.3, "fit": "fill"}, path)
+        self.assertEqual(out.size, (1920, 1080))
+        self.assertEqual(out.convert("RGBA").getchannel("A").getextrema(), (255, 255))
+        self.assertEqual(out.convert("RGB").getextrema(), ((255, 255),) * 3)
+
     def test_lens_correction_fill_straightens_and_rescales_from_the_centre(self):
         path = self._lens_grid("fill_lines.png", k1=0.3)
         out = self._lens({"distortion": 0.3}, path)

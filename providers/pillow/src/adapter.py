@@ -791,7 +791,7 @@ def _lens_border_radii(width, height, count=720):
     """The edge of the frame all around the centre, as radii where 1 is a corner."""
     cx, cy = width / 2.0, height / 2.0
     half_diagonal = math.hypot(cx, cy)
-    edges = []
+    edges = [1.0]  # The angular samples can miss the exact corners.
     for i in range(count):
         angle = 2.0 * math.pi * i / count
         dx, dy = abs(math.cos(angle)), abs(math.sin(angle))

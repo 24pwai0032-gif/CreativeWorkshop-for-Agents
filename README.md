@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h1 align="center">300+ creative tools for Claude and AI agents</h1>
+<h1 align="center">400+ creative tools for Claude and AI agents</h1>
 
 <div align="center">
 
@@ -76,7 +76,8 @@ npx skills add imagine-art/CreativeWorkshop-for-Agents --skill creative-workshop
 
 The skill gives your agent instructions. Use the [setup prompt](#claude-code-codex-and-other-ai-agents)
 above to install the local tools, or follow the [MCP guide](interfaces/interface-mcp/README.md)
-to connect them directly. Run `npx skills list` in your project to check which agents have the skill.
+to connect them directly. Run `npx skills list` in your project to check which agents have the skill,
+and `npx skills update` to get its newest version.
 
 ### From the command line
 
@@ -231,7 +232,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/OpenNMT"><img src="https://github.com/OpenNMT.png?size=52" width="26" height="26" alt="OpenNMT" title="OpenNMT: CTranslate2 · powers 4 utilities"></a>
 <a href="https://github.com/pdfcpu"><img src="https://github.com/pdfcpu.png?size=52" width="26" height="26" alt="pdfcpu" title="pdfcpu: pdfcpu · powers 11 utilities"></a>
 <a href="https://github.com/PeterL1n"><img src="https://github.com/PeterL1n.png?size=52" width="26" height="26" alt="PeterL1n" title="PeterL1n: RobustVideoMatting · powers 2 utilities"></a>
-<a href="https://github.com/pymupdf"><img src="https://github.com/pymupdf.png?size=52" width="26" height="26" alt="pymupdf" title="pymupdf: PyMuPDF · powers 17 utilities"></a>
+<a href="https://github.com/pymupdf"><img src="https://github.com/pymupdf.png?size=52" width="26" height="26" alt="pymupdf" title="pymupdf: PyMuPDF · powers 18 utilities"></a>
 <a href="https://github.com/pypdfium2-team"><img src="https://github.com/pypdfium2-team.png?size=52" width="26" height="26" alt="pypdfium2-team" title="pypdfium2-team: pypdfium2 · powers 2 utilities"></a>
 <a href="https://github.com/python-pillow"><img src="https://github.com/python-pillow.png?size=52" width="26" height="26" alt="python-pillow" title="python-pillow: Pillow · powers 53 utilities"></a>
 <a href="https://github.com/pyvista"><img src="https://github.com/pyvista.png?size=52" width="26" height="26" alt="pyvista" title="pyvista: fast-simplification · powers 11 utilities"></a>
