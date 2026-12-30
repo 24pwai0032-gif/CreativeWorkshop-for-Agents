@@ -589,6 +589,10 @@ class MicSyncTests(unittest.TestCase):
         self.assertEqual(bad["error"]["data"]["code"], "video.no-picture")
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_segments import AudioSegmentsTests  # noqa: E402, F401
+
+
 
 class DynamicRangeTests(unittest.TestCase):
     def setUp(self):
