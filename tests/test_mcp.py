@@ -181,6 +181,9 @@ class Tools(unittest.TestCase):
         description = next(tool for tool in tools if tool["name"] == "search")["description"]
         self.assertNotIn("lists everything", description)
         self.assertIn("each area", description)
+        # Clients that fill schema defaults must still get the overview.
+        schema = next(tool for tool in tools if tool["name"] == "search")["inputSchema"]
+        self.assertNotIn("default", schema["properties"]["limit"])
 
     def test_search_with_a_limit_or_a_filter_still_lists_blocks(self):
         data, error = self.call("search", limit=500)

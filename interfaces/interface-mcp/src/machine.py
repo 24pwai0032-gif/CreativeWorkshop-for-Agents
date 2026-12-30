@@ -48,7 +48,8 @@ TOOLS = [
          "query": {"type": "string", "description": "What you want to do, in plain words (e.g. 'blur', 'vector logo')."},
          "in_type": {"type": "string", "description": "Media type that goes in, e.g. Image."},
          "out_type": {"type": "string", "description": "Media type that comes out, e.g. Vector."},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}}),
+         "limit": {"type": "integer", "minimum": 1, "maximum": 500,
+                   "description": "Request a list of blocks. Filtered searches return up to 50 by default."}}),
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "describe", "title": "Describe a utility",
      "description": "What a block does, its inputs and outputs, every setting with its limits and default, "
