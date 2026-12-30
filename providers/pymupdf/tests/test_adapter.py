@@ -35,6 +35,19 @@ class AdapterTestCase(unittest.TestCase):
         return [json.loads(line) for line in out.splitlines()]
 
 
+class LockedPdfTests(AdapterTestCase):
+    def test_a_password_protected_pdf_is_not_called_invalid(self):
+        path = os.path.join(self.tmp, "locked.pdf")
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="open", owner_pw="own")
+        for capability, settings in (("document.pdf.redact", {"terms": "a"}), ("document.pdf.compress", {})):
+            error = self.call({"method": "invoke", "params": {
+                "capability": capability + "@1", "settings": settings, "inputs": {"document": {"path": path}},
+                "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["error"]["data"]
+            self.assertIn("document.pdf.decrypt", error["fix"], capability)
+
+
 class PyMuPdfTests(AdapterTestCase):
     def test_redacts_matching_text_permanently(self):
         res = self.call({"method": "invoke", "params": {
