@@ -54,6 +54,7 @@ CAPABILITY_FIXTURES = {
     "video.generate.chart-race": os.path.join(ROOT, "conformance", "fixtures", "data", "chart-race.csv"),
     "video.timeline.join-continuation": os.path.join(ROOT, "conformance", "fixtures", "video", "continuation-first.mp4"),
     "document.pdf.bookmarks": os.path.join(ROOT, "conformance", "fixtures", "document", "headings.pdf"),
+    "design.typeset.math": os.path.join(ROOT, "conformance", "fixtures", "text", "steps.tex"),
     "animation.sprite.unpack": os.path.join(ROOT, "conformance", "fixtures", "image", "sprites.png"),
     "document.scan.cleanup": os.path.join(ROOT, "conformance", "fixtures", "document", "scan.pdf"),
     "vector.convert.icon-font": os.path.join(ROOT, "conformance", "fixtures", "archive", "icons.zip"),
