@@ -147,6 +147,11 @@ class MistakeTests(Files):
                 self.assertIn(words, message)
                 self.assertIn("line 2", message)
 
+    def test_two_amounts_are_not_a_formula(self):
+        for line in ("The price is $5 and $10 today.", "from $5 to $10"):
+            with self.subTest(line):
+                self.assertIn("\\$5", self.stops("math.dollar", line) + "\\$5")
+
     def test_files_without_a_formula(self):
         self.stops("math.empty", "")
         self.stops("math.empty", "% only a comment")
