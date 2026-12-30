@@ -119,6 +119,11 @@ class RemoveBackground(unittest.TestCase):
             self.assertGreater(blue, 220)
             self.assertLess(red, 25)
 
+    def test_a_moving_picture_is_refused_as_the_background(self):
+        moving = self.path("moving.gif")
+        make("-f", "lavfi", "-i", "color=red:s=90x60:d=0.5:r=10", "-vf", "drawbox=t=fill:c=blue:enable='gt(t,0.2)'", moving)
+        self.assertIn("several frames", self.cut_out(picture=moving)["message"])
+
     def test_the_first_frame_is_as_good_as_the_later_ones(self):
         there = pictures(self.cut_out()["path"], "rgba")[..., 3].astype(int)
         self.assertLess(np.abs(there[0] - there[-1]).mean(), 0.8)
