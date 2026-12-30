@@ -1152,6 +1152,12 @@ def _camera_picture_frames(source):
     return int(counts[-1]) if result.returncode == 0 and counts else 0
 
 
+def _readable_still(path):
+    """True when FFmpeg can decode a picture from the file. With -loop 1, FFmpeg retries a picture that it cannot
+    decode forever, so a damaged one has to be found before that."""
+    return _camera_picture_frames(["-i", path]) >= 1
+
+
 def image_effects_camera_move(inp, s, out_dir):
     return video_effects_camera_move(inp, s, out_dir, image_input=True)
 
@@ -3209,6 +3215,9 @@ def video_composite_green_screen(inp, s, out_dir, background=None):
     wide, high = _even(_shown_width(info)), _even(info["height"])
     fps = _playback_rate(info)
     still = scene["video_codec"] in ("png", "mjpeg", "webp", "bmp", "tiff") and scene["duration"] < 0.1
+    if still and not _readable_still(background):
+        raise Stop("video.no-background", "the background picture cannot be read: it may be damaged or cut off",
+                   "save the picture again as a JPEG or PNG, or choose a video")
     # A short background starts again, and a picture stays, until the main video ends.
     source = (["-loop", "1", "-framerate", f"{fps:g}"] if still else ["-stream_loop", "-1"]) + ["-i", background]
     graph = (f"[1:V:0]{_sdr(scene)}{_square(scene)}scale={wide}:{high}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -3422,6 +3431,9 @@ def video_generate_audiogram(inp, s, out_dir, cover=None):
     wave_w, wave_h = bars * pitch, _even(short * 0.26)
     args = ["-i", inp]
     if cover:
+        if not _readable_still(cover):
+            raise Stop("video.bad-cover", "the cover picture cannot be read: it may be damaged or cut off",
+                       "save the cover again as a JPEG or PNG, or leave it out")
         side = _even(short * 0.52)
         args += ["-loop", "1", "-framerate", "30", "-t", f"{seconds:.3f}", "-i", cover]
         scene = (f"[1:v]split[a][b];[a]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
