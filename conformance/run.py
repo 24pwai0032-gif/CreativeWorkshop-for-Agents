@@ -40,6 +40,7 @@ CAPABILITY_FIXTURES = {
     "video.restore.color-drift": os.path.join(ROOT, "conformance", "fixtures", "video", "color-drift.mkv"),
     "image.segment.sheet-panels": os.path.join(ROOT, "conformance", "fixtures", "image", "sheet-panels.png"),
     "design.chart.from-table": os.path.join(ROOT, "conformance", "fixtures", "data", "visitors.csv"),
+    "design.chart.map": os.path.join(ROOT, "conformance", "fixtures", "data", "countries.csv"),
     "design.diagram.from-text": os.path.join(ROOT, "conformance", "fixtures", "text", "diagram.txt"),
     "design.typeset.sheet-music": os.path.join(ROOT, "conformance", "fixtures", "text", "song.txt"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
