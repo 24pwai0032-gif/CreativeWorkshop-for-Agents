@@ -1,5 +1,8 @@
 """Error-diffusion and ordered Bayer dithering for the pillow provider."""
 import re
+import struct
+import sys
+
 from PIL import Image
 
 PALETTES = {
@@ -128,21 +131,54 @@ def _ordered_dither(rgb_img, palette, matrix, strength):
     return Image.frombytes("RGB", (w, h), bytes(out))
 
 
-def _error_diffusion(rgb_img, palette, kernel, serpentine, strength):
+def _shrink_visible(rgb_img, visible, size):
+    """Average only the visible pixels behind each output block, so hidden colours never bleed in."""
+    w, h = rgb_img.size
+    sw, sh = size
+    # Ask Pillow which block each column and row lands in, so this matches the enlarging step exactly.
+    cols = Image.frombytes("I", (sw, 1), b"".join(i.to_bytes(4, sys.byteorder) for i in range(sw)))
+    rows = Image.frombytes("I", (1, sh), b"".join(i.to_bytes(4, sys.byteorder) for i in range(sh)))
+    col_of = [v[0] for v in struct.iter_unpack("=i", cols.resize((w, 1), Image.Resampling.NEAREST).tobytes())]
+    row_of = [v[0] for v in struct.iter_unpack("=i", rows.resize((1, h), Image.Resampling.NEAREST).tobytes())]
+    raw = rgb_img.tobytes()
+    sums = [0] * (sw * sh * 3)
+    counts = [0] * (sw * sh)
+    i = 0
+    for y in range(h):
+        base = row_of[y] * sw
+        for x in range(w):
+            if visible[i]:
+                block = base + col_of[x]
+                counts[block] += 1
+                sums[block * 3] += raw[i * 3]
+                sums[block * 3 + 1] += raw[i * 3 + 1]
+                sums[block * 3 + 2] += raw[i * 3 + 2]
+            i += 1
+    out = bytearray(len(sums))
+    for block, n in enumerate(counts):
+        if n:
+            for c in range(block * 3, block * 3 + 3):
+                out[c] = (sums[c] + n // 2) // n
+    return Image.frombytes("RGB", size, bytes(out)), bytes(1 if n else 0 for n in counts)
+
+
+def _error_diffusion(rgb_img, palette, kernel, serpentine, strength, visible=None):
     w, h = rgb_img.size
     raw = rgb_img.tobytes()
     # Keep rolling float rows for current and next 2 scanlines (max dy is 2 for Atkinson).
     buf = [[0.0] * (w * 3) for _ in range(3)]
     out = bytearray(len(raw))
-    scaled_kernel = tuple((dx, dy, wt * strength) for dx, dy, wt in kernel)
+    # Passing on more than the whole error makes it grow from row to row until it swamps the image.
+    # So the share passed on stops at the whole error, and any strength beyond that only
+    # makes the received error count for more when a pixel picks its colour.
+    carry = min(strength, 1.0 / sum(wt for _, _, wt in kernel))
+    boost = strength / carry if carry else 1.0
+    scaled_kernel = tuple((dx, dy, wt * carry) for dx, dy, wt in kernel)
     stride = w * 3
 
     for y in range(h):
         row_off = y * stride
-        cur = buf[0]
-        # Load current row pixels plus accumulated error.
-        for i in range(stride):
-            cur[i] += raw[row_off + i]
+        cur = buf[0]  # the error handed to this row
 
         if serpentine and (y & 1):
             xs = range(w - 1, -1, -1)
@@ -152,11 +188,21 @@ def _error_diffusion(rgb_img, palette, kernel, serpentine, strength):
             x_dir = 1
 
         for x in xs:
+            if visible is not None and not visible[y * w + x]:
+                continue  # hidden pixels neither use error nor pass any on
             p = x * 3
-            r = cur[p]
-            g = cur[p + 1]
-            b = cur[p + 2]
-            nr, ng, nb = _nearest(r, g, b, palette)
+            sr = raw[row_off + p]
+            sg = raw[row_off + p + 1]
+            sb = raw[row_off + p + 2]
+            r = sr + cur[p]
+            g = sg + cur[p + 1]
+            b = sb + cur[p + 2]
+            if boost > 1.0:
+                nr, ng, nb = _nearest(
+                    sr + cur[p] * boost, sg + cur[p + 1] * boost, sb + cur[p + 2] * boost, palette
+                )
+            else:
+                nr, ng, nb = _nearest(r, g, b, palette)
             out[row_off + p] = nr
             out[row_off + p + 1] = ng
             out[row_off + p + 2] = nb
@@ -204,11 +250,17 @@ def apply_dither(image, settings):
     alpha = image.convert("RGBA").getchannel("A") if has_alpha else None
     rgb = image.convert("RGB")
     orig_size = rgb.size
+    # One byte per pixel, zero where the pixel is fully transparent; None when nothing is hidden.
+    visible = alpha.tobytes() if alpha is not None and alpha.getextrema()[0] == 0 else None
+    shown = visible
 
     if scale > 1:
         sw = max(1, orig_size[0] // scale)
         sh = max(1, orig_size[1] // scale)
-        work = rgb.resize((sw, sh), Image.Resampling.LANCZOS)
+        if visible is None:
+            work = rgb.resize((sw, sh), Image.Resampling.LANCZOS)
+        else:
+            work, shown = _shrink_visible(rgb, visible, (sw, sh))
     else:
         work = rgb
 
@@ -217,11 +269,14 @@ def apply_dither(image, settings):
     elif method == "bayer-8x8":
         result = _ordered_dither(work, palette, BAYER_8, strength)
     else:
-        result = _error_diffusion(work, palette, KERNELS[method], serpentine, strength)
+        result = _error_diffusion(work, palette, KERNELS[method], serpentine, strength, shown)
 
     if scale > 1:
         result = result.resize(orig_size, Image.Resampling.NEAREST)
 
+    if visible is not None:
+        # Give hidden pixels one fixed palette colour, so no trace of what was under them is kept.
+        result.paste(palette[0], (0, 0), alpha.point(lambda a: 0 if a else 255))
     if alpha is not None:
         result = result.convert("RGBA")
         result.putalpha(alpha)
