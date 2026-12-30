@@ -44,6 +44,16 @@ class KeptTracks(unittest.TestCase):
         self.assertEqual(len(sound), 2)
         self.assertIn("(urd)", sound[1])
 
+    def test_subtitle_tracks_are_kept(self):
+        words = os.path.join(self.folder, "words.srt")
+        with open(words, "w", encoding="utf-8") as file:
+            file.write("1\n00:00:00,100 --> 00:00:00,900\nHello\n")
+        for name, codec in (("sub.mp4", "mov_text"), ("sub.mkv", "srt")):
+            with self.subTest(name):
+                video = self.make(name, "-f", "lavfi", "-i", "testsrc2=s=160x120:r=10:d=1", "-i", words,
+                                  "-pix_fmt", "yuv420p", "-c:s", codec)
+                self.assertEqual(len([line for line in self.blur(video) if "Subtitle:" in line]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
