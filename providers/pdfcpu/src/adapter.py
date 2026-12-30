@@ -341,7 +341,8 @@ def _keep_pages(inp, out, numbers):
     with pikepdf.open(inp) as pdf:
         labels = _page_labels(pdf)
         places = _places(pdf)
-        removed = [index for index in range(len(pdf.pages)) if index + 1 not in numbers]
+        kept = set(numbers)
+        removed = [index for index in range(len(pdf.pages)) if index + 1 not in kept]
         pages = [pdf.pages[index] for index in removed]
         for index in reversed(removed):
             del pdf.pages[index]
@@ -385,7 +386,7 @@ def _keep_pages(inp, out, numbers):
                 form.CO = pikepdf.Array([field for field in form.CO
                                          if isinstance(field, pikepdf.Dictionary) and field.objgen not in lost])
         if labels:
-            _number_pages(pdf, [labels[number - 1] for number in sorted(set(numbers))])
+            _number_pages(pdf, [labels[number - 1] for number in sorted(kept)])
         elif "/PageLabels" in pdf.Root:
             del pdf.Root["/PageLabels"]
         pdf.save(out)
