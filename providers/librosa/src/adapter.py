@@ -1,4 +1,4 @@
-"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis, for fitting music to a length and for matching two recordings."""
+"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis, for fitting music to a length, for loops and for matching two recordings."""
 import json
 import os
 import subprocess
@@ -18,6 +18,7 @@ import declip  # noqa: E402
 import dynamic_range  # noqa: E402
 import chords  # noqa: E402
 import fit_music  # noqa: E402
+import loop  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
 import multicam  # noqa: E402
@@ -244,6 +245,7 @@ HANDLERS = {
     "audio.analyze.chords": analyze_chords,
     "audio.edit.fit-length": fit_music.fit,
     "audio.restore.declip": restore_declip,
+    "audio.edit.loop": loop.make,
     "audio.separate.melody-drums": separate_melody_drums,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
