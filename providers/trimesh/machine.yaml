@@ -34,6 +34,7 @@ bindings:
   - 3d.format.slices@1
   - 3d.mesh.boolean@1
   - 3d.mesh.decimate@1
+  - 3d.mesh.hollow@1
   - 3d.mesh.repair@1
   - 3d.mesh.split-parts@1
   - 3d.mesh.transform@1
