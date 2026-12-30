@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import wave
 import zipfile
 from fractions import Fraction
 
@@ -2774,6 +2775,52 @@ def _ff_escape(text):
     return str(text).replace("\\", "\\\\").replace(":", "\\:").replace("'", r"\'\''")
 
 
+def audio_edit_split_pauses(inp, s, out_dir):
+    threshold = float(s.get("threshold_db", -40))
+    minimum = float(s.get("min_duration", 2))
+    padding = float(s.get("padding", 0.1))
+    if not (-90 <= threshold <= 0 and 0.05 <= minimum <= 60 and 0 <= padding <= 30):
+        raise ValueError("check threshold_db, min_duration and padding")
+    out = os.path.join(out_dir, "takes.zip")
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        # Decode once to get a sample clock even for sources without a duration header.
+        source = os.path.join(work, "recording.wav")
+        _run(["-i", inp, "-map", "0:a:0", "-c:a", "pcm_s16le", source])
+        result = audio_analyze_silence(source, {"threshold_db": threshold, "min_duration": minimum}, work)
+        with open(result["silences"]["path"], encoding="utf-8") as f:
+            gaps = json.load(f)["silences"]
+        stage = os.path.join(work, "clips")
+        os.mkdir(stage)
+        takes = []
+        with wave.open(source, "rb") as audio:
+            rate, total = audio.getframerate(), audio.getnframes()
+            first = 0
+            for gap in gaps + [{"start": total / rate, "end": total / rate}]:
+                start = min(total, max(first, round(gap["start"] * rate)))
+                end = min(total, max(start, round(gap["end"] * rate)))
+                pad = min(round(padding * rate), (end - start) // 2)
+                if start > first:
+                    stop = start + pad
+                    name = f"take-{len(takes) + 1:04d}.wav"
+                    audio.setpos(first)
+                    with wave.open(os.path.join(stage, name), "wb") as clip:
+                        clip.setnchannels(audio.getnchannels())
+                        clip.setsampwidth(audio.getsampwidth())
+                        clip.setframerate(rate)
+                        while audio.tell() < stop:
+                            data = audio.readframes(min(65536, stop - audio.tell()))
+                            if not data:
+                                raise ValueError("recording ended before the last take")
+                            clip.writeframesraw(data)
+                    takes.append({"file": name, "start": first / rate, "end": stop / rate})
+                first = end if end == total else end - pad
+        if not takes:
+            raise ValueError("no takes found, try a lower silence threshold")
+        _pack_zip(stage, out, {"takes": takes})
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(takes), "bytes": os.path.getsize(out)}}}
+
+
 def audio_edit_split(inp, s, out_dir):
     seg = max(0.25, float(s.get("segment_seconds", 1.0)))
     fmt = str(s.get("format", "wav")).lower()
@@ -5068,6 +5115,7 @@ HANDLERS = {
     "audio.edit.fade": ("audio", audio_edit_fade),
     "audio.edit.pitch-shift": ("audio", audio_edit_pitch_shift),
     "audio.edit.remove-silence": ("audio", audio_edit_remove_silence),
+    "audio.edit.split-pauses": ("audio", audio_edit_split_pauses),
     "audio.edit.split": ("audio", audio_edit_split),
     "audio.edit.tempo": ("audio", audio_edit_tempo),
     "audio.edit.trim": ("audio", audio_edit_trim),

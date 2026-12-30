@@ -40,6 +40,7 @@ bindings:
   - audio.edit.pitch-shift@1
   - audio.edit.remove-silence@1
   - audio.edit.split@1
+  - audio.edit.split-pauses@1
   - audio.edit.tempo@1
   - audio.edit.trim@1
   - audio.effects.distort@1
