@@ -5317,6 +5317,19 @@ class CleanUpTests(VideoFixture):
         changed = sum(abs(a - b) > 40 for one, two in zip(after[:350], untouched[:350]) for a, b in zip(one, two))
         self.assertEqual(changed, 0)                    # the whole pictures before are not deinterlaced
 
+        self.clip("short.mkv", "-filter_complex", moving(6, 25), "-c:v", "ffv1")        # 150 whole pictures
+        self.clip("long.mkv", "-filter_complex", moving(16, 50) + ",interlace=lowpass=off", "-c:v", "ffv1")
+        with open(listing, "w") as f:
+            f.write("file 'short.mkv'\nfile 'long.mkv'\n")
+        mostly = self.clip("mostly.mkv", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy")
+        before = self.gray(mostly)
+        after = self.gray(self.clean(mostly, noise=0)["path"])
+        untouched = self.gray(self.clean(mostly, noise=0.01, comb_lines="keep")["path"])
+        self.assertEqual(len(after), len(before))
+        self.assertLess(stripes(after[155:]), 0.1 * stripes(before[155:]))
+        changed = sum(abs(a - b) > 40 for one, two in zip(after[:120], untouched[:120]) for a, b in zip(one, two))
+        self.assertEqual(changed, 0)                    # nor when most of the video is woven
+
     def test_flicker_is_evened_out(self):
         path = self.clip("flicker.mp4", "-f", "lavfi", "-i", "color=gray:s=160x120:d=2:r=10,geq=lum=110+30*mod(N\\,2):cb=128:cr=128",
                          "-pix_fmt", "yuv420p")

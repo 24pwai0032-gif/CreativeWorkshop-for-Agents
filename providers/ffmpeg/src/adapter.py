@@ -3,6 +3,7 @@
 Calls the bundled FFmpeg binary strictly as a separate subprocess (process boundary for LGPL/GPL).
 Knows only FFmpeg and the protocol; knows nothing about the rest of CreativeWorkshop.
 """
+import collections
 import html
 import json
 import math
@@ -1533,20 +1534,36 @@ COMB_FRAMES = 5          # fewest woven pictures that make a window woven
 COMB_PAD = 0.5           # seconds added around a stretch: the detector is a few pictures late
 
 
+def _frame_kinds(inp):
+    """Yield (seconds, kind) for each picture as the detector reads it, keeping only the last lines of its log."""
+    cmd = [FFMPEG, "-hide_banner", "-nostdin", "-nostats", "-i", inp, "-map", "0:V:0", "-vf",
+           "idet,metadata=mode=print:key=lavfi.idet.multiple.current_frame", "-f", "null", "-"]
+    last = collections.deque(maxlen=8)          # to say what went wrong
+    with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                          errors="replace") as proc:
+        at = None
+        for line in proc.stderr:
+            last.append(line.rstrip())
+            time = re.search(r"pts_time:(\S+)", line)
+            kind = re.search(r"lavfi\.idet\.multiple\.current_frame=(\w+)", line)
+            if time:
+                at = float(time[1])
+            elif kind and at is not None:
+                yield at, kind[1]
+    if proc.returncode != 0:
+        tail = "\n".join(last)
+        raise RuntimeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
+
+
 def _comb_lines(inp):
     """Where the pictures are woven from two moments, as television and tape recordings are.
 
     None for nowhere, [] for the recording as a whole, else the stretches as (start, end) in seconds.
     """
-    log = _run(["-i", inp, "-map", "0:V:0", "-vf", "idet,metadata=mode=print:key=lavfi.idet.multiple.current_frame",
-                "-f", "null", "-"])
-    windows, woven, whole = {}, 0, 0
-    for at, kind in re.findall(r"pts_time:(\S+).*\n.*lavfi\.idet\.multiple\.current_frame=(tff|bff|progressive)", log):
-        count = windows.setdefault(int(float(at) // COMB_WINDOW), [0, 0])
-        count[kind == "progressive"] += 1
-        woven, whole = woven + (kind != "progressive"), whole + (kind == "progressive")
-    if woven > whole:
-        return []
+    windows = {}                        # one small count for each second, however long the video is
+    for at, kind in _frame_kinds(inp):
+        if kind in ("tff", "bff", "progressive"):
+            windows.setdefault(int(at // COMB_WINDOW), [0, 0])[kind == "progressive"] += 1
     spans = []
     for n, (yes, no) in sorted(windows.items()):
         if yes < COMB_FRAMES or yes <= no:
@@ -1555,7 +1572,11 @@ def _comb_lines(inp):
         if spans and start <= spans[-1][1]:
             start = spans.pop()[0]
         spans.append((start, end))
-    return spans or None
+    if not spans:       # too short for a window to fill: judge the recording as a whole
+        woven, whole = (sum(count[side] for count in windows.values()) for side in (0, 1))
+        return [] if woven > whole else None
+    everywhere = len(spans) == 1 and spans[0][0] == 0 and spans[0][1] >= (max(windows) + 1) * COMB_WINDOW
+    return [] if everywhere else spans
 
 
 def video_restore_clean_up(inp, s, out_dir):
