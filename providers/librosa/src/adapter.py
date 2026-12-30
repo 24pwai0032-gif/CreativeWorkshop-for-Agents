@@ -1,4 +1,4 @@
-"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis and for matching two recordings."""
+"""librosa provider: speaks provider-protocol@1 for musical beat, tempo, pitch and key analysis, for fitting music to a length and for matching two recordings."""
 import json
 import os
 import subprocess
@@ -15,7 +15,10 @@ import soundfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import chords  # noqa: E402
+import fit_music  # noqa: E402
+import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
+import multicam  # noqa: E402
 
 PROVIDER = "librosa"
 
@@ -41,10 +44,10 @@ def _listen(sound):
     return mix, sr
 
 
-def _load(inp, out_dir):
-    """The sound as mono at its own rate. Formats libsndfile can't open, such as M4A, AAC and WMA, go through ffmpeg first."""
+def _read(inp, out_dir):
+    """All channels at their own rate. Formats libsndfile can't open, such as M4A, AAC and WMA, go through ffmpeg first."""
     try:
-        return _listen(librosa.load(inp, sr=None, mono=False))
+        return librosa.load(inp, sr=None, mono=False)
     except soundfile.LibsndfileError:
         pass
     with tempfile.TemporaryDirectory(dir=out_dir) as work:
@@ -54,7 +57,12 @@ def _load(inp, out_dir):
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode or not os.path.isfile(wav):
             raise ValueError(f"no sound could be read from this file: {proc.stderr.strip()[-300:]}")
-        return _listen(librosa.load(wav, sr=None, mono=False))
+        return librosa.load(wav, sr=None, mono=False)
+
+
+def _load(inp, out_dir):
+    """The sound as mono at its own rate."""
+    return _listen(_read(inp, out_dir))
 
 
 def analyze_beats(inp, s, out_dir):
@@ -198,18 +206,28 @@ def analyze_chords(inp, s, out_dir):
     return chords.write(y, KEY_RATE, bool(s.get("sevenths", False)), float(s.get("shortest", 0.5)), out_dir)
 
 
+def separate_melody_drums(inp, s, out_dir):
+    y, sr = _read(inp, out_dir)
+    return melody_drums.write(np.atleast_2d(y), sr, float(s.get("strictness", 1)), str(s.get("format", "wav")), out_dir)
+
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
     "audio.analyze.chords": analyze_chords,
+    "audio.edit.fit-length": fit_music.fit,
+    "audio.separate.melody-drums": separate_melody_drums,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
+ARCHIVE_HANDLERS = {"video.timeline.multicam": multicam.invoke}
 
 
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap in ARCHIVE_HANDLERS:
+        return {"outputs": ARCHIVE_HANDLERS[cap](params["inputs"], params["settings"], params["output_dir"])}
     if cap in VIDEO_HANDLERS:
         inputs = params["inputs"]
         return {"outputs": VIDEO_HANDLERS[cap](inputs["video"]["path"], inputs["audio"]["path"],
@@ -222,7 +240,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": librosa.__version__,
-            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS)]}
+            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS, *ARCHIVE_HANDLERS)]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -246,7 +264,7 @@ def main():
                 resp = _error(rid, "protocol.unknown-method", f"unknown method {req.get('method')!r}", "use describe or invoke")
             else:
                 resp = {"jsonrpc": "2.0", "id": rid, "result": method(req.get("params") or {})}
-        except mic_sync.Stop as exc:
+        except (mic_sync.Stop, fit_music.Stop) as exc:
             resp = _error(rid, exc.code, str(exc), exc.fix)
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"librosa does not implement {exc}", "check machine.yaml bindings")

@@ -5,6 +5,7 @@ import warnings
 
 import librosa
 import numpy as np
+from scipy import ndimage
 
 HOP = 512
 NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]     # as chord sheets write them
@@ -12,6 +13,9 @@ TRIADS = {"": (0, 4, 7), "m": (0, 3, 7)}
 SEVENTHS = {"7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10)}
 QUALITY = {"": "major", "m": "minor", "7": "dominant seventh", "maj7": "major seventh", "m7": "minor seventh"}
 OVERTONES = ((0, 1.0), (7, 0.25), (4, 0.08))      # one key also sounds a little of its fifth and its third
+NO_CHORD = 0.72     # chords fit by 0.8 to 1, other sounds by 0.5 to 0.7
+WEAKEST = 0.15      # the softest note of a chord against the loudest note; the third overtone of one note is below 0.1
+BELONGS = 0.6       # the share of the sound that lies on the notes of the chord; in speech it is about 0.4
 QUIET_DB = 45       # this far below the loud parts there is only room noise or a tail
 
 
@@ -38,17 +42,31 @@ def _notes(y, rate):
     return chroma, np.sqrt((harmonic ** 2).sum(axis=0))
 
 
+def _doubt(chroma, kinds, rate):
+    """For every chord and moment, how much is missing for it to be a chord at all. One note and its overtones resemble
+    a chord with that note in it, and the glides of a voice touch all notes, so the best fit alone proves nothing."""
+    calm = ndimage.uniform_filter1d(chroma, max(1, round(0.4 * rate / HOP)), axis=1, mode="nearest")
+    top, whole, found = np.maximum(calm.max(axis=0), 1e-9), np.maximum(calm.sum(axis=0), 1e-9), []
+    for root, ending, _ in kinds:
+        notes = calm[[(root + step) % 12 for step in {**TRIADS, **SEVENTHS}[ending]]]
+        weakest = np.clip(notes[:3].min(axis=0) / top / WEAKEST, 0, 1)          # root, third and fifth all sound
+        share = np.clip(notes.sum(axis=0) / whole / BELONGS, 0, 1)              # and little else does
+        found.append(0.3 * (1 - weakest) + 0.6 * (1 - share))
+    return np.array(found)
+
+
 def find(y, rate, sevenths=False, shortest=0.5):
     """The chords in order as (start, end, root, ending); root is None where no chord sounds."""
     chroma, loud = _notes(y, rate)
     kinds = _templates(sevenths)
+    doubt = _doubt(chroma, kinds, rate)
     chroma = np.sqrt(chroma)        # loud notes count less, so that a soft seventh is heard next to them
     level = chroma / np.maximum(np.linalg.norm(chroma, axis=0), 1e-9)
-    fit = np.array([shape for _, _, shape in kinds]) @ level
+    fit = np.array([shape for _, _, shape in kinds]) @ level - doubt
     quiet = loud < max(np.percentile(loud, 95) * 10 ** (-QUIET_DB / 20), 1e-6)
     fit[:, quiet] = 0
-    # A row for "no chord", which wins in pauses and where nothing fits, such as a drum solo.
-    fit = np.vstack([fit, np.where(quiet, 1.0, 0.62)])
+    # A row for "no chord", which wins in pauses and where nothing fits, such as a drum solo, a single note or speech.
+    fit = np.vstack([fit, np.where(quiet, 1.0, NO_CHORD)])
     chance = np.exp(18 * fit)
     chance /= chance.sum(axis=0)
     # A chord goes on unless the notes clearly change. The shorter chords may be, the easier a change is.
@@ -80,7 +98,8 @@ def _join(parts, i):
 
 
 def _clock(seconds):
-    return f"{int(seconds) // 60}:{seconds % 60:04.1f}"
+    tenths = round(seconds * 10)        # first, or 59.98 seconds would read 0:60.0
+    return f"{tenths // 600}:{tenths % 600 / 10:04.1f}"
 
 
 def write(y, rate, sevenths, shortest, out_dir):

@@ -19,7 +19,9 @@ sounds in total, so the ones to practise first are on top.
 
 - By default every chord is major or minor. With `sevenths` it also tells G7,
   Cmaj7 and Am7 apart.
-- `none` marks pauses, drum breaks and places where no chord fits.
+- `none` marks pauses, drum breaks, single notes and places where no chord fits.
+  A chord counts when its root, third and fifth all sound, so a melody without
+  accompaniment, a bare fifth or a voice gives no chords.
 - Too many changes? Raise `shortest` to about 1. Quick changes missing? Lower it
   to 0.25.
 - Distorted guitars, bass solos and songs tuned between two keys are harder. If

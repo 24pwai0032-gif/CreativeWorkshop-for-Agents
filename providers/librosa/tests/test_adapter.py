@@ -17,6 +17,13 @@ import soundfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 import mic_sync  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))       # tests run isolated: name our own folder
+from test_fit_music import FitMusicTests  # noqa: E402,F401
+from test_multicam_clock import MulticamClockTests  # noqa: E402,F401
+from test_multicam_edit import MulticamEditTests  # noqa: E402,F401
+from test_multicam_render import RenderTests  # noqa: E402,F401
+from test_multicam_speakers import SpeakerTests  # noqa: E402,F401
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -305,6 +312,33 @@ class LibrosaTests(unittest.TestCase):
         plain = {row["chord"] for row in self.chords(path)[0]["chords"]}
         self.assertFalse([name for name in plain if name.endswith("7")])
 
+    def sound(self, samples):
+        path = os.path.join(self.tmp, "sound.wav")
+        soundfile.write(path, samples, 22050)
+        return path
+
+    def test_one_note_or_a_voice_is_not_a_chord(self):
+        rate = 22050
+        time = np.arange(2 * rate) / rate
+        plain = {f"{pitch} Hz": np.sin(2 * np.pi * pitch * time) for pitch in (110, 220, 440, 880)}
+        for name, sound in plain.items():
+            with self.subTest(sound=name):
+                self.assertIn("no chords found", self.chords(self.sound(sound * 0.5))[0])
+        for notes in ((57,), (48,), (48, 60), (48, 55)):              # plucked, with overtones; an octave; an open fifth
+            with self.subTest(notes=notes):
+                self.assertIn("no chords found", self.chords(self.song(notes))[0])
+        tune = self.song(*((n,) for n in (60, 62, 64, 65, 67, 69, 71, 72)), seconds=0.5)
+        self.assertIn("no chords found", self.chords(tune)[0])
+        self.assertIn("no chords found", self.chords(os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"))[0])
+        # Next to a chord, a note alone is a gap in the song.
+        mixed = self.chords(self.song(self.C, (69,), self.G))[0]["chords"]
+        self.assertEqual([row["chord"] for row in mixed], ["C", "none", "G"])
+
+    def test_a_minute_begins_after_its_last_second(self):
+        import chords
+        self.assertEqual([chords._clock(at) for at in (0, 59.94, 59.98, 60, 119.96, 125.25)],
+                         ["0:00.0", "0:59.9", "1:00.0", "1:00.0", "2:00.0", "2:05.2"])
+
     def test_pauses_passing_chords_and_recordings_without_chords(self):
         pause = self.song(self.C, (), self.G)
         self.assertEqual([row["chord"] for row in self.chords(pause, shortest=0.3)[0]["chords"]], ["C", "none", "G"])
@@ -313,6 +347,75 @@ class LibrosaTests(unittest.TestCase):
         self.assertTrue(all(row["end"] - row["start"] >= 0.69 for row in steady), steady)
         self.assertTrue(all(a["end"] == b["start"] and a["chord"] != b["chord"] for a, b in zip(steady, steady[1:])))
         self.assertIn("silent", self.chords(self.recording("empty.wav", [0] * 44100))[0])
+
+    def band(self, seconds=4, rate=22050, name="band.wav"):
+        """A held chord on the left and drum hits on the right, and the two alone."""
+        time = np.arange(int(seconds * rate)) / rate
+        chord = sum(np.sin(2 * np.pi * hz * time) for hz in (220, 277.2, 329.6)) * 0.12
+        hits, noise = np.zeros(len(time)), np.random.default_rng(2)
+        for at in range(0, len(time), rate // 2):
+            hit = noise.normal(0, 0.25, min(400, len(time) - at))
+            hits[at:at + 400] += hit * np.exp(-np.arange(len(hit)) / 90)
+        path = os.path.join(self.tmp, name)
+        soundfile.write(path, np.column_stack([chord + hits * 0.3, chord * 0.3 + hits]), rate, subtype="FLOAT")
+        return path, chord, hits
+
+    def parts(self, path, **settings):
+        reply = self.invoke("audio.separate.melody-drums@1", settings, path)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        files = reply["result"]["outputs"]
+        return [soundfile.read(files[name]["path"])[0] for name in ("melody", "drums")], files
+
+    @staticmethod
+    def alike(one, two):
+        return float(np.corrcoef(one, two)[0, 1])
+
+    def test_notes_and_drums_go_to_their_own_track(self):
+        path, chord, hits = self.band()
+        (melody, drums), files = self.parts(path)
+        self.assertGreater(self.alike(melody[:, 0], chord), 0.98)
+        self.assertGreater(self.alike(drums[:, 1], hits), 0.95)
+        self.assertLess(abs(self.alike(drums[:, 0], chord)), 0.2)
+        for part in (melody, drums):
+            self.assertEqual(part.shape, (4 * 22050, 2))
+        # Each sound stays on its side of the stereo picture.
+        self.assertAlmostEqual(np.std(melody[:, 1]) / np.std(melody[:, 0]), 0.3, delta=0.05)
+        self.assertAlmostEqual(np.std(drums[:, 0]) / np.std(drums[:, 1]), 0.3, delta=0.1)
+        self.assertEqual((files["melody"]["props"]["channels"], files["drums"]["props"]["sample_rate"]), (2, 22050))
+
+    def test_together_they_are_the_original_unless_strict(self):
+        path, _, _ = self.band()
+        original = soundfile.read(path)[0]
+        (melody, drums), _ = self.parts(path)
+        self.assertLess(np.abs(melody + drums - original).max(), 1e-3)
+        (strict_melody, strict_drums), _ = self.parts(path, strictness=4, format="flac")
+        self.assertGreater(np.abs(strict_melody + strict_drums - original).max(), 1e-2)
+        self.assertLess(np.std(strict_drums), np.std(drums))
+
+    def test_a_long_song_has_no_seams(self):
+        rate = 8000
+        time = np.arange(300 * rate) / rate           # longer than one block, which ends after 262 seconds
+        path = os.path.join(self.tmp, "long.wav")
+        soundfile.write(path, 0.4 * np.sin(2 * np.pi * 440 * time), rate, subtype="FLOAT")
+        (melody, drums), _ = self.parts(path)
+        self.assertEqual((len(melody), melody.ndim), (300 * rate, 1))
+        seam = 4096 * 512
+        self.assertLess(np.abs(drums[seam - 4000:seam + 4000]).max(), 0.01)
+
+    def test_loud_parts_are_lowered_together_and_silence_is_refused(self):
+        path, _, _ = self.band(name="quiet.wav")
+        sound, rate = soundfile.read(path)
+        loud = os.path.join(self.tmp, "loud.wav")
+        soundfile.write(loud, sound * 3, rate, subtype="FLOAT")
+        (melody, drums), files = self.parts(loud)
+        lowered = files["melody"]["props"]["lowered_db"]
+        self.assertGreater(lowered, 0)
+        self.assertEqual(lowered, files["drums"]["props"]["lowered_db"])
+        self.assertLess(np.abs((melody + drums) * 10 ** (lowered / 20) - sound * 3).max(), 0.01)
+        self.assertIn("silent", self.parts(self.recording("none.wav", [0] * 9000))[0])
+        short, _ = self.parts(self.recording("click.wav", self.note(440, 0.03)))
+        self.assertEqual(len(short[0]), 661)
 
 
 RATE = 16000
