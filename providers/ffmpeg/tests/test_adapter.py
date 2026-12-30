@@ -56,6 +56,19 @@ def face(path, start=0.0, end=4.0, size=60):
     return [(t, path(t) - size / 2, path(t) + size / 2) for t in times]
 
 
+def cut_off_jpeg(path, out):
+    """A JPEG that ends in its Huffman tables, as an interrupted download of one written by libjpeg does.
+    Its size can still be read, but no picture can be decoded from it."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x200", "-frames:v", "1",
+                    "-huffman", "optimal", path], check=True)
+    with open(path, "rb") as f:
+        data = f.read()
+    size, tables = data.index(b"\xff\xc0"), data.index(b"\xff\xc4")    # FFmpeg writes the tables first, libjpeg the size
+    length = int.from_bytes(data[size + 2:size + 4], "big")
+    with open(out, "wb") as f:
+        f.write(data[:tables] + data[size:size + 2 + length] + data[tables:tables + 150])
+    return out
+
 class SlideshowPlanTests(unittest.TestCase):
     def test_beats_are_rounded_one_by_one_so_a_long_song_does_not_drift(self):
         beats = [n * 0.3013 for n in range(1, 600)]
@@ -2423,6 +2436,17 @@ class FFmpegAdapterTests(unittest.TestCase):
             props = self.run_with("video.generate.audiogram@1", inputs, {"aspect": "4:5", "width": 400})["result"]["outputs"]["video"]["props"]
             self.assertEqual((props["width"], props["height"], props["has_audio"]), (400, 500, True))
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
+
+    def test_a_cover_that_cannot_be_read_is_refused_at_once(self):
+        # FFmpeg with -loop 1 retried both of these forever
+        cut = cut_off_jpeg(os.path.join(self.tmp, "whole.jpg"), os.path.join(self.tmp, "cut.jpg"))
+        junk = os.path.join(self.tmp, "junk.png")
+        with open(junk, "w", encoding="utf-8") as f:
+            f.write("not a picture")
+        for cover in (cut, junk):
+            error = self.run_with("video.generate.audiogram@1", {"audio": self.audio, "cover": cover})["error"]["data"]
+            self.assertEqual(error["code"], "video.bad-cover")
+            self.assertIn("cannot be read", error["message"])
 
     def test_an_audiogram_is_the_same_file_every_time(self):
         made = []
@@ -6013,6 +6037,12 @@ class GreenScreenTests(VideoFixture):
                 self.near(picture[0], (0x80, 0x20, 0x60))
                 self.near(picture[15], (0x80, 0x20, 0x60))
                 self.near(picture[5 * 16 + 8], (0xd9, 0xa0, 0x7a))
+
+    def test_a_background_picture_that_cannot_be_read_is_refused_at_once(self):
+        # its size can still be read, so only decoding it finds the damage
+        cut = cut_off_jpeg(os.path.join(self.dir, "whole.jpg"), os.path.join(self.dir, "cut.jpg"))
+        with self.assertRaisesRegex(adapter.Stop, "cannot be read"):
+            self.key(self.filmed(), background=cut)
 
     def test_without_a_background_it_is_transparent(self):
         video = self.key(self.filmed())
