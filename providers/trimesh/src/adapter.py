@@ -17,6 +17,7 @@ import papersheets  # noqa: E402
 import hollow  # noqa: E402
 import relief  # noqa: E402
 import slices  # noqa: E402
+import voxelize  # noqa: E402
 
 PROVIDER = "trimesh"
 
@@ -606,6 +607,14 @@ def image_convert_relief(inp, s, out_dir):
     return made
 
 
+def mesh_voxelize(inp, s, out_dir):
+    mesh = _load_mesh(inp)
+    result, props = voxelize.voxelize_mesh(mesh, s)
+    made = _export_mesh(result, out_dir, str(s.get("format", "glb")))
+    made["mesh"]["props"].update(props)
+    return made
+
+
 def mesh_split_parts(inp, s, out_dir):
     mesh = _load_mesh(inp)
     out = os.path.join(out_dir, "parts.zip")
@@ -633,6 +642,7 @@ HANDLERS = {
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.split-parts": mesh_split_parts,
     "3d.mesh.transform": mesh_transform,
+    "3d.mesh.voxelize": mesh_voxelize,
     "image.convert.relief": image_convert_relief,
 }
 
