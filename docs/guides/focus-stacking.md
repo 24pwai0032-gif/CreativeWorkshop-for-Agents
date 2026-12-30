@@ -18,6 +18,8 @@ How to take the photos:
 - Focus on the nearest part first, then go back step by step. Every part has to
   be sharp in at least one photo, and neighbours should share a sharp zone.
 - Two photos are enough for a landscape. A ring or an insect needs 5 to 30.
+  Up to 300 work, of 60 megapixels at most. A long series takes longer, but no
+  more memory than a short one.
 
 `sharpest_share` in the result says how much of the picture each photo gave. A
 photo with nearly 0 was not needed. If a part is still soft, no photo was sharp
