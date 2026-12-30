@@ -74,6 +74,7 @@ CAPABILITY_FIXTURES = {
     "audio.edit.fit-length": os.path.join(ROOT, "conformance", "fixtures", "audio", "music.ogg"),
     "audio.edit.bleep": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),
     "audio.mix.microphones": os.path.join(ROOT, "conformance", "fixtures", "archive", "microphones.zip"),
+    "audio.restore.de-ess": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),
     "audio.restore.enhance-speech": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),
     "document.convert.markup": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
     "document.convert.html-to-pdf": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.html"),
