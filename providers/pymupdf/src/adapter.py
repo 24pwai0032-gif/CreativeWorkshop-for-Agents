@@ -691,7 +691,9 @@ def pdf_split_spreads(inp, s, out_dir):
             raise ValueError("supply a scanned PDF")
         if source.get_ocgs():
             raise ValueError("this PDF has layers. Export a flat copy to preserve layer visibility")
+        starts = []                     # where each sheet's first page went
         for index, page in enumerate(source):
+            starts.append(len(result))
             if index == 0 and s.get("keep_cover"):
                 result.insert_pdf(source, from_page=0, to_page=0)
                 continue
@@ -713,6 +715,14 @@ def pdf_split_spreads(inp, s, out_dir):
                 target = result.new_page(width=side.width, height=side.height)
                 if page.get_contents():
                     target.show_pdf_page(target.rect, source, index, clip=side * unrotate, rotate=-rotation)
+        # The pages are drawn anew, so what belongs to the whole document has to be carried over.
+        result.set_metadata(source.metadata)
+        result.set_toc([[level, title, starts[number - 1] + 1 if number > 0 else -1]
+                        for level, title, number in source.get_toc()])
+        for name in source.embfile_names():
+            info = source.embfile_info(name)
+            result.embfile_add(name, source.embfile_get(name), filename=info.get("filename") or name,
+                               desc=info.get("description") or "")
         result.save(path, garbage=3, deflate=True, no_new_id=True)
         props = {"pages": len(result), "format": "pdf", "bytes": os.path.getsize(path)}
     return {"document": {"path": path, "format": "pdf", "props": props}}

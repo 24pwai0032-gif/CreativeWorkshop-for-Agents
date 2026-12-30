@@ -13,6 +13,30 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 ADAPTER = os.path.join(SRC, "adapter.py")
 
 
+class SplitSpreadsKeeps(unittest.TestCase):
+    def test_bookmarks_title_and_attachments_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "book.pdf")
+            doc = fitz.open()
+            for _ in range(3):
+                doc.new_page(width=800, height=600).insert_text((50, 50), "spread")
+            doc.set_toc([[1, "One", 1], [2, "Three", 3]])
+            doc.set_metadata({"title": "My Book"})
+            doc.embfile_add("notes.txt", b"hi", filename="notes.txt")
+            doc.save(path)
+            doc.close()
+            request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+                "capability": "document.pdf.split-spreads@1", "settings": {},
+                "inputs": {"document": {"path": path, "format": "pdf"}}, "output_dir": tmp}}
+            out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                                 capture_output=True, text=True, encoding="utf-8").stdout
+            result = fitz.open(json.loads(out)["result"]["outputs"]["document"]["path"])
+            self.assertEqual(result.get_toc(), [[1, "One", 1], [2, "Three", 5]])
+            self.assertEqual(result.metadata["title"], "My Book")
+            self.assertEqual(result.embfile_get("notes.txt"), b"hi")
+            result.close()
+
+
 class PdfTableOfContentsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
