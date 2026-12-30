@@ -138,10 +138,30 @@ def _print_size(data):
     return b""
 
 
-def _restore_details(path, source):
-    """Put back what caesium loses without being asked to: the print size, and how long each WebP frame stays.
+def _gif_times(source, result):
+    """The GIF result with each frame held as long as in the source: caesium shortens the pause on the last one."""
+    wanted = [part[4:6] for name, part in _parts(source) if name == b"!\xf9"]
+    parts = _parts(result)
+    held = [at for at, (name, _) in enumerate(parts) if name == b"!\xf9"]
+    if not wanted or not held:
+        return result
+    if len(wanted) == len(held):
+        times = wanted
+    else:                               # frames were merged, so give what is missing to the last one
+        now = [int.from_bytes(parts[at][1][4:6], "little") for at in held]
+        now[-1] = min(0xFFFF, now[-1] + max(0, sum(int.from_bytes(time, "little") for time in wanted) - sum(now)))
+        times = [time.to_bytes(2, "little") for time in now]
+    for at, time in zip(held, times):
+        name, part = parts[at]
+        parts[at] = (name, part[:4] + time + part[6:])
+    return b"".join(part for _, part in parts)
 
-    It gives every frame the time of the next one, which is visible in any animation with a pause.
+
+def _restore_details(path, source):
+    """Put back what caesium loses without being asked to: the print size, and how long each frame stays.
+
+    It gives every WebP frame the time of the next one, and the last GIF frame the time of the one before it,
+    which is visible in any animation with a pause.
     """
     with open(path, "rb") as f:
         data = f.read()
@@ -150,6 +170,8 @@ def _restore_details(path, source):
         fixed = data[:13] + size + data[18:]
     elif data[:8] == b"\x89PNG\r\n\x1a\n" and size and not _print_size(data):
         fixed = data[:33] + size + data[33:]        # straight after the signature and header
+    elif data[:3] == b"GIF" and source[:3] == b"GIF":
+        fixed = _gif_times(source, data)
     elif data[8:12] == b"WEBP" and source[8:12] == b"WEBP":
         times = [chunk[20:23] for name, chunk in _chunks(source) if name == b"ANMF"]
         chunks = _chunks(data)
