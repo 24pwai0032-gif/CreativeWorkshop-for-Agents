@@ -42,7 +42,8 @@ _EXPLAIN = {"type": "boolean", "default": False, "description": "Also report whi
 TOOLS = [
     {"name": "search", "title": "Search utilities",
      "description": "Find utilities and recipes by words, by input type, by output type, or any mix. "
-                    "With no arguments it lists everything.",
+                    "With no arguments it lists each area (image, video, audio, ...) with its number of "
+                    "blocks, and says how to list blocks.",
      "inputSchema": _obj({
          "query": {"type": "string", "description": "What you want to do, in plain words (e.g. 'blur', 'vector logo')."},
          "in_type": {"type": "string", "description": "Media type that goes in, e.g. Image."},
@@ -181,8 +182,18 @@ class MCP:
 
     # ------------------------------------------------------------ the five verbs
 
-    def search(self, query="", in_type=None, out_type=None, limit=50):
+    def search(self, query="", in_type=None, out_type=None, limit=None):
         found = self.registry.search(query, self._type(in_type), self._type(out_type))
+        if limit is None and not query.strip() and not in_type and not out_type:
+            # No arguments: an overview of every area, so that no area is hidden behind the first 50 ids.
+            areas = {}
+            for b in found:
+                area = b["id"].split(".", 1)[0]
+                areas[area] = areas.get(area, 0) + 1
+            return {"count": len(found), "areas": dict(sorted(areas.items())), "truncated": False,
+                    "hint": "search with query, in_type or out_type to list blocks, "
+                            "for example in_type: 'Image', or pass limit (up to 500) to list blocks of every area"}
+        limit = 50 if limit is None else limit
         return {"count": len(found), "blocks": [self._summary(b) for b in found[:limit]],
                 "truncated": len(found) > limit}
 
