@@ -1095,7 +1095,7 @@ class Adapter(unittest.TestCase):
         out = self.invoke("image.geometry.crop@1", {"box": "0,0,4,4"}, path=path)["result"]["outputs"]["image"]
         self.assertEqual(_open_copy(out["path"]).getpixel((0, 0)), 20000)
 
-    def deep_tiff(self, name, rows, *, channels=1, big=False, packed=False):
+    def deep_tiff(self, name, rows, *, channels=1, big=False, packed=False, signed=False):
         """A TIFF with 16-bit samples, written by hand: Pillow writes neither 16-bit colour nor the other byte order."""
         order = ">" if big else "<"
         data = b"".join(struct.pack(order + "H", value) for row in rows for pixel in row
@@ -1105,6 +1105,8 @@ class Adapter(unittest.TestCase):
         tags = {256: (3, len(rows[0])), 257: (3, len(rows)), 258: (3, None), 259: (3, 8 if packed else 1),
                 262: (3, 2 if channels > 2 else 1), 273: (4, None), 277: (3, channels), 278: (3, len(rows)),
                 279: (4, len(data)), 284: (3, 1)}
+        if signed:
+            tags[339] = (3, 2)  # signed integer samples
         if channels == 4:
             tags[338] = (3, 2)                                  # the fourth sample is how opaque the pixel is
         depths_at = 8 + 2 + 12 * len(tags) + 4
@@ -1123,6 +1125,22 @@ class Adapter(unittest.TestCase):
             f.write((b"MM" if big else b"II") + struct.pack(order + "HI", 42, 8) + struct.pack(order + "H", len(tags))
                     + entries + struct.pack(order + "I", 0) + struct.pack(order + "H" * channels, *[16] * channels) + data)
         return path
+
+    def test_signed_16_bit_grays_are_not_mistaken_for_color(self):
+        for big in (False, True):
+            with self.subTest(big=big):
+                path = self.deep_tiff("signed.tif", [[25, 3000]], big=big, signed=True)
+                reply = self.invoke("image.geometry.flip@1", {"direction": "horizontal"}, path=path)
+                self.assertIn("result", reply, reply)
+                out = _open_copy(reply["result"]["outputs"]["image"]["path"])
+                self.assertEqual(list(out.get_flattened_data()), [3000, 25])
+
+        path = self.deep_tiff("negative.tif", [[0xffff, 25]], signed=True)
+        reply = self.invoke("image.geometry.flip@1", {"direction": "horizontal"}, path=path)
+        self.assertIn("outside 0 to 65535", reply["error"]["data"]["message"])
+        reply = self.invoke("image.format.convert@1", {"format": "tiff", "quality": 90}, path=path)
+        out = _open_copy(reply["result"]["outputs"]["image"]["path"])
+        self.assertEqual(list(out.get_flattened_data()), [-1, 25])
 
     def test_16_bit_grays_in_the_other_byte_order_are_read_right(self):
         ramp = [[x * 1000 + y * 10 for x in range(64)] for y in range(64)]
@@ -1541,6 +1559,41 @@ class Adapter(unittest.TestCase):
             for numbers in ((0, odd, 1), (odd, 0, 1), (0, 1, odd), (odd, odd, odd)):
                 with self.subTest(numbers=numbers):
                     self.assertIn("not numbers", self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"])
+
+    def test_sideways_uncompressed_tiffs_are_not_scrambled(self):
+        picture = Image.new("L", (300, 180), 255)
+        draw = ImageDraw.Draw(picture)
+        draw.ellipse((20, 20, 120, 160), fill=80)
+        draw.rectangle((160, 30, 280, 90), fill=0)
+        plain, packed = os.path.join(self.dir, "side.tif"), os.path.join(self.dir, "side-lzw.tif")
+
+        def made(capability, settings, path):
+            out = self.invoke(capability, settings, path)["result"]["outputs"]["image"]["path"]
+            image = _open_copy(out)
+            return image.size, image.convert("RGBA").tobytes()
+
+        for mode in ("L", "CMYK", "RGBA", "P"):
+            for turn in (5, 6, 7, 8):
+                picture.convert(mode).save(plain, tiffinfo={274: turn})
+                picture.convert(mode).save(packed, compression="tiff_lzw", tiffinfo={274: turn})
+                for capability, settings in (("image.geometry.auto-orient@1", {}),
+                                             ("image.format.convert@1", {"format": "png", "quality": 90})):
+                    with self.subTest(mode=mode, turn=turn, capability=capability):
+                        got = made(capability, settings, plain)
+                        self.assertEqual(got[0], (180, 300))
+                        self.assertEqual(got, made(capability, settings, packed))
+        base = os.path.join(self.dir, "base.png")
+        Image.new("RGB", (180, 300), "white").save(base)
+        picture.save(plain, tiffinfo={274: 6})
+        picture.save(packed, compression="tiff_lzw", tiffinfo={274: 6})
+
+        def covered(overlay):
+            out = self.call({"method": "invoke", "params": {
+                "capability": "image.composite.overlay@1", "settings": {}, "output_dir": self.dir,
+                "inputs": {"image": {"path": base}, "overlay": {"path": overlay}}}})[0]
+            return _open_copy(out["result"]["outputs"]["image"]["path"]).tobytes()
+
+        self.assertEqual(covered(plain), covered(packed))
 
     def test_properties_describe_a_float_picture_as_it_is(self):
         path = os.path.join(self.dir, "depth.tif")
