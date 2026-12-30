@@ -173,8 +173,15 @@ class Tools(unittest.TestCase):
                 self.assertEqual(sum(data["areas"].values()), data["count"])
                 self.assertIn("image", data["areas"])
                 self.assertIn("video", data["areas"])
-                self.assertFalse(data["truncated"])
+                self.assertEqual(data["truncated"], len(blocks) > 50)
                 self.assertIn("limit", data["hint"])
+
+    def test_search_overview_keeps_the_first_page_for_existing_clients(self):
+        overview, _ = self.call("search")
+        page, _ = self.call("search", limit=50)
+        for key in ("count", "blocks", "truncated"):
+            self.assertEqual(overview[key], page[key])
+        self.assertNotIn("areas", page)
 
     def test_search_description_says_what_no_arguments_returns(self):
         tools = self.mcp.handle(request(1, "tools/list"))["result"]["tools"]
