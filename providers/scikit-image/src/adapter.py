@@ -18,6 +18,7 @@ import depth  # noqa: E402
 import connect_dots  # noqa: E402
 import low_light  # noqa: E402
 import screen_print  # noqa: E402
+import string_art  # noqa: E402
 
 PROVIDER = "scikit-image"
 # Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
@@ -643,6 +644,7 @@ HANDLERS = {
     "image.convert.screen-print": screen_print.separate,
     "image.filter.denoise": filter_denoise,
     "image.restore.deblur": restore_deblur,
+    "image.convert.string-art": string_art.make,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
     "image.geometry.straighten": geometry_straighten,
