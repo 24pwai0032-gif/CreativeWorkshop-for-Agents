@@ -827,6 +827,91 @@ def pdf_booklet(inp, s, out_dir):
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
 
 
+# One-sheet mini-zine. Each entry is (row, column, upside down) on the landscape
+# sheet for pages 1 to 8, spine on the left. The sheet folds into four leaves,
+# 1|2, 3|4, 5|6 and 7|8. Leaves 1|2 and 5|6 fold over the long centre line, so
+# their second page is printed upside down; 3|4 and 7|8 fold over the short
+# centre line across the cut, so both their pages face the same way. Consecutive leaves
+# meet at the spine folds on either side of the outer columns.
+_ZINE_SLOTS = ((1, 3, False), (0, 3, True), (0, 2, True), (0, 1, True),
+               (0, 0, True), (1, 0, False), (1, 1, False), (1, 2, False))
+
+
+def _zine_guides(sheet, width, height):
+    fold = {"color": (0.55, 0.55, 0.55), "width": 0.5, "dashes": "[1 2] 0"}
+    middle = height / 2
+    for column in (1, 2, 3):
+        x = width * column / 4
+        sheet.draw_line((x, 0), (x, height), **fold)
+    for start, stop in ((0, width / 4), (width * 3 / 4, width)):
+        sheet.draw_line((start, middle), (stop, middle), **fold)
+    sheet.draw_line((width / 4, middle), (width * 3 / 4, middle),
+                    color=(0, 0, 0), width=0.75, dashes="[6 3] 0")
+
+
+def pdf_mini_zine(inp, s, out_dir):
+    paper = s.get("paper", "a4")
+    binding = s.get("binding", "left")
+    margin_mm = s.get("margin_mm", 4)
+    guides = s.get("guides", True)
+    if paper not in ("a3", "a4", "a5", "us-letter", "us-legal"):
+        raise ValueError("paper must be a3, a4, a5, us-letter or us-legal")
+    if binding not in ("left", "right"):
+        raise ValueError("binding must be left or right")
+    if type(margin_mm) not in (int, float) or not 0 <= margin_mm <= 20:
+        raise ValueError("margin_mm must be a number between 0 and 20")
+    if type(guides) is not bool:
+        raise ValueError("guides must be true or false")
+
+    width, height = fitz.paper_size(paper.removeprefix("us-") + "-l")
+    margin = margin_mm * 72 / 25.4
+    cell_width, cell_height = width / 4, height / 2
+    if min(cell_width, cell_height) <= 2 * margin:
+        raise ValueError("margin_mm leaves no room for the pages. Reduce margin_mm or choose larger paper")
+
+    out = os.path.join(out_dir, "mini-zine.pdf")
+    with fitz.open(inp) as source, fitz.open() as zine:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("a mini-zine needs a PDF with at least one page")
+        if len(source) > 8:
+            raise ValueError(f"a mini-zine holds at most 8 pages and this PDF has {len(source)}. "
+                             "Pick 8 pages with document.pdf.extract-pages, or print a longer "
+                             "document with document.pdf.booklet")
+        # show_pdf_page copies the artwork without the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
+        displays = [page.rect for page in source]
+        _bake_for_print(source)
+        sheet = zine.new_page(width=width, height=height)
+        for index, page in enumerate(source):
+            if displays[index].is_empty or displays[index].is_infinite:
+                raise ValueError(f"page {index + 1} has invalid dimensions and cannot fit on the sheet")
+            row, column, upside_down = _ZINE_SLOTS[index]
+            if binding == "right":
+                column = 3 - column
+            slot = fitz.Rect(column * cell_width + margin, row * cell_height + margin,
+                             (column + 1) * cell_width - margin, (row + 1) * cell_height - margin)
+            if not page.get_contents():
+                continue
+            # Import the unrotated crop box and apply the display rotation in
+            # the placement (positive is counterclockwise), plus a half turn
+            # for the row that folds behind. show_pdf_page keeps the aspect
+            # ratio and centres the page in its slot.
+            angle = page.rotation
+            if angle:
+                page.set_rotation(0)
+            sheet.show_pdf_page(slot, source, index, rotate=(180 * upside_down - angle) % 360)
+        if guides:
+            _zine_guides(sheet, width, height)
+        zine.save(out, deflate=True, no_new_id=True)
+        blanks = 8 - len(source)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": 1, "sheets": 1, "zine_pages": 8,
+                                   "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
 def _visible_pdf_links(page):
     hidden = fitz.PDF_ANNOT_IS_HIDDEN | fitz.PDF_ANNOT_IS_NO_VIEW | fitz.PDF_ANNOT_IS_INVISIBLE
     for link in page.get_links():
@@ -2100,6 +2185,7 @@ HANDLERS = {
     "document.pdf.preflight": pdf_preflight,
     "document.pdf.booklet": pdf_booklet,
     "document.pdf.impose": pdf_impose,
+    "document.pdf.mini-zine": pdf_mini_zine,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.pdf.split-bookmarks": pdf_split_bookmarks,
@@ -2163,6 +2249,8 @@ def main():
                 fix = "use a PDF with files attached, each under its own plain file name"
             elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
+            elif capability == "document.pdf.mini-zine":
+                fix = "use an unlocked PDF with 1 to 8 pages and no layers, and change the setting that the message names"
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
