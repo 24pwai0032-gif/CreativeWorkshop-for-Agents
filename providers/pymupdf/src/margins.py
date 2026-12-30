@@ -120,14 +120,13 @@ def _trim(page, box, margin):
                      min(box[2] + margin, shown.width), min(box[3] + margin, shown.height))
     if kept.width >= shown.width - 1 / DOTS and kept.height >= shown.height - 1 / DOTS:
         return None
-    # The frame is stored as the page lies in the file: not turned, in its own unit, counted from the corner of its sheet.
-    flat = kept * page.derotation_matrix
-    flat.normalize()
+    # The frame is stored as the page lies in the file: in its own unit, not turned, and counted from the left edge
+    # of its sheet and down from its top edge, wherever the sheet itself starts.
     unit = (shown.get_area() / page.cropbox.get_area()) ** 0.5
-    flat = fitz.Rect(*(value / unit for value in flat))
-    start = page.cropbox_position
-    page.set_cropbox((fitz.Rect(flat.x0 + start.x, flat.y0 + start.y, flat.x1 + start.x, flat.y1 + start.y)
-                      & page.mediabox))
+    flat = (fitz.Rect(*(value / unit for value in kept)) * page.derotation_matrix).normalize()
+    start, sheet = page.cropbox_position, page.mediabox
+    page.set_cropbox(fitz.Rect(flat.x0 + start.x, flat.y0 + start.y, flat.x1 + start.x, flat.y1 + start.y)
+                     & fitz.Rect(sheet.x0, 0, sheet.x1, sheet.height))
     return min(shown.width / kept.width, shown.height / kept.height), shown.width / kept.width
 
 

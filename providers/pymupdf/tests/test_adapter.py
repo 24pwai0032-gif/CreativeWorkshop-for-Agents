@@ -1430,9 +1430,8 @@ class TrimMarginsTests(AdapterTestCase):
         """Where the page after lies on the page before, as both are shown: left, top, right, bottom in points."""
         old, new = before.cropbox, after.cropbox
         unit = (before.rect.get_area() / old.get_area()) ** 0.5
-        inner = fitz.Rect(*(unit * value for value in (new.x0 - old.x0, new.y0 - old.y0, new.x1 - old.x0, new.y1 - old.y0)))
-        inner = inner * before.rotation_matrix
-        return tuple(round(value, 2) for value in inner.normalize())
+        inner = fitz.Rect(new.x0 - old.x0, new.y0 - old.y0, new.x1 - old.x0, new.y1 - old.y0) * before.rotation_matrix
+        return tuple(round(unit * value, 2) for value in inner.normalize())     # a page is turned in its own unit
 
     def assert_part(self, before, after, frame=None):
         """The page after shows a part of the page before, dot for dot, and nothing else."""
@@ -1491,6 +1490,47 @@ class TrimMarginsTests(AdapterTestCase):
                 self.assert_part(before[0], after[0], frame)
                 self.assertEqual(after[0].rotation, turn)
                 self.assertEqual(props["trimmed"], 1)
+
+    def inked(self, sheet, ink, turn=0, unit=1):
+        """A page of 400 by 600 on a sheet that starts where it is told to, with these drawing commands on it."""
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=600)
+        doc.xref_set_key(page.xref, "MediaBox", sheet)
+        drawn = doc.get_new_xref()
+        doc.update_object(drawn, "<<>>")
+        doc.update_stream(drawn, ink)
+        doc.xref_set_key(page.xref, "Contents", f"{drawn} 0 R")
+        doc.xref_set_key(page.xref, "Rotate", str(turn))
+        if unit != 1:
+            doc.xref_set_key(page.xref, "UserUnit", str(unit))
+        return fitz.open("pdf", doc.tobytes())
+
+    def test_a_sheet_that_starts_above_or_below_zero_keeps_what_is_at_its_top(self):
+        # The frame of a page is counted down from the top of its sheet, not from zero.
+        for sheet, ink, frame in (("[0 100 400 700]", b"0 0 1 rg 60 600 200 80 re f", (50, 10, 270, 110)),
+                                  ("[0 -100 400 500]", b"0 0 1 rg 60 400 200 80 re f", (50, 10, 270, 110)),
+                                  ("[0 -100 400 500]", b"0 0 1 rg 60 -80 200 60 re f", (50, 510, 270, 590)),
+                                  ("[30 250 430 850]", b"0 0 1 rg 90 270 200 60 re f", (50, 510, 270, 590))):
+            for turn in (0, 90, 180, 270):
+                props, before, after = self.trim(self.inked(sheet, ink, turn))
+                with self.subTest(sheet=sheet, ink=ink, turn=turn):
+                    self.assertEqual(props["trimmed"], 1)
+                    self.assert_part(before[0], after[0], frame if turn == 0 else None)
+                    blue = self.picture(after[0]).getpixel((40, 40))
+                    self.assertEqual(blue, (0, 0, 255))                     # the drawing is still on the page
+                    sides = sorted((after[0].rect.width, after[0].rect.height))
+                    self.assertEqual(sides, sorted((frame[2] - frame[0], frame[3] - frame[1])))
+
+    def test_a_turned_page_with_its_own_unit(self):
+        ink = b"0 0 1 rg 60 100 200 80 re f"
+        for turn, unit, frame in ((90, 2, (190, 110, 370, 530)), (180, 2, (270, 190, 690, 370)),
+                                  (270, 2, (830, 270, 1010, 690)), (90, 0.5, (40, 20, 100, 140)),
+                                  (270, 0.5, (200, 60, 260, 180))):
+            props, before, after = self.trim(self.inked("[0 0 400 600]", ink, turn, unit))
+            with self.subTest(turn=turn, unit=unit):
+                self.assert_part(before[0], after[0], frame)
+                self.assertEqual(self.picture(after[0]).getpixel((40, 40)), (0, 0, 255))
+                self.assertEqual((props["trimmed"], after[0].rotation), (1, turn))
 
     def test_a_page_with_its_own_unit_and_a_poster(self):
         doc = fitz.open()
