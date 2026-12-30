@@ -63,6 +63,8 @@ FIRST = {
     "write subtitles from speech": "audio.transcribe.subtitles",
     "pdf to word": "document.convert.pdf-to-docx",
     "unlock pdf": "document.pdf.decrypt",
+    "certificates from a list": "design.template.render",
+    "fill a design from a csv": "design.template.render",
     "sign a pdf": "document.sign.apply",
     "remove exif from photo": "media.metadata.strip",
     "strip location from video": "media.metadata.strip",
