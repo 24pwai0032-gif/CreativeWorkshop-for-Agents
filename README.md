@@ -198,7 +198,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/d2lang"><img src="https://github.com/d2lang.png?size=52" width="26" height="26" alt="d2lang" title="d2lang: d2 · powers 1 utility"></a>
 <a href="https://github.com/danielgatis"><img src="https://github.com/danielgatis.png?size=52" width="26" height="26" alt="danielgatis" title="danielgatis: rembg · powers 3 utilities"></a>
 <a href="https://github.com/deeplook"><img src="https://github.com/deeplook.png?size=52" width="26" height="26" alt="deeplook" title="deeplook: svglib · powers 1 utility"></a>
-<a href="https://github.com/elalish"><img src="https://github.com/elalish.png?size=52" width="26" height="26" alt="elalish" title="elalish: manifold, manifold · powers 13 utilities"></a>
+<a href="https://github.com/elalish"><img src="https://github.com/elalish.png?size=52" width="26" height="26" alt="elalish" title="elalish: manifold, manifold · powers 14 utilities"></a>
 <a href="https://github.com/facelessuser"><img src="https://github.com/facelessuser.png?size=52" width="26" height="26" alt="facelessuser" title="facelessuser: coloraide · powers 10 utilities"></a>
 <a href="https://github.com/FFmpeg"><img src="https://github.com/FFmpeg.png?size=52" width="26" height="26" alt="FFmpeg" title="FFmpeg: FFmpeg · powers 102 utilities"></a>
 <a href="https://github.com/fgnt"><img src="https://github.com/fgnt.png?size=52" width="26" height="26" alt="fgnt" title="fgnt: nara_wpe · powers 1 utility"></a>
@@ -225,7 +225,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/MeirKriheli"><img src="https://github.com/MeirKriheli.png?size=52" width="26" height="26" alt="MeirKriheli" title="MeirKriheli: python-bidi · powers 12 utilities"></a>
 <a href="https://github.com/meodai"><img src="https://github.com/meodai.png?size=52" width="26" height="26" alt="meodai" title="meodai: color-names · powers 1 utility"></a>
 <a href="https://github.com/microsoft"><img src="https://github.com/microsoft.png?size=52" width="26" height="26" alt="microsoft" title="microsoft: markitdown · powers 2 utilities"></a>
-<a href="https://github.com/mikedh"><img src="https://github.com/mikedh.png?size=52" width="26" height="26" alt="mikedh" title="mikedh: trimesh · powers 11 utilities"></a>
+<a href="https://github.com/mikedh"><img src="https://github.com/mikedh.png?size=52" width="26" height="26" alt="mikedh" title="mikedh: trimesh · powers 12 utilities"></a>
 <a href="https://github.com/mozman"><img src="https://github.com/mozman.png?size=52" width="26" height="26" alt="mozman" title="mozman: ezdxf · powers 2 utilities"></a>
 <a href="https://github.com/notofonts"><img src="https://github.com/notofonts.png?size=52" width="26" height="26" alt="notofonts" title="notofonts: latin-greek-cyrillic, devanagari · powers 4 utilities"></a>
 <a href="https://github.com/open-mmlab"><img src="https://github.com/open-mmlab.png?size=52" width="26" height="26" alt="open-mmlab" title="open-mmlab: mmpose · powers 1 utility"></a>
@@ -238,7 +238,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/pymupdf"><img src="https://github.com/pymupdf.png?size=52" width="26" height="26" alt="pymupdf" title="pymupdf: PyMuPDF · powers 21 utilities"></a>
 <a href="https://github.com/pypdfium2-team"><img src="https://github.com/pypdfium2-team.png?size=52" width="26" height="26" alt="pypdfium2-team" title="pypdfium2-team: pypdfium2 · powers 2 utilities"></a>
 <a href="https://github.com/python-pillow"><img src="https://github.com/python-pillow.png?size=52" width="26" height="26" alt="python-pillow" title="python-pillow: Pillow · powers 54 utilities"></a>
-<a href="https://github.com/pyvista"><img src="https://github.com/pyvista.png?size=52" width="26" height="26" alt="pyvista" title="pyvista: fast-simplification · powers 11 utilities"></a>
+<a href="https://github.com/pyvista"><img src="https://github.com/pyvista.png?size=52" width="26" height="26" alt="pyvista" title="pyvista: fast-simplification · powers 12 utilities"></a>
 <a href="https://github.com/qpdf"><img src="https://github.com/qpdf.png?size=52" width="26" height="26" alt="qpdf" title="qpdf: qpdf · powers 9 utilities"></a>
 <a href="https://github.com/RapidAI"><img src="https://github.com/RapidAI.png?size=52" width="26" height="26" alt="RapidAI" title="RapidAI: RapidOCR · powers 2 utilities"></a>
 <a href="https://github.com/rastikerdar"><img src="https://github.com/rastikerdar.png?size=52" width="26" height="26" alt="rastikerdar" title="rastikerdar: vazirmatn · powers 2 utilities"></a>

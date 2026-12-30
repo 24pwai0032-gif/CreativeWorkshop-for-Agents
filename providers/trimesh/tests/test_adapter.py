@@ -920,5 +920,8 @@ class ReliefTests(unittest.TestCase):
         self.assertIn("even brightness", self.relief(self.saved(Image.new("RGB", (50, 50), "gray"), "flat.png"))[0])
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_hollow import MeshHollowTests  # noqa: E402, F401
+
 if __name__ == "__main__":
     unittest.main()
