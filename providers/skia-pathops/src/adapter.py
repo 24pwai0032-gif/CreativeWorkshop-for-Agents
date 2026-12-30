@@ -1,4 +1,4 @@
-"""skia provider: speaks provider-protocol@1 and draws comic pages."""
+"""skia-pathops provider: speaks provider-protocol@1 and draws comic pages."""
 import json
 import os
 import sys
@@ -6,15 +6,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 
 import comic  # noqa: E402
-import skia  # noqa: E402
+import pathops  # noqa: E402
 from stop import Stop  # noqa: E402
 
-PROVIDER = "skia"
+PROVIDER = "skia-pathops"
 CAPABILITY = "design.comic.page"
 
 
 def describe(_params):
-    return {"provider": PROVIDER, "upstream_version": skia.__version__, "bindings": [f"{CAPABILITY}@1"]}
+    return {"provider": PROVIDER, "upstream_version": pathops.__version__, "bindings": [f"{CAPABILITY}@1"]}
 
 
 def invoke(params):

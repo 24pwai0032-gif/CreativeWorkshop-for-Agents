@@ -1,14 +1,18 @@
-machine: skia
+machine: skia-pathops
 kind: provider
 implements: provider-protocol@1
-summary: Draws comic pages with Skia, the graphics library of Chrome and Android. Four fonts (0.5 MB) are downloaded once on first use, checksum-verified.
+summary: Joins outlines with Skia and paints comic pages with resvg, without a graphics driver. Four fonts (0.5 MB) are downloaded once on first use, checksum-verified.
 
 upstream:
-  repo: https://github.com/skia-python/skia-python
-  version: "144.1"
+  repo: https://github.com/fonttools/skia-pathops
+  package: pypi:skia-pathops
+  version: "0.9.2"
   license: BSD-3-Clause
   forms: [library]
   also:
+    - repo: https://github.com/linebender/resvg
+      version: "0.51.0"
+      license: Apache-2.0
     - repo: https://github.com/harfbuzz/uharfbuzz
       version: "0.57.0"
       license: Apache-2.0

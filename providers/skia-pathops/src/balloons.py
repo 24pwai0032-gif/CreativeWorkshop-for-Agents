@@ -2,7 +2,8 @@
 import math
 
 import numpy as np
-import skia
+
+from drawing import Path, circle, closed, joined, rectangle
 
 SUPER = 2.5                     # between an ellipse (2) and a rectangle
 GROW = 2 ** (1 / SUPER)
@@ -73,7 +74,7 @@ class Balloon:
             turn = math.tau * i / 120
             cos, sin = math.cos(turn), math.sin(turn)
             points.append((cx + a * math.copysign(abs(cos) ** (2 / SUPER), cos), cy + b * math.copysign(abs(sin) ** (2 / SUPER), sin)))
-        return _closed(points)
+        return closed(points)
 
     def _burst(self):
         (cx, cy), a, b = self.centre, self.width / 2, self.height / 2
@@ -84,30 +85,27 @@ class Balloon:
             reach = 1.0 - 0.08 * (i % 4 == 0) if i % 2 else 0.84
             cos, sin = math.cos(turn), math.sin(turn)
             points.append((cx + a * reach * math.copysign(abs(cos) ** 0.86, cos), cy + b * reach * math.copysign(abs(sin) ** 0.86, sin)))
-        return _closed(points)
+        return closed(points)
 
     def _cloud(self):
         (cx, cy), a, b = self.centre, self.width / 2, self.height / 2
         bump = self.size * 0.72
-        shape = _closed([(cx + (a - bump * 0.6) * math.copysign(abs(math.cos(t)) ** 0.8, math.cos(t)), cy + (b - bump * 0.6) * math.copysign(abs(math.sin(t)) ** 0.8, math.sin(t)))
+        shape = closed([(cx + (a - bump * 0.6) * math.copysign(abs(math.cos(t)) ** 0.8, math.cos(t)), cy + (b - bump * 0.6) * math.copysign(abs(math.sin(t)) ** 0.8, math.sin(t)))
                          for t in (math.tau * i / 90 for i in range(90))])
         around = math.pi * (3 * (a + b) - math.sqrt((3 * a + b) * (a + 3 * b)))
         count = max(8, round(around / (bump * 1.55)))
+        bumps = []
         for i in range(count):
             turn = math.tau * i / count
             cos, sin = math.cos(turn), math.sin(turn)
-            out = skia.PathBuilder()
-            out.addCircle(cx + (a - bump) * math.copysign(abs(cos) ** 0.8, cos), cy + (b - bump) * math.copysign(abs(sin) ** 0.8, sin), bump)
-            shape = skia.Op(shape, out.detach(), skia.PathOp.kUnion_PathOp)
-        return shape
+            bumps.append(circle(cx + (a - bump) * math.copysign(abs(cos) ** 0.8, cos), cy + (b - bump) * math.copysign(abs(sin) ** 0.8, sin), bump))
+        return joined(shape, *bumps)
 
     def shape(self, mouth):
         """The outline, with a tail to the mouth."""
         kind = self.line.kind
         if kind == "caption":
-            out = skia.PathBuilder()
-            out.addRect(skia.Rect.MakeXYWH(self.x, self.y, self.width, self.height))
-            return out.detach()
+            return rectangle(self.x, self.y, self.x + self.width, self.y + self.height)
         shape = self._burst() if kind == "shout" else self._cloud() if kind == "thought" else self._oval()
         if kind == "off" or mouth is None:
             return shape
@@ -122,22 +120,18 @@ class Balloon:
             return shape
         reach = edge + min(room * 0.62, self.size * 5)
         if kind == "thought":
-            for share, radius in ((0.22, 0.34), (0.55, 0.24), (0.88, 0.15)):
-                along = edge + (reach - edge) * share
-                out = skia.PathBuilder()
-                out.addCircle(cx + ux * along, cy + uy * along, self.size * radius)
-                shape = skia.Op(shape, out.detach(), skia.PathOp.kUnion_PathOp)
-            return shape
+            trail = [(edge + (reach - edge) * share, radius) for share, radius in ((0.22, 0.34), (0.55, 0.24), (0.88, 0.15))]
+            return joined(shape, *(circle(cx + ux * along, cy + uy * along, self.size * radius) for along, radius in trail))
         half = min(self.size * 0.62, self.width * 0.16, self.height * 0.3)
         tip, root = (cx + ux * reach, cy + uy * reach), edge * 0.55
         bend = self.size * 0.5 * (1 if ux >= 0 else -1)
         middle = (cx + ux * (root + reach) / 2 - uy * bend, cy + uy * (root + reach) / 2 + ux * bend)
-        out = skia.PathBuilder()
+        out = Path()
         out.moveTo(cx + ux * root - uy * half, cy + uy * root + ux * half)
         out.quadTo(middle[0] - uy * half * 0.7, middle[1] + ux * half * 0.7, *tip)
         out.quadTo(middle[0] + uy * half * 0.7, middle[1] - ux * half * 0.7, cx + ux * root + uy * half, cy + uy * root - ux * half)
         out.close()
-        return skia.Op(shape, out.detach(), skia.PathOp.kUnion_PathOp)
+        return joined(shape, out)
 
     def words(self):
         """The outlines of the text, every line in the middle."""
@@ -146,15 +140,6 @@ class Balloon:
             wide = self.writer.width(line, self.size, self.style)
             x = self.x + (self.width - wide) / 2
             yield self.writer.path(line, x, top + self.step * (n + 0.77), self.size, self.style)
-
-
-def _closed(points):
-    out = skia.PathBuilder()
-    out.moveTo(*points[0])
-    for point in points[1:]:
-        out.lineTo(*point)
-    out.close()
-    return out.detach()
 
 
 def mouths(lines, panel, cut, mirrored):

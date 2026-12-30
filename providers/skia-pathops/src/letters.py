@@ -4,9 +4,9 @@ import re
 import sys
 import unicodedata
 
-import skia
 import uharfbuzz as hb
 
+from drawing import Path
 from stop import Stop
 
 STYLES = {"speech": ("ComicNeue-Bold.ttf", 1.0), "loud": ("ComicNeue-Bold.ttf", 1.25), "soft": ("ComicNeue-BoldItalic.ttf", 0.92), "sound": ("Bangers-Regular.ttf", 1.0)}
@@ -48,7 +48,7 @@ class Writer:
     def __init__(self, extra=None):
         self.folder = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "font")
         if not os.path.isfile(os.path.join(self.folder, "Vazirmatn.ttf")):
-            raise Stop("provider.missing-font", "the fonts are not downloaded yet", "run: bin/cw add skia")
+            raise Stop("provider.missing-font", "the fonts are not downloaded yet", "run: bin/cw add skia-pathops")
         self.extra, self.faces = extra, {}
 
     def _faces(self, style):
@@ -89,12 +89,12 @@ class Writer:
 
     def path(self, text, x, y, size, style="speech"):
         """The outlines of a line that starts at x, y."""
-        out = skia.PathBuilder()
+        out = Path()
         for face, k, glyphs in self._shape(text, size, style):
             for info, place in glyphs:
                 _outline(out, face.font, info.codepoint, x + place.x_offset * k, y - place.y_offset * k, k)
                 x += place.x_advance * k
-        return out.detach()
+        return out
 
 
 def _outline(out, font, glyph, x, y, k):

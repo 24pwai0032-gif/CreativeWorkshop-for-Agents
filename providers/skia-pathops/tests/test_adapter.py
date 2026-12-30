@@ -1,6 +1,6 @@
 """Provider tests for comic pages, run inside the tool's own environment.
 
-    .cw/envs/skia/bin/python -I providers/skia/tests/test_adapter.py
+    .cw/envs/skia-pathops/bin/python -I providers/skia-pathops/tests/test_adapter.py
 """
 import io
 import json
@@ -177,19 +177,27 @@ class Words(Files):
             balloons, spots, _ = self.placed(f"A{note}: {text}")
             shape = balloons[0].shape(None)
             for path in balloons[0].words():
-                box = path.getBounds()
-                for x in (box.left(), box.right()):
-                    for y in (box.top(), box.bottom()):
-                        self.assertTrue(shape.contains(x, y), (note, x, y))
+                left, top, right, bottom = path.bounds
+                for x in (left, right):
+                    for y in (top, bottom):
+                        self.assertTrue(shape.contains((x, y)), (note, x, y))
             self.assertEqual(" ".join(balloons[0].lines), text.upper())
+
+    def test_a_balloon_and_its_tail_have_one_outline(self):
+        for note, parts in (("", 1), (" (shouts)", 1), (" (whispers)", 1), (" (thinks)", 4)):       # a thought has three loose dots
+            for spot in ("20% 80%", "80% 80%", "50% 90%"):
+                balloons, spots, _ = self.placed(f"A ({spot}{note.replace(' (', ', ').rstrip(')')}): Down here!")
+                shape = balloons[0].shape(spots["a"])
+                self.assertEqual(len(list(shape.contours)), parts, (note, spot))
+                self.assertTrue(shape.contains(balloons[0].centre))
 
     def test_the_tail_points_at_the_speaker(self):
         balloons, spots, _ = self.placed("A (20% 80%): Down here!")
-        plain, tailed = balloons[0].shape(None).getBounds(), balloons[0].shape(spots["a"]).getBounds()
-        self.assertGreater(tailed.bottom(), plain.bottom() + 20)
-        self.assertLess(tailed.bottom(), spots["a"][1])
+        plain, tailed = balloons[0].shape(None).bounds, balloons[0].shape(spots["a"]).bounds
+        self.assertGreater(tailed[3], plain[3] + 20)
+        self.assertLess(tailed[3], spots["a"][1])
         balloons, spots, _ = self.placed("A (off): Not here!")
-        self.assertEqual(balloons[0].shape(spots["a"]).getBounds(), balloons[0].shape(None).getBounds())
+        self.assertEqual(balloons[0].shape(spots["a"]).bounds, balloons[0].shape(None).bounds)
 
     def test_numbers_in_urdu(self):
         self.assertEqual([piece.strip() for piece, _ in runs("روٹی کو 30 منٹ")], ["منٹ", "30", "روٹی کو"])
