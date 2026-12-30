@@ -254,7 +254,7 @@ def animated_optimize(inp, s, out_dir):
     upright = ["--keep-orientation"]        # a phone photo given here must not come out sideways
     if max_size_kb <= 0:
         args = ["--lossless"] if s.get("lossless", False) else ["-q", str(int(s.get("quality", 80)))]
-        return _run_compress(inp, args + upright, out_dir)
+        return _run_compress(inp, upright + args, out_dir)
 
     limit = max_size_kb * 1024
     scratch = os.path.join(out_dir, "_budget")
@@ -262,7 +262,7 @@ def animated_optimize(inp, s, out_dir):
     try:
         lossless_dir = os.path.join(scratch, "lossless")
         os.makedirs(lossless_dir, exist_ok=True)
-        res = _run_compress(inp, ["--lossless"] + upright, lossless_dir)
+        res = _run_compress(inp, upright + ["--lossless"], lossless_dir)
         size = res["image"]["props"]["bytes_after"]
         if size <= limit:
             src = res["image"]["path"]
@@ -285,7 +285,7 @@ def animated_optimize(inp, s, out_dir):
             mid = (lo + hi) // 2
             step_dir = os.path.join(scratch, f"q{mid}")
             os.makedirs(step_dir, exist_ok=True)
-            cand = _run_compress(inp, ["-q", str(mid)] + upright, step_dir)
+            cand = _run_compress(inp, upright + ["-q", str(mid)], step_dir)
             cand_size = cand["image"]["props"]["bytes_after"]
             if cand_size < smallest:
                 smallest = cand_size
