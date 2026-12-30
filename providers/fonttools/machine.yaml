@@ -64,6 +64,7 @@ bindings:
   - font.convert.outlines@1
   - font.convert.glyphs-to-svg@1
   - font.edit.rename@1
+  - font.edit.metrics@1
   - font.inspect.coverage@1
   - font.inspect.metadata@1
   - font.instance.static@1

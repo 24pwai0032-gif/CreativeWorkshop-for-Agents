@@ -1156,5 +1156,8 @@ class FontToolsTests(unittest.TestCase):
         self.assertIn("font.instance.static", self.combine(latin, variable))
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_edit_metrics import FontMetricsTests  # noqa: E402,F401
+
 if __name__ == "__main__":
     unittest.main()
