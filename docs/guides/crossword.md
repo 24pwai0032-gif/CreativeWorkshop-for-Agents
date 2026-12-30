@@ -1,7 +1,7 @@
 # Make a crossword puzzle
 
 Turn a list of words and clues into a crossword to print, for a class, a party or
-an activity book. The answers are on the last page.
+an activity book. The answers are at the end.
 
 ![A crossword and its answers](crossword/example.png)
 
@@ -36,15 +36,17 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 Urdu, Arabic, Persian and Hebrew puzzles run from right to left. Vowel marks are
 left out, as in newspapers. In Hindi and similar scripts, a square holds a letter
 with its vowel sign, so fewer words cross. Set `language` for the headings of
-other languages, and `accents` to `false` to write É as E.
+other languages (`tr` also writes i as İ), and `accents` to `false` to write É as E.
 
 Your computer needs a font for the letters you use. Windows and macOS have them
 for most scripts. On Linux, install the Noto fonts.
 
 ## Good to know
 
-- 10 to 40 words of 4 to 10 letters work best. A puzzle can have 100.
+- 10 to 40 words of 4 to 10 letters work best. Up to 100 are read, but small paper
+  has room for about 35. Set `size` to 40 to fit more, in smaller squares.
 - A word that shares no letter with the others cannot be placed. The result then
   names it in a warning.
+- If the word itself holds a comma, put it in quotes: `"Rome, Italy": a city`.
 - The words cross here and there, as in puzzles for school. A newspaper grid,
   where nearly every letter is crossed, needs a dictionary to fill it.

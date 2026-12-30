@@ -32,6 +32,8 @@ HEADINGS = {
     "ur": ("دائیں سے بائیں", "اوپر سے نیچے", "جوابات", "الفاظ"),
 }
 MOST_WORDS, MOST_PUZZLES, LONGEST = 100, 100, 28
+GRID_SHARE = 0.64                # of the height of the page
+TRIES_PER_WORD = 2000            # places looked at for one word: enough for any language, and lists like AAA, AAB stay quick
 FINALS = str.maketrans("ךםןףץ", "כמנפצ")              # Hebrew puzzles use one form of a letter in every place
 
 
@@ -39,14 +41,16 @@ FINALS = str.maketrans("ךםןףץ", "כמנפצ")              # Hebrew puzzles
 
 def _split(line):
     """The word and the clue of a line: `word: clue`, or two cells of a table."""
+    line = re.sub(r"^\d+[.)]\s+", "", line.strip("| \t"))           # rows of a Markdown table, and numbered lists
     if line.startswith('"'):
         mark = re.match(r'"(?:[^"]|"")*"\s*([,;\t:])', line)
         if mark:
             cells = next(csv.reader([line], delimiter=mark[1], skipinitialspace=True))
             return cells[0].strip(), mark[1].join(cells[1:]).strip()
-    parts = re.split(r"\s*[\t:;,=|،؛：，]\s*|\s+[-–—]\s+", line, maxsplit=1)
+    # A colon inside a time and a hyphen inside a word belong to the word.
+    parts = re.split(r"\s*(?:[\t;,=|→،؛：，]|:(?!\d)|(?<!\d):)\s*|\s+[-–—]+\s*|\s*—+\s*", line, maxsplit=1)
     clue = parts[1].strip() if len(parts) > 1 else ""
-    if len(clue) > 1 and clue[0] == clue[-1] == '"':
+    if re.fullmatch(r'"(?:[^"]|"")*"', clue):
         clue = clue[1:-1].replace('""', '"')
     return parts[0].strip(), clue
 
@@ -82,7 +86,7 @@ def _read(text, title, plain, language):
     puzzles, entries = [], []
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip().strip("\ufeff\u200e\u200f")
-        if line.startswith("#"):
+        if re.match(r"#+\s", line) or line.startswith("#") and not _split(line)[1]:
             if entries:
                 puzzles.append((title, entries))
             title, entries = line.lstrip("#").strip(), []
@@ -118,6 +122,7 @@ class _Board:
         self.letters, self.along, self.where = {}, {}, {}      # along: the directions of the words through a square
         self.placed, self.crossings = {}, 0
         self.box = None
+        self.tried = 0
 
     def fits(self, squares, row, column, down):
         """How many words this one would cross there, or None where it cannot stand."""
@@ -158,11 +163,14 @@ class _Board:
 
     def best(self, squares, chance):
         """The place that crosses most words and lets the board grow least."""
-        found, most = None, None
+        found, most, last = None, None, self.tried + TRIES_PER_WORD
         for place, letter in enumerate(squares):
             for row, column in self.where.get(letter, ()):
                 if len(self.along[row, column]) == 2:
                     continue
+                if self.tried >= last:
+                    return found
+                self.tried += 1
                 down = not next(iter(self.along[row, column]))
                 start = (row - place * down, column - place * (not down))
                 crossed = self.fits(squares, *start, down)
@@ -176,9 +184,9 @@ class _Board:
         return found
 
 
-def _arrange(words, wide, high, seed):
+def _arrange(words, wide, high, seed, tries=600_000):
     """The best of many boards: first the most words, then the most crossings on the smallest square."""
-    winner, most = None, None
+    winner, most, tried = None, None, 0
     for attempt in range(max(30, min(1000, 12000 // len(words)))):
         chance = random.Random(f"{seed}/{attempt}")
         order = sorted(range(len(words)), key=lambda n: -len(words[n]) - chance.random() * (1 + attempt % 5))
@@ -201,9 +209,12 @@ def _arrange(words, wide, high, seed):
                 break
             waiting = left
         rows, columns = board.box[2] - board.box[0] + 1, board.box[3] - board.box[1] + 1
+        tried += board.tried
         value = (len(board.placed), board.crossings * 3 - 1.5 * (rows + columns) - abs(rows - columns) * 0.5)
         if most is None or value > most:
             winner, most = board, value
+        if tried > tries:
+            break
     return winner
 
 
@@ -223,13 +234,20 @@ def _numbered(board):
 def _quoted(text):
     """Any words as a string that the typesetter prints as they are."""
     text = "".join(char if char.isprintable() or char in "\u200c\u200d" else " " for char in str(text))
+    text = re.sub(r"(\S{25})(?=\S{5})", "\\1\u200b", text)            # a web address may go on in the next line
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _clue(clue, length):
+    """The clue and its number of letters. Each keeps its place also when one of them runs from right to left."""
+    return '"' + "\u2068" + _quoted(clue)[1:-1] + "\u2069" + (" " + length if length else "") + '"'
 
 
 def _grid(board, numbers, cell, right, shown):
     """The squares as a block. `shown` says which places have their letter."""
     top, left, bottom, end = board.box
     rows, columns = bottom - top + 1, end - left + 1
+    small = min(0.42 * cell, max(0.27 * cell, 1.9))              # millimetres; smaller numbers are hard to read
     parts = [f"#block(width: {columns * cell:.3f}mm, height: {rows * cell:.3f}mm, breakable: false)["]
     for (row, column), letter in sorted(board.letters.items()):
         row, column = row - top, column - left
@@ -237,7 +255,7 @@ def _grid(board, numbers, cell, right, shown):
         inside = ""
         if (row, column) in numbers:
             inside += (f"#place(top + {'right' if right else 'left'}, dx: {-0.05 * cell if right else 0.05 * cell:.3f}mm, dy: {0.06 * cell:.3f}mm, "
-                       f"text(size: {0.27 * cell:.3f}mm, {_quoted(numbers[row, column])}))")
+                       f"text(size: {small:.3f}mm, {_quoted(numbers[row, column])}))")
         if shown((row + top, column + left)):
             inside += (f"#place(center + horizon, dy: {0.08 * cell:.3f}mm, "
                        f"text(size: {0.56 * cell:.3f}mm, top-edge: \"cap-height\", bottom-edge: \"baseline\", {_quoted(letter)}))")
@@ -255,12 +273,15 @@ def _length(word, plain, language):
 def write(text, s, out_dir, undated, guess_language):
     plain = not bool(s.get("accents", True))
     chosen = str(s.get("language", "auto"))
+    if chosen == "auto" and re.search("[ığİ]", text):               # only Turkish has these; it writes i as İ
+        chosen = "tr"
     puzzles = _read(text, str(s.get("title", "")).strip(), plain, chosen)
     paper = PAPERS[str(s.get("paper", "a4"))]
     margin = 0.075 * paper[0]
     space = paper[0] - 2 * margin, paper[1] - 2 * margin
     hints, seed = str(s.get("hints", "none")), int(s.get("arrangement", 1))
-    limit = int(s.get("size", 0)) or min(LONGEST + 2, int(space[0] / 5))
+    limit = int(s.get("size", 0))
+    wide, high = limit or min(LONGEST + 2, int(space[0] / 5.5)), limit or min(LONGEST + 2, int(GRID_SHARE * space[1] / 5.5))
     sheets, answers, warnings, props = [], [], [], {"puzzles": len(puzzles), "words": 0}
     for title, entries in puzzles:
         words = [squares for _, squares, _ in entries]
@@ -269,29 +290,30 @@ def write(text, s, out_dir, undated, guess_language):
         # The words can be in another language than the clues, as in a puzzle for learners.
         spoken = chosen if chosen != "auto" else guess_language(" ".join(clue for _, _, clue in entries) or entries[0][0]) or "en"
         across, down, solution, bank = HEADINGS[spoken]
-        board = _arrange(words, limit, limit, f"{seed}/{title}")
+        board = _arrange(words, wide, high, f"{seed}/{title}", max(20_000, 600_000 // len(puzzles)))
         if len(board.placed) < min(2, len(words)):
             raise ValueError(f"no two words {'of ' + title + ' ' if title else ''}could be crossed. They need letters in common, and room: "
-                             f"each side can have {limit} squares")
+                             f"the puzzle can have {wide} by {high} squares")
         lost = [entries[number][0] for number in range(len(words)) if number not in board.placed]
         if lost:
             warnings.append(f"{title + ': ' if title else ''}no place was found for {', '.join(lost)}. Try another arrangement, a larger size, or more words")
         numbers, lists = _numbered(board)
         rows, columns = board.box[2] - board.box[0] + 1, board.box[3] - board.box[1] + 1
-        cell = min(10, space[0] / columns, 0.56 * space[1] / rows)
+        cell = min(10, space[0] / columns, GRID_SHARE * space[1] / rows)
         begins = {(row, column) for row, column, _ in board.placed.values()}
         show = (lambda at, begins=begins: at in begins) if hints == "first-letters" else (lambda at: False)
         heading = f"#align(center, text(size: 1.7em, weight: \"bold\", {_quoted(title)}))\n#v(0.6em)\n" if title else ""
         clues, any_clue = [], any(clue for _, _, clue in entries)
+        bare = [word for number, (word, _, clue) in enumerate(entries) if not clue and number in board.placed]
+        if bare and any_clue:
+            warnings.append(f"{title + ': ' if title else ''}there is no clue for {', '.join(bare)}. Write each line as word: clue")
         for name, found in zip((across, down), lists):
             if not found or not any_clue:
                 continue
             lines = []
             for number, word in found:
-                clue = entries[word][2]
-                if bool(s.get("lengths", True)):
-                    clue += " " + _length(entries[word][0], plain, chosen)
-                lines.append(f"grid.cell(align: end, text(weight: \"bold\", {_quoted(number)})), {_quoted(clue.strip())}")
+                length = _length(entries[word][0], plain, chosen) if bool(s.get("lengths", True)) else ""
+                lines.append(f"grid.cell(align: end, text(weight: \"bold\", {_quoted(number)})), {_clue(entries[word][2], length)}")
             clues.append(f"[#text(size: 1.15em, weight: \"bold\", {_quoted(name)})\n#v(0.1em)\n"
                          f"#grid(columns: (1.6em, 1fr), column-gutter: 0.6em, row-gutter: 0.65em, {', '.join(lines)})]")
         words_shown = ""
@@ -304,7 +326,7 @@ def write(text, s, out_dir, undated, guess_language):
         half = (space[0] - 8) / 2 if len(puzzles) > 1 else space[0]
         small = min(8 if len(puzzles) == 1 else 6, half / columns, 0.42 * space[1] / rows)
         answers.append((spoken, f"block(breakable: false, width: 100%)[{setting}#align(center)[#text(weight: \"bold\", {_quoted(title or solution)})\n#v(0.3em)\n"
-                                f"{_grid(board, numbers, small, right, lambda at: True)}]]"))
+                                f"{_grid(board, numbers if small > 5 else {}, small, right, lambda at: True)}]]"))
         props["words"] += len(board.placed)
     if bool(s.get("answers", True)):
         solution = HEADINGS[answers[0][0]][2]

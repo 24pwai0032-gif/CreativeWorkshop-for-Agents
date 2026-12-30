@@ -119,7 +119,7 @@ class CrosswordTests(unittest.TestCase):
         self.assertEqual({at: number for at, (number, _) in empty.items()}, {at: number for at, (number, _) in filled.items()})
         self.assertEqual({letter for _, letter in empty.values()}, {None})
         text = self.source(SPACE)
-        for word, clue in (("NEILARMSTRONG", "The first person on the Moon (4, 9)"), ("COMET", "A ball of ice (5)")):
+        for word, clue in (("NEILARMSTRONG", "\u2068The first person on the Moon\u2069 (4, 9)"), ("COMET", "\u2068A ball of ice\u2069 (5)")):
             number, way = self.find(filled, word)
             first, second = text.split('"Down"')
             self.assertIn(f'"{number}")), "{clue}"', first if way == "across" else second)
@@ -143,6 +143,11 @@ class CrosswordTests(unittest.TestCase):
             self.assertIn(wanted, source)
         numbers = [number for _, (number, _) in sorted(grid.items(), key=lambda item: (item[0][1], -item[0][0])) if number]
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        self.assertNotIn("#place(top + left, dx: 0.5", source)
+        self.assertEqual(source.count("#place(top + right"), 2 * len(numbers))      # numbers stand in the right corner
+        number, way = self.find(grid, "انگور", right=True)
+        first, second = source.split('"اوپر سے نیچے"')[:2]
+        self.assertIn(f'"{number}")), "\u2068گچھوں میں لگتا ہے\u2069 (5)"', first if way == "across" else second)
         # For learners: Urdu words with English clues.
         source = self.source("کیلا: banana\nانگور: grapes\nگاجر: carrot\nانار: pomegranate\n")
         self.find(self.squares(source)[1], "انگور", right=True)
@@ -165,14 +170,17 @@ class CrosswordTests(unittest.TestCase):
                              ("comet\ta ball", ("comet", "a ball")), ("comet - a ball", ("comet", "a ball")), ("comet;a ball", ("comet", "a ball")),
                              ("ice-cream - cold", ("ice-cream", "cold")), ('comet,"a ball, of ""ice"""', ("comet", 'a ball, of "ice"')),
                              ('"Rome, Italy","a city, and a date"', ("Rome, Italy", "a city, and a date")), ("comet", ("comet", "")),
+                             ("planet -- Earth", ("planet", "Earth")), ("planet— Earth", ("planet", "Earth")), ("planet -Earth", ("planet", "Earth")),
+                             ("planet → Earth", ("planet", "Earth")), ('planet: "a" or "b"', ("planet", '"a" or "b"')), ("1. planet: Earth", ("planet", "Earth")),
+                             ("10:30: a time", ("10:30", "a time")), ("3:10 to Yuma: a film", ("3:10 to Yuma", "a film")), ("| planet | Earth |", ("planet", "Earth")),
                              ("سیب، ایک پھل", ("سیب", "ایک پھل")), ("comet：a ball", ("comet", "a ball")), ('"comet": a ball', ("comet", "a ball"))):
             with self.subTest(line=line):
                 self.assertEqual(crossword._split(line), wanted)
 
     def test_easier_puzzles(self):
         first = self.squares(self.source(SPACE, hints="first-letters"))[0]
-        self.assertTrue(any(letter for _, letter in first.values()))
-        self.assertTrue(any(letter is None for _, letter in first.values()))
+        for number, letter in first.values():
+            self.assertEqual(letter is None, number is None)
         self.assertIn("comet, Neil Armstrong, orbit, planet, rocket, Saturn", self.source(SPACE, hints="word-list"))
         bare = self.source("planet\nrocket\ncomet\n")
         self.assertIn("comet, planet, rocket", bare)
@@ -194,6 +202,34 @@ class CrosswordTests(unittest.TestCase):
         self.assertEqual(props["words"], 2)
         self.assertIn("fuzzy", props["warnings"][0])
         self.assertNotIn("warnings", self.call(SPACE))
+
+    def test_missing_clues_are_named(self):
+        self.assertIn("no clue for rocket", self.call("planet: a\nrocket\ncomet: b\n")["warnings"][0])
+        self.assertNotIn("warnings", self.call("planet\nrocket\ncomet\n"))
+        self.assertEqual(self.call("#comet: a\nplanet: b\n")["words"], 2)
+
+    def test_squares_and_numbers_can_be_read(self):
+        words = [word.upper() for word in ("".join(random.Random(n).choices("EEEAAATTIIONSRHLD", k=4 + n % 6)) for n in range(60))]
+        for paper, (width, _) in crossword.PAPERS.items():
+            with self.subTest(paper=paper):
+                source = self.source("\n".join(dict.fromkeys(words)), paper=paper, answers=False)
+                self.assertGreaterEqual(min(map(float, re.findall(r"box\(width: ([\d.]+)mm", source))), 5.4)
+                self.assertGreaterEqual(min(map(float, re.findall(r"text\(size: ([\d.]+)mm", source))), 1.89)
+
+    def test_hard_lists_end_soon(self):
+        chance = random.Random(1)
+        words = [chance.choices("AB", k=24) for _ in range(60)]
+        board = crossword._arrange(words, 40, 40, 1)
+        self.check(words, board, 40, 40)
+        self.assertLessEqual(board.tried, 60 * 60 * crossword.TRIES_PER_WORD)
+
+    def test_long_addresses_are_broken(self):
+        self.assertIn("\u200b", self.source("planet: https://example.com/" + "a" * 90 + "\ncomet: ice\n"))
+
+    def test_turkish_is_found_by_its_letters(self):
+        source = self.source("ışık: a\ndiş: b\nşiir: c\nkış: d\n")
+        self.assertIn("Soldan sağa", source)
+        self.find(self.squares(source)[1], "ŞİİR")
 
     def test_the_same_list_gives_the_same_file(self):
         def made(**settings):
@@ -218,7 +254,7 @@ class CrosswordTests(unittest.TestCase):
         text = "\n".join(f"{word}: a clue with some words that is long enough to need a second line" for word in dict.fromkeys(words))
         for paper in crossword.PAPERS:
             with self.subTest(paper=paper):
-                self.assertGreater(self.call(text, paper=paper)["words"], 40)
+                self.assertGreater(self.call(text, paper=paper)["words"], 30)
 
     def test_clear_messages(self):
         for text, wanted in (("", "no words"), ("# Title\n", "no words"), ("comet: a\nx: b\n", "line 2"), ("comet: a\nComet: b\n", "twice"),
