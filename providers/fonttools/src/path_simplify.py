@@ -5,6 +5,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 import pathops
+from fontTools.misc.transform import Identity
 
 import icon_font
 
@@ -214,8 +215,8 @@ def _turns_at_start(line, reach, sharp):
     return math.degrees(math.acos(max(-1.0, min(1.0, -_dot(before, after))))) > sharp
 
 
-def _text(value):
-    text = f"{value:.3f}".rstrip("0").rstrip(".")
+def _text(value, digits=3):
+    text = f"{value:.{digits}f}".rstrip("0").rstrip(".")
     return "0" if text in ("-0", "") else text
 
 
@@ -226,34 +227,39 @@ def write(source, s, out_dir):
     limit = float(s.get("tolerance", 0.2)) / 100 * math.hypot(width, height)
     sharp, before, after = float(s.get("corner", 40)), 0, 0
 
-    def walk(parent, zoom):
+    def walk(parent, place):
+        """Outlines are compared where the page shows them. A group may stretch one direction only, so that no single number
+        says how large a distance inside it becomes."""
         nonlocal before, after
         for child in parent:
-            inner = zoom
-            if child.get("transform"):
-                m = icon_font._matrix(child)
-                inner *= math.sqrt(abs(m[0] * m[3] - m[1] * m[2])) or 1.0
+            inner = place.transform(icon_font._matrix(child))
             if child.tag != f"{icon_font.SVG}path":
                 walk(child, inner)
                 continue
-            text = []
+            size = abs(inner[0] * inner[3] - inner[1] * inner[2])
+            if size < 1e-12:            # squeezed to nothing, so there is nothing to see or to measure
+                continue
+            back, text = inner.inverse(), []
+            digits = 3 + max(0, math.ceil(math.log10(max(math.hypot(*inner[:4]), 1))))      # finer where the page enlarges it
             for line, count, closed in _contours(child):
-                own = limit / inner
+                line = inner.transformPoints(line)
                 before += count
                 if before > MOST_POINTS:
                     raise ValueError(f"the drawing has more than {MOST_POINTS} points. Split it into parts")
                 span = max(max(p[i] for p in line) - min(p[i] for p in line) for i in (0, 1))
-                start, steps = _redraw(line, closed, min(own, max(span / 12, 1e-6)), sharp)     # small dots keep their shape
+                start, steps = _redraw(line, closed, min(limit, max(span / 12, 1e-6)), sharp)     # small dots keep their shape
                 used = 1 + sum(map(len, steps))
                 if closed and steps and len(steps[-1]) == 1:
                     used, steps = used - 1, steps[:-1]              # closing draws the last line
                 after += used
-                text.append(f"M{_text(start[0])} {_text(start[1])}" + "".join(
-                    ("L" if len(step) == 1 else "C") + " ".join(f"{_text(x)} {_text(y)}" for x, y in step) for step in steps)
+                start, steps = back.transformPoint(start), [back.transformPoints(step) for step in steps]
+                text.append(f"M{_text(start[0], digits)} {_text(start[1], digits)}" + "".join(
+                    ("L" if len(step) == 1 else "C") + " ".join(f"{_text(x, digits)} {_text(y, digits)}" for x, y in step)
+                    for step in steps)
                     + ("Z" if closed else ""))
             child.set("d", "".join(text))
 
-    walk(root, 1.0)
+    walk(root, Identity)
     if not before:
         raise ValueError("the drawing has no outlines to simplify")
     root.set("viewBox", f"0 0 {root.get('width')} {root.get('height')}")

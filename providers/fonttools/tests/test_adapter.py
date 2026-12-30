@@ -288,6 +288,36 @@ class FontToolsTests(unittest.TestCase):
             names = {r.toUnicode() for r in font["name"].names if r.nameID in (1, 3, 4, 21, 25)}
         self.assertEqual(names, {"New", "New Bold", "New-Bold"})
 
+    def test_contours_of_control_points_alone_become_postscript_curves(self):
+        from fontTools.pens.areaPen import AreaPen
+        from fontTools.pens.boundsPen import BoundsPen
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+        path = os.path.join(self.tmp, "dots.ttf")
+        with TTFont(FONT) as font:
+            name = font.getBestCmap()[ord("o")]
+            pen = TTGlyphPen(None)
+            # TrueType lets a circle consist of the corners of a square around it.
+            pen.qCurveTo((100, 0), (100, 600), (700, 600), (700, 0), None)
+            pen.closePath()
+            pen.qCurveTo((300, 200), (500, 200), (500, 400), (300, 400), None)
+            pen.closePath()
+            font["glyf"][name] = pen.glyph()
+            font.save(path)
+        reply = self.invoke("font.convert.outlines@1", path, {"target": "otf"})
+        self.assertIn("result", reply, reply)
+        measured = []
+        for file in (path, reply["result"]["outputs"]["font"]["path"]):
+            with TTFont(file) as font:
+                glyphs, glyph = font.getGlyphSet(), font.getBestCmap()[ord("o")]
+                area, bounds = AreaPen(glyphs), BoundsPen(glyphs)
+                glyphs[glyph].draw(area)
+                glyphs[glyph].draw(bounds)
+                measured.append((abs(area.value), bounds.bounds))
+        self.assertAlmostEqual(measured[0][0], measured[1][0], delta=measured[0][0] * 0.01)
+        for was, now in zip(measured[0][1], measured[1][1]):
+            self.assertAlmostEqual(was, now, delta=2)
+
     def test_rename_reaches_the_names_inside_postscript_outlines(self):
         otf = self.invoke("font.convert.outlines@1", settings={"target": "otf"})["result"]["outputs"]["font"]["path"]
         for family, ps, full, inner in (
@@ -809,6 +839,34 @@ class SimplifyTests(unittest.TestCase):
         self.assertAlmostEqual(abs(dot[0].area), math.pi * 0.09, delta=0.03)
         self.assertAlmostEqual(abs(scaled[0].area), math.pi * 10000, delta=600)
         self.assertLess(props["points_after"], props["points_before"] / 12)
+
+    @staticmethod
+    def apart(point, a, b):
+        """The distance of a point from a straight piece."""
+        way = b[0] - a[0], b[1] - a[1]
+        size = way[0] ** 2 + way[1] ** 2
+        t = min(1, max(0, ((point[0] - a[0]) * way[0] + (point[1] - a[1]) * way[1]) / size)) if size else 0
+        return math.dist(point, (a[0] + t * way[0], a[1] + t * way[1]))
+
+    def test_the_tolerance_holds_where_a_group_stretches_one_direction(self):
+        limit = 0.2 / 100 * math.hypot(100, 100)
+        bend = [(1, 1), (1, 45), (1.04, 50), (1, 55), (1, 100)]
+        wave = [(2.5 + 0.03 * math.sin(n / 5), 1 + n / 5) for n in range(480)]
+        for transform, line, apply in (
+                ("scale(20,1)", bend, lambda x, y: (20 * x, y)), ("scale(20,1)", wave, lambda x, y: (20 * x, y)),
+                ("rotate(30) scale(20,1) rotate(-20)", bend, None), ("scale(0.5,40) scale(10,.025)", wave, None),
+                ("matrix(1 0 18 1 0 0)", [(y / 50, x) for x, y in wave], lambda x, y: (x + 18 * y, y))):
+            with self.subTest(transform=transform):
+                path = '<path fill="none" stroke="#000" stroke-width="0.1" d="M' + "L".join(f"{x:.5f} {y:.5f}" for x, y in line) + '"/>'
+                ((shape, _),), props = self.run_on(f'<g transform="{transform}">{path}</g>')
+                self.assertLessEqual(props["points_after"], props["points_before"])
+                if apply is None:
+                    from fontTools.misc.transform import Transform
+                    turn = Transform().rotate(math.radians(30)).scale(20, 1).rotate(math.radians(-20)) if "rotate" in transform else Transform(5, 0, 0, 1, 0, 0)
+                    apply = lambda x, y: turn.transformPoint((x, y))
+                seen = [apply(*p) for p in self.rim(shape, 400)] + [apply(*[pts[-1] for _, pts in shape if pts][-1])]
+                for point in line:
+                    self.assertLess(min(self.apart(apply(*point), a, b) for a, b in zip(seen, seen[1:])), limit * 1.1, point)
 
     def test_a_smaller_tolerance_keeps_more(self):
         flower = [(50 + (30 + 8 * math.sin(9 * a)) * math.cos(a), 50 + (30 + 8 * math.sin(9 * a)) * math.sin(a))
