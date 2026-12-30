@@ -311,6 +311,7 @@ class ExecutorCloseTests(unittest.TestCase):
         first_error = RuntimeError("session close failed")
         sessions = [mock.Mock(), mock.Mock(), mock.Mock()]
         sessions[1].close.side_effect = first_error
+        sessions[2].close.side_effect = ValueError("later failure")
         executor.sessions = {str(index): session for index, session in enumerate(sessions)}
 
         with self.assertRaises(RuntimeError) as caught:
