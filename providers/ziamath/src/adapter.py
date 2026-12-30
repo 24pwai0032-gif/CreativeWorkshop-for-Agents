@@ -92,6 +92,8 @@ def words_around(row):
     dollars = [(at, end) for token, at, end in tokens(row) if token == "$"]
     if not dollars:
         return row
+    if len(dollars) == 2 and dollars[0][0] == 0 and dollars[1][1] == len(row):
+        return row[1:-1]
     if len(dollars) % 2:
         raise Stop("math.dollar", f"a $ is missing in {row!r}", "write a formula in a sentence between two $ signs, and an amount as \\$5")
     out, last = [], 0
@@ -107,16 +109,22 @@ def words_around(row):
 
 def cut(row, relations):
     """The two sides of the first & outside braces, or else of the first = or other relation."""
-    depth, first = 0, None
+    depth, first, marks = 0, None, []
     for token, at, end in tokens(row):
         if token in ("{", "\\begin", "\\left"):
             depth += 1
         elif token in ("}", "\\end", "\\right"):
             depth -= 1
         elif depth == 0 and token == "&":
-            return row[:at], re.sub(r"(?<!\\)&", " ", row[end:])
+            marks.append(at)
         elif depth == 0 and first is None and (token in "=<>≤≥≈≠" or token[0] == "\\" and token[1:] in RELATIONS):
             first = at
+    if marks:
+        # Strip only alignment separators. A nested matrix needs its own column markers.
+        chars = list(row)
+        for at in marks[1:]:
+            chars[at] = " "
+        return row[:marks[0]], "".join(chars[marks[0] + 1:])
     return (row[:first], row[first:]) if relations and first is not None else None
 
 
@@ -220,7 +228,7 @@ def draw(path, settings, out_dir):
         if pairs and half:
             rows.append((Formula(half[0], where, size, colour), Formula(half[1], where, size, colour, start=bool(half[0].strip()))))
         else:
-            rows.append((Formula(re.sub(r"(?<!\\)&", "", source) if half and "\\begin" not in source else source, where, size, colour), None))
+            rows.append((Formula("".join(half) if half else source, where, size, colour), None))
     middle = max([left.width for left, right in rows if right] or [0])
     after = max([right.width for _, right in rows if right] or [0])
     inner = max([middle + after] + [left.width for left, right in rows if not right])

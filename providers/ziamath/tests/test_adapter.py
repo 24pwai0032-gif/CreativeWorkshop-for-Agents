@@ -97,6 +97,7 @@ class LineTests(Files):
         auto = self.shapes("2x + 6 = 14\nx = 4")
         self.assertEqual(auto, self.shapes("2x + 6 = 14\nx = 4", align="relation"))
         self.assertEqual(auto, self.shapes("2x + 6 &= 14\\\\\nx &= 4"))
+        self.assertEqual(auto, self.shapes("$2x + 6 = 14$\n$x = 4$"))
         self.assertNotEqual(auto, self.shapes("2x + 6 = 14\nx = 4", align="center"))
         self.assertNotEqual(auto, self.shapes("2x + 6 = 14\nx = 4", align="left"))
 
@@ -115,6 +116,14 @@ class LineTests(Files):
 
     def test_a_matrix_can_use_several_lines(self):
         self.assertEqual(self.draw("A = \\begin{pmatrix}\n1 & 2\\\\\n3 & 4\n\\end{pmatrix}\nb = 1")[2]["lines"], 2)
+
+    def test_alignment_preserves_nested_columns(self):
+        matrix = r"\begin{pmatrix}1&2\\3&4\end{pmatrix}"
+        for align in ("auto", "relation", "center", "left"):
+            with self.subTest(align=align):
+                self.assertEqual(self.shapes("A &= " + matrix + "\nk &= 2", align=align),
+                                 self.shapes("A = " + matrix + "\nk = 2", align=align))
+        self.assertEqual(adapter.cut("A &= " + matrix + r" &+ \&", True), ("A ", "= " + matrix + r"  + \&"))
 
     def test_numbers(self):
         plain, numbered = self.draw("a = 1\nb = 2")[2], self.draw("a = 1\nb = 2", numbers=True)[2]
