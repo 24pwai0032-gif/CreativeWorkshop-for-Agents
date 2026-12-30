@@ -76,7 +76,7 @@ class Executor:
             if not isinstance(ref, dict) or ref.get("type") != expected or any(
                     not isinstance(ref.get(field), str) or not ref[field] for field in ("hash", "format", "path")):
                 return None
-        return cached
+        return {port: cached[port] for port in step["outputs"]}
 
     def execute(self, step, inputs):
         started = time.monotonic()

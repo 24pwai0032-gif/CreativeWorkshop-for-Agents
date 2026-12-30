@@ -228,6 +228,8 @@ class ProviderOutputs(unittest.TestCase):
                 self.assertIsNone(executor.lookup(steps[0], inputs))
         store.cache_put(key, complete)
         self.assertEqual(executor.lookup(steps[0], inputs), complete)
+        store.cache_put(key, {**complete, "preview": complete["video"]})
+        self.assertEqual(executor.lookup(steps[0], inputs), complete)
 
     def test_additional_port_does_not_invalidate_declared_outputs(self):
         with mock.patch.object(self.system["runtime"], "session",
