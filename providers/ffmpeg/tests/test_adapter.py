@@ -2595,6 +2595,11 @@ class FFmpegAdapterTests(unittest.TestCase):
                 self.assertEqual((out["props"]["width"], out["props"]["height"]), size)
                 self.assertSquare(self.white_box(out["path"]))
 
+    def test_compress_explains_a_limit_smaller_than_one_pixel_pair(self):
+        error = self.invoke("video.encode.compress@1", "video", self.video, {"max_width": 1})["error"]["data"]
+        self.assertEqual(error["code"], "video.width-too-small")
+        self.assertIn("max_width", error["fix"])
+
     def test_compress_adds_no_pixels_to_a_clip_that_is_narrow_enough(self):
         out = self.invoke("video.encode.compress@1", "video", self.wide_clip(), {"max_width": 256})["result"]["outputs"]["video"]
         self.assertEqual((out["props"]["width"], out["props"]["height"]), (180, 144))

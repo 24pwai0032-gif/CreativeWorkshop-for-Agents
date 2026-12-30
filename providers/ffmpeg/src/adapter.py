@@ -1662,6 +1662,9 @@ def video_encode_compress(inp, s, out_dir):
     max_w = int(s.get("max_width", 0))
     out = os.path.join(out_dir, "video.mp4")
     args = ["-i", inp]
+    if max_w == 1:
+        raise Stop("video.width-too-small", "The output needs at least two pixels across",
+                   "Set max_width to 2 or more, or use 0 to keep the original size")
     if max_w > 0:
         info = _probe(inp, exclude_cover_art=True)
         if max(info["width"], _shown_width(info)) > max_w:
