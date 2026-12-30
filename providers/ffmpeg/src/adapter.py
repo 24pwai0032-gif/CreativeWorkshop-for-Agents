@@ -1663,7 +1663,9 @@ def video_encode_compress(inp, s, out_dir):
     out = os.path.join(out_dir, "video.mp4")
     args = ["-i", inp]
     if max_w > 0:
-        args += ["-vf", f"scale='min({max_w},iw)':-2:flags=lanczos"]
+        info = _probe(inp, exclude_cover_art=True)
+        if max(info["width"], _shown_width(info)) > max_w:
+            args += ["-vf", f"{_square(info)}scale='min({max_w},iw)':-2:flags=lanczos,setsar=1"]
     args += _video_encode_args("mp4", crf=crf, preset=preset) + _keep_tracks(inp) + [out]
     _run(args)
     return {"video": _video_out(out, "mp4")}
@@ -2454,14 +2456,14 @@ def _trim_limits(start, end, rest):
 
 
 def video_transform_crop(inp, s, out_dir):
-    info = _probe(inp)
-    w = _even(min(int(s.get("width", 120)), info["width"] or int(s.get("width", 120))))
+    info = _probe(inp, exclude_cover_art=True)
+    w = _even(min(int(s.get("width", 120)), _shown_width(info) or int(s.get("width", 120))))
     h = _even(min(int(s.get("height", 90)), info["height"] or int(s.get("height", 90))))
     x, y = int(s.get("x", -1)), int(s.get("y", -1))
     x_expr = "(iw-ow)/2" if x < 0 else str(x)
     y_expr = "(ih-oh)/2" if y < 0 else str(y)
     out = os.path.join(out_dir, "video.mp4")
-    _run(["-i", inp, "-vf", f"crop={w}:{h}:{x_expr}:{y_expr}:exact=1"] + _video_encode_args() + _keep_tracks(inp) + [out])
+    _run(["-i", inp, "-vf", f"{_square(info)}crop={w}:{h}:{x_expr}:{y_expr}:exact=1"] + _video_encode_args() + _keep_tracks(inp) + [out])
     return {"video": _video_out(out, "mp4")}
 
 
@@ -2575,6 +2577,7 @@ def video_transform_scale(inp, s, out_dir):
     w = int(s.get("width", 120))
     h = int(s.get("height", 0))
     factor = float(s.get("factor", 0))
+    info = _probe(inp, exclude_cover_art=True)
     if w > 0 and h > 0:
         expr = f"{_even(w)}:{_even(h)}"
     elif w > 0:
@@ -2582,12 +2585,12 @@ def video_transform_scale(inp, s, out_dir):
     elif h > 0:
         expr = f"-2:{_even(h)}"
     elif factor > 0:
-        info = _probe(inp)
-        expr = f"{_even((info['width'] or 160) * factor)}:{_even((info['height'] or 120) * factor)}"
+        expr = f"{_even((_shown_width(info) or 160) * factor)}:{_even((info['height'] or 120) * factor)}"
     else:
         raise ValueError("provide width, height, or factor")
     out = os.path.join(out_dir, "video.mp4")
-    _run(["-i", inp, "-vf", f"scale={expr}:flags=lanczos"] + _video_encode_args() + _keep_tracks(inp) + [out])
+    # Without setsar, FFmpeg keeps the old shape through the shape of the pixels: 300x300 would play as 533x300.
+    _run(["-i", inp, "-vf", f"{_square(info)}scale={expr}:flags=lanczos,setsar=1"] + _video_encode_args() + _keep_tracks(inp) + [out])
     return {"video": _video_out(out, "mp4")}
 
 

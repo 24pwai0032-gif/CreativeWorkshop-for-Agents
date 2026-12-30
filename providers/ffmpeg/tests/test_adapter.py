@@ -2542,6 +2542,65 @@ class FFmpegAdapterTests(unittest.TestCase):
                             {"mode": "follow", "aspect": "1:1", "width": 144})["result"]["outputs"]["video"]["path"]
         self.assertSquare(self.white_box(out))
 
+    def test_resized_and_cropped_clips_show_at_the_size_that_was_asked_for(self):
+        plain = self.wide_clip("square-pixels.mp4", size="256x144", aspect="1", box="100:100")
+        wide = self.wide_clip()          # the same picture, stored 180 across and shown 256 across
+        for clip in (plain, wide):
+            for cap, settings, size in (
+                    ("video.transform.scale@1", {"width": 128}, (128, 72)),
+                    ("video.transform.scale@1", {"width": 0, "height": 72}, (128, 72)),
+                    ("video.transform.scale@1", {"width": 0, "factor": 0.5}, (128, 72)),
+                    ("video.encode.compress@1", {"max_width": 200}, (200, 112)),
+                    ("video.transform.crop@1", {"width": 999, "height": 120}, (256, 120)),
+                    ("video.transform.crop@1", {"width": 100, "height": 120, "x": 78, "y": 12}, (100, 120))):
+                with self.subTest(clip=os.path.basename(clip), cap=cap, settings=settings):
+                    out = self.invoke(cap, "video", clip, settings)["result"]["outputs"]["video"]
+                    self.assertEqual((out["props"]["width"], out["props"]["height"]), size)
+                    self.assertSquare(self.white_box(out["path"]))
+            with self.subTest(clip=os.path.basename(clip), stretched=True):
+                out = self.invoke("video.transform.scale@1", "video", clip, {"width": 200, "height": 200})["result"]["outputs"]["video"]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), (200, 200))
+                for side, expected in zip(self.white_box(out["path"]), (78, 139)):      # 100 of 256 and 100 of 144
+                    self.assertAlmostEqual(side, expected, delta=2)
+
+    def test_an_upright_clip_with_non_square_pixels_is_measured_as_it_is_shown(self):
+        turned = os.path.join(self.tmp, "wide-upright.mp4")      # shown 101x180
+        subprocess.run([FFMPEG, "-y", "-display_rotation", "90", "-i", self.wide_clip(), "-c", "copy", turned],
+                       check=True, capture_output=True)
+        for cap, settings, size in (("video.transform.scale@1", {"width": 50}, (50, 90)),
+                                    ("video.encode.compress@1", {"max_width": 80}, (80, 142)),
+                                    ("video.transform.crop@1", {"width": 90, "height": 90}, (90, 90))):
+            with self.subTest(cap=cap):
+                out = self.invoke(cap, "video", turned, settings)["result"]["outputs"]["video"]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), size)
+                self.assertSquare(self.white_box(out["path"]))
+
+    def test_sizes_follow_the_video_and_not_a_cover_image_that_comes_first(self):
+        cover, last, first = (os.path.join(self.tmp, name) for name in ("small.png", "cover-last.mp4", "cover-first.mp4"))
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", cover], check=True, capture_output=True)
+        subprocess.run([FFMPEG, "-y", "-i", self.wide_clip("shown.mp4", size="256x144", aspect="1", box="100:100"), "-i", cover, "-map", "0",
+                        "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic", last], check=True, capture_output=True)
+        with open(last, "rb") as f:
+            data = f.read()
+        tracks, tags = data.index(b"trak", data.rindex(b"moov")) - 4, data.rindex(b"udta") - 4
+        with open(first, "wb") as f:        # FFmpeg writes the cover last, so move it
+            f.write(data[:tracks] + data[tags:] + data[tracks:tags])
+        facts = subprocess.run([FFMPEG, "-hide_banner", "-i", first], capture_output=True, text=True).stderr
+        self.assertLess(facts.index("64x64"), facts.index("256x144"))
+        for cap, settings, size in (("video.encode.compress@1", {"max_width": 128}, (128, 72)),
+                                    ("video.transform.scale@1", {"width": 0, "factor": 0.5}, (128, 72)),
+                                    ("video.transform.crop@1", {"width": 200, "height": 140}, (200, 140))):
+            with self.subTest(cap=cap):
+                out = self.invoke(cap, "video", first, settings)["result"]["outputs"]["video"]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), size)
+                self.assertSquare(self.white_box(out["path"]))
+
+    def test_compress_adds_no_pixels_to_a_clip_that_is_narrow_enough(self):
+        out = self.invoke("video.encode.compress@1", "video", self.wide_clip(), {"max_width": 256})["result"]["outputs"]["video"]
+        self.assertEqual((out["props"]["width"], out["props"]["height"]), (180, 144))
+        facts = subprocess.run([FFMPEG, "-hide_banner", "-i", out["path"]], capture_output=True, text=True).stderr
+        self.assertRegex(facts, r"SAR 64:45\b")
+
     def white_shape(self, picture):
         """The width and height of the white area in the pixels of a picture, as an image viewer shows it."""
         found = subprocess.run([FFMPEG, "-hide_banner", "-i", picture, "-frames:v", "1", "-vf",
