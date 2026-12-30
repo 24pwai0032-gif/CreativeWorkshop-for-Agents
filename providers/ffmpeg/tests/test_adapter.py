@@ -6242,6 +6242,11 @@ class PercentInFolderNameTests(VideoFixture):
                 made = run(source, settings, out)
                 self.assertTrue(all(os.path.getsize(item["path"]) for item in made.values()))
 
+    def test_numbered_escapes_folder_percent_only(self):
+        path = adapter._numbered(os.path.join("/tmp", "100% done %d"), "frame_%04d.png")
+        self.assertEqual(path, os.path.join("/tmp", "100%% done %%d", "frame_%04d.png"))
+        self.assertEqual(path % 7, os.path.join("/tmp", "100% done %d", "frame_0007.png"))
+
 
 if __name__ == "__main__":
     unittest.main()
