@@ -1594,6 +1594,45 @@ class Adapter(unittest.TestCase):
                 with self.subTest(numbers=numbers):
                     self.assertIn("not numbers", self.invoke("image.adjust.grayscale@1", path=saved(*numbers))["error"]["message"])
 
+    def test_32_bit_whole_number_pictures_are_read_as_16_bit_grays(self):
+        def saved(*values):
+            path = os.path.join(self.dir, "scan.tif")
+            image = Image.new("I", (len(values), 8))
+            image.putdata(values * 8)
+            image.save(path)
+            return path
+
+        def row(capability, settings, path):
+            out = self.invoke(capability, settings, path)
+            image = _open_copy(out["result"]["outputs"]["image"]["path"])
+            gray = image if image.mode.startswith(("I;16", "I")) else image.convert("L")
+            return list(gray.get_flattened_data())[:gray.width]
+
+        path = saved(0, 30000, 65535)
+        for name, want in (("jpeg", (0, 117, 255)), ("webp", (0, 117, 255)), ("png", (0, 30000, 65535))):
+            with self.subTest(format=name):
+                for got, expected in zip(row("image.format.convert@1", {"format": name, "quality": 100}, path), want):
+                    self.assertAlmostEqual(got, expected, delta=12 if name != "png" else 0)
+        self.assertEqual(row("image.geometry.flip@1", {"direction": "horizontal"}, path), [65535, 30000, 0])
+        self.assertEqual(row("image.adjust.invert@1", {}, path), [255, 138, 0])
+        kept = _open_copy(self.invoke("image.format.convert@1", {"format": "tiff", "quality": 90}, path)
+                          ["result"]["outputs"]["image"]["path"])
+        self.assertEqual((kept.mode, list(kept.get_flattened_data())[:3]), ("I", [0, 30000, 65535]))
+        for numbers in ((0, 65536), (-1, 100), (0, 2 ** 31 - 1)):
+            for capability, settings in (("image.adjust.invert@1", {}), ("image.format.convert@1", {"format": "png", "quality": 90})):
+                with self.subTest(numbers=numbers, capability=capability):
+                    self.assertIn("0 to 65535", self.invoke(capability, settings, saved(*numbers))["error"]["message"])
+
+    def test_a_brand_source_picture_out_of_range_is_not_read_as_text(self):
+        path = os.path.join(self.dir, "logo.tif")
+        Image.new("I", (60, 60), 100000).save(path)
+        made = self.invoke("design.brand.extract-kit@1", path=self._make_brand_logo())
+        kit = made["result"]["outputs"]["kit"]["path"]
+        out = self.call({"method": "invoke", "params": {
+            "capability": "design.brand.apply-kit@1", "settings": {}, "output_dir": self.dir,
+            "inputs": {"source": {"path": path, "format": "tiff"}, "kit": {"path": kit, "format": "zip"}}}})[0]
+        self.assertIn("0 to 65535", out.get("error", {}).get("message", ""))
+
     def test_sideways_uncompressed_tiffs_are_not_scrambled(self):
         picture = Image.new("L", (300, 180), 255)
         draw = ImageDraw.Draw(picture)
