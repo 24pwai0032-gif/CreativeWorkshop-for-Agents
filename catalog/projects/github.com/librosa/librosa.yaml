@@ -21,5 +21,6 @@ selected_for:
 - audio.analyze.pitch
 - audio.analyze.tempo
 - audio.edit.fit-length
+- audio.mix.match-room
 - video.audio.sync
-notes: 'audio: Standard permissive music-analysis library for tempo, beats, onsets, pitch tracking, musical key, fitting music to a length and microphone synchronization.'
+notes: 'audio: Standard permissive music-analysis library for tempo, beats, onsets, pitch tracking, musical key, fitting music to a length, matching a line to a room and microphone synchronization.'
