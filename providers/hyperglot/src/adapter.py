@@ -195,15 +195,22 @@ def inspect_languages(inp, s, out_dir):
     with tempfile.TemporaryDirectory(dir=out_dir) as folder:
         plain, family, characters = _open_face(inp, face, folder)
         checker = FontChecker(plain)
-        scripts = {}
-        listed = checker.get_supported_languages(shaping_threshold=SHAPING_THRESHOLD)
-        for script, found in sorted(listed.items()):
-            entries = [{"code": code, "name": language.get_name(), "speakers": language.speakers or None}
-                       for code, language in found.items()]
-            scripts[script] = sorted(entries, key=lambda e: (-(e["speakers"] or 0), e["code"]))
-        total = len({entry["code"] for entries in scripts.values() for entry in entries})
-        report = {"font": family, "languages": total, "scripts": scripts,
-                  "checked": [_explain(code, checker, characters) for code in wanted]}
+        try:
+            scripts = {}
+            listed = checker.get_supported_languages(shaping_threshold=SHAPING_THRESHOLD)
+            for script, found in sorted(listed.items()):
+                entries = [{"code": code, "name": language.get_name(), "speakers": language.speakers or None}
+                           for code, language in found.items()]
+                scripts[script] = sorted(entries, key=lambda e: (-(e["speakers"] or 0), e["code"]))
+            total = len({entry["code"] for entries in scripts.values() for entry in entries})
+            report = {"font": family, "languages": total, "scripts": scripts,
+                      "checked": [_explain(code, checker, characters) for code in wanted]}
+        finally:
+            # Windows cannot delete the temporary face while FontTools or HarfBuzz holds it.
+            checker.font.close()
+            if checker.shaper is not None:
+                checker.shaper.ttf.close()
+                checker.shaper.font = None  # cached shaping methods retain the shaper
     path = os.path.join(out_dir, "languages.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)

@@ -162,7 +162,9 @@ class LanguageTests(unittest.TestCase):
         with TTFont(plain) as font:
             font.flavor = "woff2"
             font.save(web)
-        self.assertIn("eng", self.codes(self.run_on(web), "Latin"))
+        report = self.run_on(web)
+        self.assertIsInstance(report, dict, report)
+        self.assertIn("eng", self.codes(report, "Latin"))
         both = os.path.join(self.tmp, "both.ttc")
         collection = TTCollection()
         collection.fonts = [TTFont(plain), TTFont(other)]
