@@ -182,8 +182,20 @@ def _inspect_gpos(font, direction, script_filter):
 
     for lookup_idx, is_vertical in selected_lookups:
         lookup = lookups[lookup_idx]
-        # Within a single GPOS lookup, the first matching subtable wins.
+        axis = "vertical" if is_vertical else "horizontal"
+        # Within a single GPOS lookup, the first matching record wins, even if zero.
         lookup_pairs = {}
+        earlier_classes = []
+
+        def class_matched(g1, g2):
+            for covered, cm1, cm2, lengths in earlier_classes:
+                if g1 in covered:
+                    i = cm1.get(g1, 0)
+                    j = cm2.get(g2, 0)
+                    if 0 <= i < len(lengths) and 0 <= j < lengths[i]:
+                        return True
+            return False
+
         for raw_st in lookup.SubTable or []:
             st = getattr(raw_st, "ExtSubTable", raw_st)
             if getattr(st, "LookupType", None) != 2 and type(st).__name__ != "PairPos":
@@ -200,11 +212,15 @@ def _inspect_gpos(font, direction, script_filter):
                             getattr(pvr, "Value2", None),
                             vertical=is_vertical,
                         )
+                        pair = (first_glyph, pvr.SecondGlyph, axis)
                         if val != 0:
-                            pair = (first_glyph, pvr.SecondGlyph)
                             info["format1_pairs"] += 1
-                            if pair not in lookup_pairs:
-                                lookup_pairs[pair] = val
+                        matched_before = pair in lookup_pairs or (
+                            earlier_classes and class_matched(first_glyph, pvr.SecondGlyph)
+                        )
+                        if not matched_before:
+                            lookup_pairs[pair] = val
+                            if val != 0:
                                 estimated += 1
             elif fmt == 2:
                 info["format2_subtables"] += 1
@@ -243,13 +259,24 @@ def _inspect_gpos(font, direction, script_filter):
                             continue
                         for g1 in g1_list:
                             for g2 in g2_list:
-                                pair = (g1, g2)
-                                if pair not in lookup_pairs:
+                                pair = (g1, g2, axis)
+                                if pair not in lookup_pairs and not (earlier_classes and class_matched(g1, g2)):
                                     lookup_pairs[pair] = val
                                     info["format2_expanded_pairs"] += 1
 
+                # A covered first glyph matches a class subtable for every valid
+                # class combination, including cells whose adjustment is zero.
+                # Keep this compact instead of expanding all zero-valued pairs.
+                earlier_classes.append((
+                    set(cov_glyphs), c1_map, c2_map,
+                    [len(getattr(rec, "Class2Record", None) or [])
+                     for rec in (getattr(st, "Class1Record", None) or [])],
+                ))
+
         # Across separate lookups, OpenType positioning values accumulate.
         for pair, val in lookup_pairs.items():
+            if val == 0:
+                continue
             combined = totals.get(pair, 0) + val
             if combined == 0:
                 totals.pop(pair, None)
@@ -293,12 +320,17 @@ def _inspect_legacy_kern(font, direction):
             continue
         if direction == "vertical" and is_horizontal:
             continue
-        for pair, val in kt.items():
-            if not val or not known.issuperset(pair):
+        axis = "horizontal" if is_horizontal else "vertical"
+        for glyphs, val in kt.items():
+            if (not val and not is_override) or not known.issuperset(glyphs):
                 continue
-            val_int = int(val)
+            pair = (glyphs[0], glyphs[1], axis)
+            val_int = int(val or 0)
             if is_override:
-                pairs[pair] = val_int
+                if val_int:
+                    pairs[pair] = val_int
+                else:
+                    pairs.pop(pair, None)
             else:
                 combined = pairs.get(pair, 0) + val_int
                 if combined == 0:
@@ -327,17 +359,34 @@ def _parse_audit_pairs(raw):
 
 
 def _format_pair_entry(pair, value, upm, rev_cmap):
-    left, right = pair
+    left, right, axis = pair
     ch1 = rev_cmap.get(left)
     ch2 = rev_cmap.get(right)
     entry = {
         "left_glyph": left,
         "right_glyph": right,
+        "direction": axis,
         "pair_text": f"{ch1}{ch2}" if (ch1 is not None and ch2 is not None) else None,
         "value": value,
         "em_percent": round((value / upm) * 100.0, 2) if upm else 0.0,
     }
     return entry
+
+
+def _stats(pairs, upm):
+    values = list(pairs.values())
+    return {
+        "pair_count": len(pairs),
+        "negative_pair_count": sum(1 for v in values if v < 0),
+        "positive_pair_count": sum(1 for v in values if v > 0),
+        "min_adjustment": min(values) if values else 0,
+        "max_adjustment": max(values) if values else 0,
+        "min_em_percent": round((min(values) / upm) * 100.0, 2) if (values and upm) else 0.0,
+        "max_em_percent": round((max(values) / upm) * 100.0, 2) if (values and upm) else 0.0,
+        "mean_adjustment": round(statistics.fmean(values), 2) if values else 0.0,
+        "median_adjustment": round(statistics.median(values), 2) if values else 0.0,
+        "mean_abs_adjustment": round(statistics.fmean(abs(v) for v in values), 2) if values else 0.0,
+    }
 
 
 def inspect(inp, s, out_dir):
@@ -378,22 +427,15 @@ def inspect(inp, s, out_dir):
 
     has_kerning = len(effective_pairs) > 0
     values = list(effective_pairs.values())
-    neg_items = [(p, v) for p, v in effective_pairs.items() if v < 0]
-    pos_items = [(p, v) for p, v in effective_pairs.items() if v > 0]
-    neg_items.sort(key=lambda item: (item[1], item[0][0], item[0][1]))
-    pos_items.sort(key=lambda item: (-item[1], item[0][0], item[0][1]))
+    neg_items = sorted(((p, v) for p, v in effective_pairs.items() if v < 0), key=lambda item: (item[1], item[0]))
+    pos_items = sorted(((p, v) for p, v in effective_pairs.items() if v > 0), key=lambda item: (-item[1], item[0]))
 
-    stats = {
-        "pair_count": len(effective_pairs),
-        "negative_pair_count": len(neg_items),
-        "positive_pair_count": len(pos_items),
-        "min_adjustment": min(values) if values else 0,
-        "max_adjustment": max(values) if values else 0,
-        "min_em_percent": round((min(values) / upm) * 100.0, 2) if (values and upm) else 0.0,
-        "max_em_percent": round((max(values) / upm) * 100.0, 2) if (values and upm) else 0.0,
-        "mean_adjustment": round(statistics.fmean(values), 2) if values else 0.0,
-        "median_adjustment": round(statistics.median(values), 2) if values else 0.0,
-        "mean_abs_adjustment": round(statistics.fmean(abs(v) for v in values), 2) if values else 0.0,
+    # Count each glyph pair and direction independently; never combine the axes.
+    stats = _stats(effective_pairs, upm)
+    directions = ("horizontal", "vertical") if direction == "both" else (direction,)
+    summary_by_direction = {
+        axis: _stats({p: v for p, v in effective_pairs.items() if p[2] == axis}, upm)
+        for axis in directions
     }
 
     tightest = [_format_pair_entry(p, v, upm, rev_cmap) for p, v in neg_items[:top_pairs]]
@@ -407,20 +449,22 @@ def inspect(inp, s, out_dir):
         g1 = cmap.get(ord(c1))
         g2 = cmap.get(ord(c2))
         supported = g1 is not None and g2 is not None
-        val = effective_pairs.get((g1, g2), 0) if supported else 0
         if supported:
             supported_count += 1
-            if val != 0:
+            if any(effective_pairs.get((g1, g2, axis), 0) != 0 for axis in directions):
                 kerned_count += 1
-        audit_results.append({
-            "pair": token,
-            "left_glyph": g1,
-            "right_glyph": g2,
-            "supported": supported,
-            "kerned": bool(supported and val != 0),
-            "value": val,
-            "em_percent": round((val / upm) * 100.0, 2) if upm else 0.0,
-        })
+        for axis in directions:
+            val = effective_pairs.get((g1, g2, axis), 0) if supported else 0
+            audit_results.append({
+                "pair": token,
+                "left_glyph": g1,
+                "right_glyph": g2,
+                "direction": axis,
+                "supported": supported,
+                "kerned": bool(supported and val != 0),
+                "value": val,
+                "em_percent": round((val / upm) * 100.0, 2) if upm else 0.0,
+            })
 
     audit_summary = {
         "checked": len(audit_list),
@@ -472,6 +516,7 @@ def inspect(inp, s, out_dir):
             "legacy_kern": legacy_info,
         },
         "summary": stats,
+        "summary_by_direction": summary_by_direction,
         "tightest_pairs": tightest,
         "widest_pairs": widest,
         "common_pair_audit": {
@@ -482,7 +527,7 @@ def inspect(inp, s, out_dir):
     }
 
     if include_all:
-        all_sorted = sorted(effective_pairs.items(), key=lambda item: (item[0][0], item[0][1]))
+        all_sorted = sorted(effective_pairs.items(), key=lambda item: item[0])
         report["pairs"] = [_format_pair_entry(p, v, upm, rev_cmap) for p, v in all_sorted]
 
     out = os.path.join(out_dir, "kerning.json")

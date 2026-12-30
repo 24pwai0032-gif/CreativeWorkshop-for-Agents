@@ -1,4 +1,5 @@
 """Provider tests for fontTools adapter."""
+import copy
 import io
 import json
 import os
@@ -22,6 +23,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont, newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+from fontTools.ttLib.tables import otTables
 from fontTools.ttLib.woff2 import WOFF2FlavorData
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -1411,6 +1413,225 @@ class KerningInspectionTests(unittest.TestCase):
         self.assertEqual(audit["summary"]["kerned"], 2)
         self.assertEqual(audit["summary"]["missing_glyphs"], 1)
         self.assertEqual(audit["summary"]["coverage_percent"], 100.0)
+
+    @staticmethod
+    def _pairs_with_direction(report, field="pairs"):
+        return [
+            (p["left_glyph"], p["right_glyph"], p["direction"], p["value"])
+            for p in report[field]
+        ]
+
+    def test_opposing_horizontal_and_vertical_adjustments_remain_separate(self):
+        fea = """
+        languagesystem DFLT dflt;
+        feature kern {
+            lookup horizontal_first {
+                pos A V -60;
+            } horizontal_first;
+            lookup horizontal_second {
+                pos A V -20;
+            } horizontal_second;
+        } kern;
+        feature vkrn {
+            lookup vertical_first {
+                pos A <0 0 0 50> V <0 0 0 0>;
+            } vertical_first;
+            lookup vertical_second {
+                pos A <0 0 0 30> V <0 0 0 0>;
+            } vertical_second;
+        } vkrn;
+        """
+        gpos_path = self._build_font("OpposingGpos", "AV", fea=fea)
+
+        legacy_path = self._build_font("OpposingLegacy", "AV", legacy_kern={("A", "V"): -60})
+        with TTFont(legacy_path) as font:
+            subs = []
+            for coverage, value in ((1, -60), (0, 50), (1, -20), (0, 30)):
+                sub = KernTable_format_0()
+                sub.format = 0
+                sub.version = 0
+                sub.coverage = coverage
+                sub.kernTable = {("A", "V"): value}
+                subs.append(sub)
+            font["kern"].kernTables = subs
+            font.recalcTimestamp = False
+            font.save(legacy_path)
+
+        for path, source in ((gpos_path, "gpos"), (legacy_path, "kern")):
+            with self.subTest(source=source):
+                report, props, _ = self._run(path, {
+                    "direction": "both", "include_all_pairs": True, "audit_pairs": "AV,ZQ",
+                })
+                self.assertTrue(report["has_kerning"])
+                self.assertEqual(report["effective_source"], source)
+                self.assertEqual(self._pairs_with_direction(report), [
+                    ("A", "V", "horizontal", -80),
+                    ("A", "V", "vertical", 80),
+                ])
+                self.assertEqual(self._pairs_with_direction(report, "tightest_pairs"), [
+                    ("A", "V", "horizontal", -80),
+                ])
+                self.assertEqual(self._pairs_with_direction(report, "widest_pairs"), [
+                    ("A", "V", "vertical", 80),
+                ])
+                self.assertEqual([p["em_percent"] for p in report["pairs"]], [-8.0, 8.0])
+                table = report["tables"]["gpos" if source == "gpos" else "legacy_kern"]
+                self.assertEqual(table["pair_count"], 2)
+                self.assertEqual(props["pair_count"], 2)
+                summary = report["summary"]
+                self.assertEqual(summary["pair_count"], 2)
+                self.assertEqual(summary["negative_pair_count"], 1)
+                self.assertEqual(summary["positive_pair_count"], 1)
+                self.assertEqual(summary["mean_abs_adjustment"], 80.0)
+                horizontal = report["summary_by_direction"]["horizontal"]
+                vertical = report["summary_by_direction"]["vertical"]
+                self.assertEqual(horizontal["pair_count"], 1)
+                self.assertEqual(horizontal["mean_adjustment"], -80.0)
+                self.assertEqual(vertical["pair_count"], 1)
+                self.assertEqual(vertical["mean_adjustment"], 80.0)
+                audit = report["common_pair_audit"]
+                self.assertEqual(
+                    [(p["pair"], p["direction"], p["supported"], p["kerned"], p["value"]) for p in audit["pairs"]],
+                    [
+                        ("AV", "horizontal", True, True, -80),
+                        ("AV", "vertical", True, True, 80),
+                        ("ZQ", "horizontal", False, False, 0),
+                        ("ZQ", "vertical", False, False, 0),
+                    ],
+                )
+                self.assertEqual(audit["summary"]["checked"], 2)
+                self.assertEqual(audit["summary"]["supported"], 1)
+                self.assertEqual(audit["summary"]["kerned"], 1)
+
+                for direction, value in (("horizontal", -80), ("vertical", 80)):
+                    single, _, _ = self._run(path, {"direction": direction, "include_all_pairs": True})
+                    self.assertEqual(self._pairs_with_direction(single), [("A", "V", direction, value)])
+                    self.assertEqual(list(single["summary_by_direction"]), [direction])
+
+    def test_zero_specific_pair_overrides_later_class_adjustment(self):
+        fea = """
+        languagesystem DFLT dflt;
+        @leftA = [A B];
+        @rightVW = [V W];
+        feature kern {
+            pos A V 0;
+            pos @leftA @rightVW -60;
+        } kern;
+        """
+        for direction in ("horizontal", "vertical"):
+            for extension in (False, True):
+                with self.subTest(direction=direction, extension=extension):
+                    path = self._build_font("ZeroException", "ABVW", fea=fea)
+                    with TTFont(path) as font:
+                        gpos = font["GPOS"].table
+                        lookup = gpos.LookupList.Lookup[0]
+                        self.assertEqual(len(gpos.LookupList.Lookup), 1)
+                        self.assertEqual([st.Format for st in lookup.SubTable], [1, 2])
+                        if direction == "vertical":
+                            gpos.FeatureList.FeatureRecord[0].FeatureTag = "vkrn"
+                            for st in lookup.SubTable:
+                                if st.Format == 1:
+                                    records = [r for ps in st.PairSet for r in ps.PairValueRecord]
+                                else:
+                                    records = [r for c1 in st.Class1Record for r in c1.Class2Record]
+                                converted = {}
+                                for record in records:
+                                    if record.Value1 is not None:
+                                        identity = id(record.Value1)
+                                        if identity not in converted:
+                                            value = otTables.ValueRecord()
+                                            value.YAdvance = getattr(record.Value1, "XAdvance", 0)
+                                            converted[identity] = value
+                                        record.Value1 = converted[identity]
+                                st.ValueFormat1 = 8
+                        if extension:
+                            wrapped = []
+                            for st in lookup.SubTable:
+                                ext = otTables.ExtensionPos()
+                                ext.Format = 1
+                                ext.ExtensionLookupType = 2
+                                ext.ExtSubTable = st
+                                wrapped.append(ext)
+                            lookup.LookupType = 9
+                            lookup.SubTable = wrapped
+                            lookup.SubTableCount = len(wrapped)
+                        font.recalcTimestamp = False
+                        font.save(path)
+
+                    report, _, _ = self._run(path, {
+                        "direction": "both", "include_all_pairs": True, "audit_pairs": "AV,AW",
+                    })
+                    self.assertEqual(
+                        [(p["left_glyph"], p["right_glyph"], p["value"]) for p in report["pairs"]],
+                        [("A", "W", -60), ("B", "V", -60), ("B", "W", -60)],
+                    )
+                    self.assertEqual(self._pairs_with_direction(report), [
+                        ("A", "W", direction, -60),
+                        ("B", "V", direction, -60),
+                        ("B", "W", direction, -60),
+                    ])
+                    audit = report["common_pair_audit"]["pairs"]
+                    self.assertEqual(
+                        [(p["direction"], p["kerned"], p["value"]) for p in audit[:2]],
+                        [("horizontal", False, 0), ("vertical", False, 0)],
+                    )
+
+    def test_first_match_precedence_within_and_across_subtables(self):
+        fea = """
+        languagesystem DFLT dflt;
+        @leftA = [A B];
+        @rightVW = [V W];
+        feature kern {
+            lookup exceptions {
+                pos A V -10;
+                pos A W -11;
+                pos @leftA @rightVW -60;
+            } exceptions;
+            lookup additional {
+                pos A V -5;
+            } additional;
+        } kern;
+        """
+        path = self._build_font("Precedence", "ABVWY", fea=fea)
+        with TTFont(path) as font:
+            lookups = font["GPOS"].table.LookupList.Lookup
+            self.assertEqual(len(lookups), 2)
+            first = lookups[0]
+            specific = next(st for st in first.SubTable if st.Format == 1)
+            classes = next(st for st in first.SubTable if st.Format == 2)
+
+            # Within one subtable, the first A/V record is zero; a later duplicate loses.
+            records = specific.PairSet[0].PairValueRecord
+            records.sort(key=lambda r: r.SecondGlyph)
+            records[0].Value1.XAdvance = 0
+            duplicate = copy.deepcopy(records[0])
+            duplicate.Value1.XAdvance = -99
+            records.insert(1, duplicate)
+            specific.PairSet[0].PairValueCount = len(records)
+
+            # An earlier class subtable matches every valid second glyph of B.
+            # Its default class is zero, so a later specific B/Y adjustment must not apply.
+            later = copy.deepcopy(specific)
+            later.Coverage.glyphs = ["B"]
+            later.PairSet = [copy.deepcopy(specific.PairSet[0])]
+            by = copy.deepcopy(records[0])
+            by.SecondGlyph = "Y"
+            by.Value1.XAdvance = -30
+            later.PairSet[0].PairValueRecord = [by]
+            later.PairSet[0].PairValueCount = 1
+            first.SubTable = [specific, classes, later]
+            first.SubTableCount = 3
+            font.recalcTimestamp = False
+            font.save(path)
+
+        report, _, _ = self._run(path, {"include_all_pairs": True, "audit_pairs": "AV,BY"})
+        # The separate additional lookup still applies its own -5 to A/V.
+        self.assertEqual(self._pairs_with_direction(report), [
+            ("A", "V", "horizontal", -5),
+            ("A", "W", "horizontal", -11),
+            ("B", "V", "horizontal", -60),
+            ("B", "W", "horizontal", -60),
+        ])
 
     def test_invalid_settings_report_clear_errors(self):
         for bad_settings, expected in (
