@@ -579,6 +579,18 @@ class DynamicRangeTests(unittest.TestCase):
         self.assertEqual(rep_lim["dr_rating"], "heavily_compressed")
         self.assertTrue(any("Heavily compressed" in w for w in rep_lim["warnings"]))
 
+    def test_sound_only_in_the_last_partial_window(self):
+        rate = 22050
+        samples = np.zeros(3 * rate + rate // 5)
+        samples[-rate // 10:] = 0.6
+        path = self._write_wav("tail.wav", samples, rate)
+        report, _, _ = self._report(path, {"include_timeline": True})
+        self.assertFalse(report["is_silent"])
+        self.assertNotEqual(report["dr_rating"], "silent")
+        self.assertTrue(report["timeline"][-1]["active"])
+        self.assertAlmostEqual(report["timeline"][-1]["time_sec"], 0.2)
+        self.assertEqual(report["timeline"][-1]["peak_dbfs"], report["peak_dbfs"])
+
     def test_stereo_per_channel_imbalance_and_timeline(self):
         rate = 22050
         t = np.arange(rate * 6) / rate

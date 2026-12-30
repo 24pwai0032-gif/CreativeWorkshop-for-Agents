@@ -59,6 +59,12 @@ def _dr_score_channel(channel, block_samples):
     block_rms = np.sqrt(np.mean(trimmed ** 2, axis=1))
     block_peaks = np.max(np.abs(trimmed), axis=1)
 
+    if n % block_samples:
+        # End with a full window so a short remainder is scored on the same scale.
+        tail = channel[-block_samples:]
+        block_rms = np.append(block_rms, np.sqrt(np.mean(tail ** 2)))
+        block_peaks = np.append(block_peaks, np.max(np.abs(tail)))
+
     active = block_rms > FLOOR_LINEAR
     if not np.any(active):
         return None
@@ -122,9 +128,7 @@ def _sliding_windows(channels, sr, win_samples, hop_samples, gate_db):
         return []
     starts = [0] if n <= win_samples else list(range(0, n - win_samples + 1, hop_samples))
     if n > win_samples and starts[-1] + win_samples < n:
-        tail = n - win_samples
-        if tail - starts[-1] >= hop_samples // 2:
-            starts.append(tail)
+        starts.append(n - win_samples)
 
     windows = []
     for start in starts:
