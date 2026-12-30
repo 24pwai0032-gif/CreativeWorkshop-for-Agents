@@ -1708,6 +1708,30 @@ class TrimMarginsTests(AdapterTestCase):
         props, before, after = self.trim(self.scan(paper=(255, 255, 255)), margin=0)
         self.assert_close(self.frame(before[0], after[0]), (150, 150, 450, 710))
 
+    def test_turning_a_scan_does_not_make_dust_count_as_content(self):
+        for rotation in (90, 270):
+            with self.subTest(rotation=rotation):
+                doc = self.scan()
+                doc[0].set_rotation(rotation)
+                _, before, after = self.trim(doc)
+                wanted = fitz.Rect(140, 140, 460, 720) * before[0].rotation_matrix
+                self.assert_close(self.frame(before[0], after[0]), tuple(wanted))
+
+    def test_untrimmed_signed_pages_keep_the_original_bytes(self):
+        doc = fitz.open()
+        doc.new_page()
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3 /Fields []>>")
+        path = os.path.join(self.tmp, "untouched.pdf")
+        doc.save(path, pretty=True)
+        doc.close()
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.trim-margins@1", "settings": {},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        out = reply["result"]["outputs"]["document"]
+        self.assertEqual(out["props"]["trimmed"], 0)
+        with open(path, "rb") as original, open(out["path"], "rb") as result:
+            self.assertEqual(result.read(), original.read())
+
     def test_a_scan_keeps_a_pale_note_and_the_edge_of_the_scanner(self):
         props, before, after = self.trim(self.scan(note=True))
         self.assert_close(self.frame(before[0], after[0]), (70, 140, 460, 720))

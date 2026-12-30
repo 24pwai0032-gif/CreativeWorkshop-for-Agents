@@ -5,6 +5,7 @@ page changes (its crop box). Nothing is taken out of the file, and links, bookma
 """
 import os
 import re
+import shutil
 import statistics
 
 import fitz
@@ -47,7 +48,8 @@ def chosen(spec, total):
 def _is_scan(page):
     """Whether the page is a picture of a page: one image that covers nearly all of it."""
     whole = page.rect.get_area()
-    return any((fitz.Rect(image["bbox"]) & page.rect).get_area() >= MOST * whole for image in page.get_image_info())
+    unrotated = page.rect * page.derotation_matrix
+    return any((fitz.Rect(image["bbox"]) & unrotated).get_area() >= MOST * whole for image in page.get_image_info())
 
 
 def _drawn(page, dots):
@@ -149,7 +151,10 @@ def write(inp, s, out_dir):
         gains = [_trim(doc[number], frames[number], margin) for number in numbers if frames[number]]
         gains = [gain for gain in gains if gain]
         empty = [number + 1 for number in numbers if not found[number]]
-        doc.save(out, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
+        if gains:
+            doc.save(out, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
+        else:
+            shutil.copyfile(inp, out)  # Rewriting the same pages can invalidate a signature.
         pages = len(doc)
     warnings = []
     if not gains and len(empty) < len(numbers):
