@@ -10,13 +10,15 @@ bin/cw run font.inspect.compare Brand-1.ttf --other Brand-2.ttf -o changes.json
 On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 
 Start with `advice` at the top. It says in plain words what the change means for
-your text. `same_layout` is true when nothing will move. Below that are the
-details:
+your text. `same_layout` is true when nothing will move and false when something
+will. It is `null` when rules differ whose result was not checked, such as
+ligatures; `not_checked` names them. Below that are the details:
 
 | Entry | What it lists |
 | --- | --- |
 | `removed`, `added` | Characters that one of the two fonts does not have |
 | `new_width` | Characters that take more or less room, which moves line breaks |
+| `new_kerning` | Pairs of characters that stand closer or farther apart |
 | `redrawn` | Characters whose shape changed |
 | `line_height` | Heights that decide the distance between lines |
 | `features` | Kerning, ligatures, small capitals and others that came or went |
@@ -29,4 +31,6 @@ details:
   removed characters. This finds a web font that was cut too far.
 - For a variable font, the shapes of its default style are compared. Compare
   fixed styles with `font.instance.static` to look at the others.
-- Kerning is only compared by whether it is there, not pair by pair.
+- Kerning is compared pair by pair, for the first 1200 characters that both
+  fonts have. Rules that a program applies only on request, such as small
+  capitals, do not count as a change of the layout.

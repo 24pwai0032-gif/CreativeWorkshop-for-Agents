@@ -283,6 +283,36 @@ class FontToolsTests(unittest.TestCase):
             names = {r.toUnicode() for r in font["name"].names if r.nameID in (1, 3, 4, 21, 25)}
         self.assertEqual(names, {"New", "New Bold", "New-Bold"})
 
+    def test_contours_of_control_points_alone_become_postscript_curves(self):
+        from fontTools.pens.areaPen import AreaPen
+        from fontTools.pens.boundsPen import BoundsPen
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+        path = os.path.join(self.tmp, "dots.ttf")
+        with TTFont(FONT) as font:
+            name = font.getBestCmap()[ord("o")]
+            pen = TTGlyphPen(None)
+            # TrueType lets a circle consist of the corners of a square around it.
+            pen.qCurveTo((100, 0), (100, 600), (700, 600), (700, 0), None)
+            pen.closePath()
+            pen.qCurveTo((300, 200), (500, 200), (500, 400), (300, 400), None)
+            pen.closePath()
+            font["glyf"][name] = pen.glyph()
+            font.save(path)
+        reply = self.invoke("font.convert.outlines@1", path, {"target": "otf"})
+        self.assertIn("result", reply, reply)
+        measured = []
+        for file in (path, reply["result"]["outputs"]["font"]["path"]):
+            with TTFont(file) as font:
+                glyphs, glyph = font.getGlyphSet(), font.getBestCmap()[ord("o")]
+                area, bounds = AreaPen(glyphs), BoundsPen(glyphs)
+                glyphs[glyph].draw(area)
+                glyphs[glyph].draw(bounds)
+                measured.append((abs(area.value), bounds.bounds))
+        self.assertAlmostEqual(measured[0][0], measured[1][0], delta=measured[0][0] * 0.01)
+        for was, now in zip(measured[0][1], measured[1][1]):
+            self.assertAlmostEqual(was, now, delta=2)
+
     def test_rename_reaches_the_names_inside_postscript_outlines(self):
         otf = self.invoke("font.convert.outlines@1", settings={"target": "otf"})["result"]["outputs"]["font"]["path"]
         for family, ps, full, inner in (
@@ -724,7 +754,7 @@ class FontCompareTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def font(self, name, widths, em=1000, shift=0, ascent=0.8, kern=False, version="1.0"):
+    def font(self, name, widths, em=1000, shift=0, ascent=0.8, kern=False, version="1.0", rules=""):
         """A font of plain blocks, given as character: width in shares of the em."""
         path, builder = os.path.join(self.tmp, name), FontBuilder(em)
         glyphs = {".notdef": 0.5, **{f"u{ord(char):X}": width for char, width in widths.items()}}
@@ -745,6 +775,8 @@ class FontCompareTests(unittest.TestCase):
         builder.setupPost()
         if kern:
             addOpenTypeFeaturesFromString(builder.font, "feature kern { pos u41 u42 -50; } kern;")
+        if rules:
+            addOpenTypeFeaturesFromString(builder.font, rules)
         builder.save(path)
         return path
 
@@ -756,6 +788,16 @@ class FontCompareTests(unittest.TestCase):
                                           text=True, encoding="utf-8").stdout)
         with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
             return json.load(f)
+
+    def varied(self, name, rules):
+        """With an axis for its weight."""
+        path = self.font(name, self.PLAIN)
+        with TTFont(path) as font:
+            builder = FontBuilder(font=font)
+            builder.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+            addOpenTypeFeaturesFromString(font, rules)
+            font.save(path)
+        return path
 
     PLAIN = {"A": 0.6, "B": 0.55, "C": 0.5, "é": 0.5}
 
@@ -776,7 +818,8 @@ class FontCompareTests(unittest.TestCase):
         old = self.font("old.ttf", self.PLAIN)
         new = self.font("new.ttf", {"A": 0.65, "B": 0.55, "C": 0.5, "Ж": 0.7}, shift=0.1, version="2.0")
         report = self.compare(old, new)
-        self.assertEqual(report["characters"], {"before": 4, "after": 4, "removed": 1, "added": 1, "new_width": 1, "redrawn": 2})
+        self.assertEqual(report["characters"], {"before": 4, "after": 4, "removed": 1, "added": 1, "new_width": 1, "redrawn": 2,
+                                                "new_kerning": 0})
         self.assertEqual((report["removed"][0]["character"], report["added"][0]["name"]), ("é", "Cyrillic capital letter zhe"))
         self.assertEqual(report["new_width"][0], {"character": "A", "code": "U+0041", "name": "Latin capital letter a",
                                                   "before": 0.6, "after": 0.65})
@@ -791,6 +834,43 @@ class FontCompareTests(unittest.TestCase):
         self.assertIn("1 characters were redrawn at the same width", report["advice"][0])
         self.assertEqual(self.compare(os.path.join(self.tmp, "old.ttf"), os.path.join(self.tmp, "new.ttf"),
                                       tolerance=10)["characters"]["redrawn"], 0)
+
+    def test_new_values_of_the_same_kerning_are_found(self):
+        def kerned(name, rule, **more):
+            return self.font(name, self.PLAIN, rules=f"feature kern {{ {rule} }} kern;", **more)
+
+        old = kerned("old.ttf", "pos u42 u43 -80;")
+        report = self.compare(old, kerned("new.ttf", "pos u42 u43 80;"))
+        self.assertIs(report["same_layout"], False)
+        self.assertEqual(report["new_kerning"], [{"pair": "BC", "before": -0.08, "after": 0.08}])
+        self.assertEqual((report["features"], report["not_checked"]), ({"removed": [], "added": []}, []))
+        self.assertIn("1 pairs of characters stand closer or farther apart", report["advice"][0])
+        # The same spaces, written with classes or in other units, are no change.
+        for other in (kerned("fine.ttf", "pos u42 u43 -160;", em=2000), kerned("class.ttf", "pos [u42] [u43] -80;"),
+                      kerned("same.ttf", "enum pos [u42] [u43] -80;")):
+            report = self.compare(old, other)
+            self.assertIs(report["same_layout"], True, report["advice"])
+        classes = "pos [u41 u42] [u43 uE9] -40; pos u41 u42 10;"
+        report = self.compare(kerned("one.ttf", classes), kerned("two.ttf", "pos u41 uE9 -10; " + classes))
+        self.assertEqual(report["new_kerning"], [{"pair": "Aé", "before": -0.04, "after": -0.01}])
+
+    def test_other_rules_that_differ_are_not_called_the_same(self):
+        ligature, optional = "feature liga { sub u41 u42 by u43; } liga;", "feature smcp { sub u41 by u42; } smcp;"
+        plain = self.font("plain.ttf", self.PLAIN)
+        report = self.compare(plain, self.font("liga.ttf", self.PLAIN, rules=ligature))
+        self.assertEqual((report["same_layout"], report["not_checked"]), (None, ["liga (ligatures)"]))
+        self.assertIn("was not checked", report["advice"][0])
+        # Rules that a variable font swaps along its axes list several others at once.
+        swap = ligature + ("lookup other { sub u41 by u42; } other; conditionset heavy { wght 600 900; } heavy; "
+                           "variation rvrn heavy { lookup other; } rvrn;")
+        self.assertEqual(self.compare(self.varied("v.ttf", swap), self.varied("w.ttf", swap))["not_checked"], [])
+        self.assertEqual(self.compare(self.varied("v.ttf", swap), self.varied("w.ttf", swap.replace("by u42", "by uE9")))["not_checked"],
+                         ["variations"])
+        same = self.compare(self.font("a.ttf", self.PLAIN, rules=ligature), self.font("b.ttf", self.PLAIN, rules=optional + ligature))
+        self.assertEqual((same["same_layout"], same["features"]["added"]), (True, ["smcp (small capitals)"]))
+        # The rule is still called liga, but does something else.
+        report = self.compare(self.font("a.ttf", self.PLAIN, rules=ligature), self.font("b.ttf", self.PLAIN, rules=ligature.replace("by u43", "by uE9")))
+        self.assertEqual((report["same_layout"], report["features"]), (None, {"removed": [], "added": []}))
 
     def test_line_height_and_kerning(self):
         old = self.font("old.ttf", self.PLAIN, kern=True)
