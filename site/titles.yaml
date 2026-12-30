@@ -1,3 +1,4 @@
+3d.format.papercraft: Turn a 3D model into a paper model
 3d.format.slices: Slice a 3D model for laser cutting
 3d.mesh.boolean: Join, cut or intersect 3D meshes
 3d.print.ready-mesh: Prepare a mesh for 3D printing
@@ -52,6 +53,7 @@ image.composite.clean-plate: Make a clean background plate from three photos
 image.composite.merge-exposures: Merge photo exposures for an HDR look
 image.composite.panorama: Stitch photos into a panorama
 image.composite.text: Add text to an image
+image.convert.paint-by-numbers: Turn a photo into a paint-by-numbers page
 image.convert.relief: Turn a photo into a 3D relief or lithophane
 image.enhance.low-light: Brighten a low-light photo
 image.filter.edge-detect: Detect image edges
