@@ -5,6 +5,7 @@
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1792,6 +1793,203 @@ class FocusStack(unittest.TestCase):
         self.assertLess(used[1], used[0] * 1.05)
         with mock.patch.object(focus, "MOST_PIXELS", 512 * 512 - 1), self.assertRaisesRegex(focus.Unsuitable, "megapixels"):
             focus.stack(paths, {}, self.dir)
+
+
+def written(wide=900, high=600, fine=4):
+    """How much of each pixel a looping signature covers, from 0 to 1: four arches, a dot over an i and an underline,
+    drawn four times larger and shrunk, so the edges are soft as a pen's are."""
+    big = np.zeros((high * fine, wide * fine), np.uint8)
+    turn = np.linspace(0, 7 * np.pi, 700)
+    path = np.stack([190 + 84 * turn / np.pi - 28 * np.sin(turn), 300 - 45 * np.cos(turn) + 18 * np.sin(turn / 3)], 1)
+    cv2.polylines(big, [np.round(path * fine).astype(np.int32)], False, 255, 4 * fine, cv2.LINE_AA)
+    cv2.circle(big, (232 * fine, 228 * fine), 3 * fine, 255, -1, cv2.LINE_AA)
+    cv2.line(big, (175 * fine, 352 * fine), (500 * fine, 344 * fine), 255, 3 * fine, cv2.LINE_AA)
+    return cv2.resize(big, (wide, high), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+
+
+def on_paper(cover, ink=(150, 60, 25), paper=(232, 238, 241), shade=True, specks=0, rules=(), seed=1):
+    """A phone photo of the signature: ink and pale blue rules multiply the paper, a shadow darkens its left half to
+    half, the sensor adds noise and the camera saves a JPEG."""
+    high, wide = cover.shape
+    picture = np.empty((high, wide, 3), np.float32)
+    picture[:] = paper
+    if rules:
+        ruled = np.zeros((high * 4, wide * 4), np.uint8)
+        drop = wide * np.tan(np.radians(1.5))              # tilted one and a half degrees: a page never lies straight
+        for y in rules:
+            cv2.line(ruled, (0, y * 4), (wide * 4, round((y + drop) * 4)), 255, 8, cv2.LINE_AA)
+        ruled = cv2.resize(ruled, (wide, high), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        picture *= 1 - ruled[..., None] * (1 - np.array([200, 170, 150], np.float32) / 255)
+    picture *= 1 - cover[..., None] * (1 - np.array(ink, np.float32) / 255)
+    rng = np.random.default_rng(seed)
+    for _ in range(specks):
+        cv2.circle(picture, (int(rng.integers(0, wide)), int(rng.integers(0, high))), 1, (60, 60, 60), -1)
+    if shade:
+        across = np.linspace(0.5, 1.0, wide)[None, :]
+        ys, xs = np.mgrid[0:high, 0:wide]
+        picture *= (across * (1 - 0.25 * np.exp(-(((xs - 680) / 200) ** 2 + ((ys - 150) / 150) ** 2))))[..., None]
+    picture += rng.normal(0, 3, picture.shape)
+    return cv2.imdecode(cv2.imencode(".jpg", np.clip(picture, 0, 255).astype(np.uint8),
+                                     [cv2.IMWRITE_JPEG_QUALITY, 88])[1], cv2.IMREAD_COLOR)
+
+
+class LiftSignature(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        cls.cover = written()
+        cls.truth = cls.cover > 0.5
+        cls.near = cv2.dilate(cls.truth.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+        cls.photo = cls.save("signature.jpg", on_paper(cls.cover))
+
+    @classmethod
+    def save(cls, name, picture):
+        path = os.path.join(cls.dir, name)
+        cv2.imwrite(path, picture, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        return path
+
+    def lift(self, path, **settings):
+        out = tempfile.mkdtemp(dir=self.dir)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "image.background.signature@1", "inputs": {"image": {"path": path}},
+            "settings": settings, "output_dir": out}}
+        reply = json.loads(subprocess.run([sys.executable, "-I", ADAPTER], input=json.dumps(request) + "\n",
+                                          capture_output=True, text=True, check=True).stdout)
+        if "error" in reply:
+            return reply["error"]["data"]
+        image = reply["result"]["outputs"]["image"]
+        image["pixels"] = cv2.imread(image["path"], cv2.IMREAD_UNCHANGED)
+        return image
+
+    def assertBox(self, box, left, top):
+        """The picture is cut 16 pixels around the strokes, give or take their soft edge."""
+        ys, xs = np.nonzero(self.truth)
+        x, y, w, h = box
+        wanted = (left + xs.min() - 16, top + ys.min() - 16, left + xs.max() + 17, top + ys.max() + 17)
+        self.assertTrue(all(abs(a - b) <= 3 for a, b in zip((x, y, x + w, y + h), wanted)), (box, wanted))
+
+    def placed(self, image):
+        """The truth and the area near it, cut to where the lifted picture came from."""
+        x, y, w, h = image["props"]["box"]
+        return self.truth[y:y + h, x:x + w], self.near[y:y + h, x:x + w]
+
+    def test_the_ink_comes_off_the_paper_and_out_of_the_shadow(self):
+        image = self.lift(self.photo)
+        pixels, props = image["pixels"], image["props"]
+        self.assertEqual(pixels.shape, (props["height"], props["width"], 4))
+        truth, near = self.placed(image)
+        alpha = pixels[..., 3]
+        drawn = alpha > 127
+        self.assertGreater((drawn & truth).sum() / (drawn | truth).sum(), 0.9)       # the strokes, no more, no less
+        self.assertEqual(((alpha > 0) & ~near).sum(), 0)                              # nothing of the paper or shadow
+        x, y, w, h = props["box"]
+        self.assertBox(props["box"], 0, 0)
+        core = cv2.erode(truth.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        middle = w // 2
+        shaded, lit = alpha[:, :middle][core[:, :middle]].mean(), alpha[:, middle:][core[:, middle:]].mean()
+        self.assertGreater(min(shaded, lit), 240)                    # as solid in the shadow as in the light
+        blue, green, red = pixels[..., :3][core].astype(int).mean(axis=0)
+        self.assertGreater(blue, red + 80)                           # the ballpoint stays blue, neither grey nor pale
+        self.assertTrue(90 < blue < 200 and red < 60, (blue, green, red))
+        self.assertRegex(props["ink"], r"^#[0-9a-f]{6}$")
+
+    def test_specks_go_and_the_dot_on_the_i_stays(self):
+        image = self.lift(self.save("specks.jpg", on_paper(self.cover, specks=300)))
+        truth, near = self.placed(image)
+        alpha = image["pixels"][..., 3]
+        self.assertLess(((alpha > 0) & ~near).sum(), 5)
+        x, y, _, _ = image["props"]["box"]
+        self.assertGreater(alpha[228 - y, 232 - x], 200)
+
+    def test_ruled_lines_go_and_the_strokes_that_cross_them_stay(self):
+        # the line at 340 runs along the underline for half its length
+        ruled = self.save("ruled.jpg", on_paper(self.cover, rules=(100, 180, 260, 340, 420, 500)))
+        kept = self.lift(ruled)
+        self.assertEqual(kept["props"]["width"], 900)                # lines stay unless asked: they run edge to edge
+        self.assertEqual(kept["props"]["lines_removed"], 0)
+        image = self.lift(ruled, lines=True)
+        self.assertEqual(image["props"]["lines_removed"], 6)
+        truth, near = self.placed(image)
+        alpha = image["pixels"][..., 3]
+        self.assertLess(((alpha > 0) & ~near).sum(), 30)
+        drawn = alpha > 127
+        self.assertGreater((drawn & truth).sum() / (drawn | truth).sum(), 0.9)
+        pieces = cv2.connectedComponents(drawn.astype(np.uint8))[0]
+        self.assertEqual(pieces, cv2.connectedComponents(self.truth.astype(np.uint8))[0])    # no stroke cut through
+
+    def test_paper_on_a_table_gives_only_the_ink(self):
+        page = cv2.imread(self.photo)
+        rng = np.random.default_rng(3)
+        dark = np.clip(np.array([40, 70, 110]) + rng.integers(0, 25, (900, 1300, 3)), 0, 255).astype(np.uint8)
+        light = np.empty((900, 1300, 3), np.float32)
+        light[:] = (150, 185, 215)
+        grain = cv2.resize(cv2.GaussianBlur(rng.normal(0, 1, (900, 40)).astype(np.float32), (0, 0), 1.5), (1300, 900),
+                           interpolation=cv2.INTER_CUBIC)
+        light = np.clip(light * (1 + 0.08 * grain)[..., None], 0, 255).astype(np.uint8)
+        for name, table, (top, left) in (("dark", dark, (150, 200)), ("wood", light, (150, 200)),
+                                         ("edge", dark.copy(), (20, 20))):
+            with self.subTest(table=name):
+                table[top:top + 600, left:left + 900] = page
+                self.assertBox(self.lift(self.save(f"table-{name}.jpg", table))["props"]["box"], left, top)
+
+    def test_one_clean_colour_or_the_whole_photo(self):
+        for asked, wanted in (("black", (0, 0, 0)), ("blue", (0x93, 0x3a, 0x1f)), ("#C81E1E", (0x1e, 0x1e, 0xc8))):
+            with self.subTest(color=asked):
+                pixels = self.lift(self.photo, color=asked)["pixels"]
+                painted = pixels[pixels[..., 3] > 0][:, :3]
+                self.assertTrue((painted == wanted).all())
+        whole = self.lift(self.photo, crop=False, margin=0)
+        self.assertEqual(whole["props"]["box"], [0, 0, 900, 600])
+        self.assertEqual(whole["pixels"].shape, (600, 900, 4))
+        core = cv2.erode(self.truth.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        self.assertGreater(whole["pixels"][..., 3][core].mean(), 240)                 # the ink where it was
+
+    def test_faint_pencil_and_red_ink(self):
+        for name, ink in (("pencil", (150, 150, 150)), ("red", (40, 40, 190))):
+            with self.subTest(ink=name):
+                image = self.lift(self.save(f"{name}.jpg", on_paper(self.cover, ink=ink)))
+                truth, near = self.placed(image)
+                drawn = image["pixels"][..., 3] > 127
+                self.assertGreater((drawn & truth).sum() / (drawn | truth).sum(), 0.85)
+                self.assertEqual(((image["pixels"][..., 3] > 0) & ~near).sum(), 0)
+        blue, green, red = (int(image["props"]["ink"][at:at + 2], 16) for at in (5, 3, 1))
+        self.assertGreater(red, blue + 80)
+
+    def test_a_photo_taken_sideways_comes_out_upright(self):
+        sideways = cv2.imencode(".jpg", cv2.rotate(cv2.imread(self.photo), cv2.ROTATE_90_COUNTERCLOCKWISE))[1].tobytes()
+        tag = b"MM\x00\x2a" + struct.pack(">IHHHII", 8, 1, 0x0112, 3, 1, 6 << 16) + b"\0" * 4   # turn right to view
+        app1 = b"Exif\0\0" + tag
+        path = os.path.join(self.dir, "sideways.jpg")
+        with open(path, "wb") as f:
+            f.write(sideways[:2] + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + sideways[2:])
+        upright, sideways_lift = self.lift(self.photo), self.lift(path)
+        self.assertEqual(sideways_lift["props"]["box"], upright["props"]["box"])
+
+    def test_the_colour_profile_stays(self):
+        import photos
+        icc = b"\0" * 16 + b"RGB " + b"\0" * 108
+        path = os.path.join(self.dir, "profiled.png")
+        photos.write(path, cv2.imread(self.photo), icc)
+        with open(self.lift(path)["path"], "rb") as f:
+            self.assertEqual(photos.profile(f.read()), icc)
+
+    def test_the_same_photo_gives_the_same_png(self):
+        first, second = (self.lift(self.photo, lines=True)["path"] for _ in range(2))
+        with open(first, "rb") as one, open(second, "rb") as two:
+            self.assertEqual(one.read(), two.read())
+
+    def test_what_cannot_be_lifted_is_explained(self):
+        blank = self.save("blank.jpg", on_paper(np.zeros_like(self.cover)))
+        reply = self.lift(blank)
+        self.assertEqual(reply["code"], "input.unsuitable")
+        self.assertIn("no ink was found in blank.jpg", reply["message"])
+        text = os.path.join(self.dir, "notes.jpg")
+        with open(text, "w") as f:
+            f.write("not a photo")
+        self.assertEqual(self.lift(text)["code"], "input.unreadable")
+        self.assertIn("purple", self.lift(self.photo, color="purple")["message"])
+        self.assertIn("sensitivity", self.lift(self.photo, sensitivity=2)["message"])
+        self.assertIn("margin", self.lift(self.photo, margin=-1)["message"])
 
 
 if __name__ == "__main__":
