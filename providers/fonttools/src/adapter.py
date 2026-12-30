@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run 
 import bidi_runs  # noqa: E402
 import combine_layout  # noqa: E402
 import font_changes  # noqa: E402
+import glyph_sheet  # noqa: E402
 import icon_font  # noqa: E402
 import inspect_kerning  # noqa: E402
 import web_ranges  # noqa: E402
@@ -699,6 +700,7 @@ HANDLERS = {
     "font.inspect.kerning": inspect_kerning.inspect,
     "font.inspect.metadata": inspect_metadata,
     "font.inspect.compare": inspect_compare,
+    "font.inspect.glyph-sheet": glyph_sheet.render_glyph_sheet,
     "font.instance.static": instance_static,
     "font.merge.combine": merge_combine,
     "font.subset.characters": subset_characters,
