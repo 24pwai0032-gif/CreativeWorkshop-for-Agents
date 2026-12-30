@@ -75,6 +75,20 @@ class LanguageTests(unittest.TestCase):
     def codes(self, report, script):
         return [entry["code"] for entry in report["scripts"].get(script, [])]
 
+    def test_two_requests_do_not_share_a_fonts_results(self):
+        calls = []
+        for name, letters in (("English", needed("eng")), ("Incomplete", "a")):
+            calls.append(json.dumps({"jsonrpc": "2.0", "id": name, "method": "invoke", "params": {
+                "capability": "font.inspect.languages@1", "settings": {"languages": "eng"},
+                "inputs": {"font": {"path": self.font(name, letters)}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}}))
+        process = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input="\n".join(calls) + "\n",
+                                 capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=True)
+        results = []
+        for line in process.stdout.splitlines():
+            with open(json.loads(line)["result"]["outputs"]["report"]["path"], encoding="utf-8") as report:
+                results.append(json.load(report)["checked"][0]["supported"])
+        self.assertEqual(results, [True, False])
+
     def test_lists_languages_and_names_what_is_missing(self):
         path = self.font("English", needed("eng"))
         report = self.run_on(path, languages="eng, Vietnamese")

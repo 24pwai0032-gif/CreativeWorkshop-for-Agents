@@ -9,6 +9,10 @@ upstream:
   license: Apache-2.0
   version: "0.8.2"
   forms: [library, cli]
+  also:
+    - repo: https://github.com/fonttools/fonttools
+      version: "4.69.1"
+      license: MIT
 integration: library
 
 runtime:

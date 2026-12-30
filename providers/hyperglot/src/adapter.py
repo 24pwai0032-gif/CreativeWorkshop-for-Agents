@@ -71,11 +71,13 @@ def _attaches(original):
     return check
 
 
-for _name, _module in _load_check_modules():
-    if _name == "check_joining":
-        _module.Check.check_joining = _joins
-    elif _name == "check_mark_attachment":
-        _module.Check.check_mark_attachment = _attaches(_module.Check.check_mark_attachment)
+_checks = dict(_load_check_modules())
+for _name in ("check_joining", "check_mark_attachment"):
+    if _name not in _checks or not callable(getattr(_checks[_name].Check, _name, None)):
+        raise RuntimeError(f"Hyperglot {UPSTREAM_VERSION} requires the {_name} check")
+_checks["check_joining"].Check.check_joining = _joins
+_marks = _checks["check_mark_attachment"].Check
+_marks.check_mark_attachment = _attaches(_marks.check_mark_attachment)
 
 
 def _open_face(path, face, folder):
@@ -147,7 +149,9 @@ def _support(orthography, checker):
         log.addHandler(reasons)
     try:
         supported = True
-        for _name, _priority, check in checker._get_checks_for_orthography(orthography, True):
+        # Equal priorities otherwise follow filesystem order. Report conjuncts before half forms.
+        checks = checker._get_checks_for_orthography(orthography, True)
+        for _name, _priority, check in sorted(checks, key=lambda item: (item[1], item[0])):
             supported = check.check(orthography, checker, marks=False, check=SupportLevel.parse(["base"]),
                                     decomposed=False, validity="draft", threshold=SHAPING_THRESHOLD)
             if not supported:
@@ -188,7 +192,7 @@ def inspect_languages(inp, s, out_dir):
     if type(face) is not int or face < 0:
         raise ValueError("face must be a whole number from 0")
     wanted = _wanted(s.get("languages", ""))
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=out_dir) as folder:
         plain, family, characters = _open_face(inp, face, folder)
         checker = FontChecker(plain)
         scripts = {}
