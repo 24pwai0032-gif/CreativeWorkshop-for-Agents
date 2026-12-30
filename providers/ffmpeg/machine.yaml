@@ -34,6 +34,7 @@ bindings:
   - audio.analyze.silence@1
   - audio.analyze.spectrogram@1
   - audio.analyze.waveform@1
+  - audio.edit.bleep@1
   - audio.edit.concat@1
   - audio.edit.fade@1
   - audio.edit.pitch-shift@1
