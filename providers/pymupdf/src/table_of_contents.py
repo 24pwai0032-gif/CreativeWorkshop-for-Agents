@@ -45,6 +45,8 @@ def build(inp, settings, out_dir):
 
     doc = fitz.open(inp)
     try:
+        if doc.needs_pass:
+            raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
         if len(doc) == 0:
             raise ValueError("cannot build a Table of Contents for an empty PDF")
 

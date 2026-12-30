@@ -33,6 +33,13 @@ class PdfTableOfContentsTests(unittest.TestCase):
         doc.close()
         return path
 
+    def test_a_locked_pdf_says_to_decrypt_it(self):
+        path = self._make_pdf("open.pdf", 1)
+        locked = os.path.join(self.tmp, "locked.pdf")
+        with fitz.open(path) as doc:
+            doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+        self.assertIn("document.pdf.decrypt", json.dumps(self.invoke(locked)["error"]))
+
     def invoke(self, pdf_path, settings=None):
         out_dir = tempfile.mkdtemp(dir=self.tmp)
         req = {
