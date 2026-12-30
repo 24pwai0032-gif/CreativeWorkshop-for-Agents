@@ -1080,6 +1080,124 @@ class ColorDrift(unittest.TestCase):
                 adapter.invoke(params)
 
 
+class BackgroundLock(unittest.TestCase):
+    def test_builds_exact_plate_and_preserves_every_masked_pixel(self):
+        from background_lock import build_plate, composite
+        from removal import Stack
+
+        with tempfile.TemporaryDirectory() as work:
+            path = os.path.join(work, "frames")
+            for seed in range(20):
+                with self.subTest(seed=seed):
+                    rng = np.random.default_rng(seed)
+                    original = rng.integers(30, 200, (24, 48, 3), dtype=np.uint8)
+                    with Stack(path, (24, 48, 4)) as stack:
+                        for index in range(9):
+                            picture = (original.astype(np.int16) + (index % 3 - 1) * 5).astype(np.uint8)
+                            mask = np.zeros((24, 48), dtype=np.uint8)
+                            mask[9:15, 4 * index:4 * index + 4] = 255
+                            picture[mask != 0] = (220, 30, 75)
+                            stack.add(np.dstack((picture, mask)))
+                        plate, locked, report = build_plate(stack, 3)
+                        self.assertTrue(locked.all())
+                        # The background outside the foreground's path has balanced observations.
+                        np.testing.assert_array_equal(plate[:9], original[:9])
+                        self.assertEqual(report["minimum_visible_frames"], 8)
+                        for index in range(stack.count):
+                            data = stack[index]
+                            picture, mask = data[..., :3], data[..., 3]
+                            locked = composite(picture, mask, plate, 0)
+                            np.testing.assert_array_equal(locked[mask != 0], picture[mask != 0])
+                            np.testing.assert_array_equal(locked[mask == 0], plate[mask == 0])
+                            soft = composite(picture, mask, plate, 3)
+                            np.testing.assert_array_equal(soft[mask != 0], picture[mask != 0])
+
+    def test_leaves_rarely_visible_background_out_of_the_plate(self):
+        from background_lock import build_plate
+        from removal import Stack
+
+        with tempfile.TemporaryDirectory() as work:
+            with Stack(os.path.join(work, "frames"), (12, 12, 4)) as stack:
+                for index in range(6):
+                    data = np.full((12, 12, 4), 90, dtype=np.uint8)
+                    data[..., 3] = 0
+                    data[2:4, 2:4, 3] = 255                        # never uncovered
+                    data[6:8, 6:8, 3] = 255 if index < 4 else 0    # uncovered twice
+                    data[9, 9, 3] = 255 if index < 3 else 0        # uncovered three times
+                    stack.add(data)
+                _, locked, report = build_plate(stack, 3)
+        self.assertFalse(locked[2:4, 2:4].any())
+        self.assertFalse(locked[6:8, 6:8].any())
+        self.assertTrue(locked[9, 9])
+        self.assertEqual(report, {"background_pixels": 136, "always_protected_pixels": 4,
+                                  "rarely_visible_pixels": 4, "minimum_visible_frames": 3})
+
+    def test_refuses_insufficient_visibility(self):
+        from background_lock import Unsuitable, build_plate
+        from removal import Stack
+
+        with tempfile.TemporaryDirectory() as work:
+            with Stack(os.path.join(work, "frames"), (9, 9, 4)) as stack:
+                for index in range(5):
+                    data = np.zeros((9, 9, 4), dtype=np.uint8)
+                    data[..., 3] = 255 if index < 4 else 0
+                    stack.add(data)
+                with self.assertRaisesRegex(Unsuitable, "too little of the background"):
+                    build_plate(stack, 3)
+
+    def test_camera_check_rejects_pan_and_cut(self):
+        from background_lock import CameraCheck, Unsuitable
+
+        rng = np.random.default_rng(16)
+        first = rng.integers(0, 100, (120, 160, 3), dtype=np.uint8)
+        mask = np.zeros(first.shape[:2], dtype=np.uint8)
+        motion = CameraCheck(first, mask)
+        motion.check(first, mask)
+        self.assertEqual(motion.checked, 1)
+        shifted = cv2.warpAffine(first, np.float32([[1, 0, 7], [0, 1, 0]]), (160, 120))
+        with self.assertRaisesRegex(Unsuitable, "camera appears to move"):
+            motion.check(shifted, mask)
+        with self.assertRaisesRegex(Unsuitable, "background changes too much"):
+            motion.check(first + 120, mask)
+
+    def test_encodes_video_with_sound_and_reports_plate_visibility(self):
+        from surface import Clip, ffmpeg
+
+        source = os.path.join(FIXTURES, "video", "background-wobble.mkv")
+        mask = os.path.join(FIXTURES, "video", "background-mask.mkv")
+        with tempfile.TemporaryDirectory() as output:
+            with_audio = os.path.join(output, "with-audio.mkv")
+            subprocess.run([ffmpeg(), "-v", "error", "-i", source, "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=1.75", "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "copy", "-c:a", "pcm_s16le", with_audio], check=True)
+            settings = {"minimum_observations": 3, "edge_softness": 0}
+            params = {"capability": "video.restore.lock-background@1",
+                      "inputs": {"video": {"path": with_audio}, "mask": {"path": mask}},
+                      "settings": settings, "output_dir": output}
+            result = adapter.invoke(params)["outputs"]
+            with open(result["report"]["path"], encoding="utf-8") as file:
+                report = json.load(file)
+            self.assertEqual(report["frame_count"], 21)
+            self.assertEqual(report["background_pixels"], 80 * 48)
+            self.assertEqual(report["minimum_visible_frames"], 18)
+            self.assertTrue(result["video"]["props"]["has_audio"])
+            video = Clip(result["video"]["path"])
+            self.assertAlmostEqual(video.fps, 12, places=2)
+            corrected = np.array(list(video), dtype=np.int16)
+            original = np.array(list(Clip(source)), dtype=np.int16)
+            self.assertEqual(corrected.shape, original.shape)
+            # Rows above the mask path show how much background is still moving.
+            after = np.abs(np.diff(corrected[:, :12], axis=0)).mean()
+            before = np.abs(np.diff(original[:, :12], axis=0)).mean()
+            self.assertLess(after, before * 0.3)
+            mismatch = os.path.join(output, "short-mask.mkv")
+            subprocess.run([ffmpeg(), "-v", "error", "-i", mask, "-t", "1",
+                            "-c:v", "copy", mismatch], check=True)
+            params["inputs"]["mask"]["path"] = mismatch
+            with self.assertRaisesRegex(adapter.ProviderError, "different frame counts"):
+                adapter.invoke(params)
+
+
 class BrightenFaces(unittest.TestCase):
     """Portraits built from the CC0 face fixture: single face, shadowed face, two-face group, and no-face scene."""
 
