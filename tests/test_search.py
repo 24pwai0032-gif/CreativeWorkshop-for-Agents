@@ -74,6 +74,8 @@ FIRST = {
     "lottie to tgs": "animation.lottie.convert",
     "export lottie frames": "animation.render.frames",
     "rig a character": ("animation.character.rig-after-effects", "animation.rig-2d.from-layers"),
+    "generate a brick wall texture": "material.generate.procedural",
+    "generate a wood texture": "material.generate.procedural",
     "render a 3d model": ("3d.render.still", "3d.render.turntable"),
     "3d model thumbnail": "3d.render.still",
     "turntable video": "3d.render.turntable",

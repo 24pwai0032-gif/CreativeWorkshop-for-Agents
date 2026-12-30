@@ -1,7 +1,7 @@
 machine: scikit-image
 kind: provider
 implements: provider-protocol@1
-summary: "Classical image processing algorithms: blur/sharpness scoring, edge-preserving denoise, edge detection, perspective warp, automatic straightening, colour matching, product mockups, clean plates, screen printing films, paint-by-numbers pages and coloring pages."
+summary: "Classical image processing algorithms: blur/sharpness scoring, edge-preserving denoise, edge detection, perspective warp, automatic straightening, colour matching, product mockups, clean plates, screen printing films, paint-by-numbers and coloring pages, and seamless brick, wood and stone textures."
 
 upstream:
   repo: https://github.com/scikit-image/scikit-image
@@ -24,6 +24,7 @@ bindings:
   - image.analyze.sharpness@1
   - image.color.match@1
   - material.texture.maps@1
+  - material.generate.procedural@1
   - image.composite.clean-plate@1
   - image.composite.mockup@1
   - image.convert.coloring-page@1
