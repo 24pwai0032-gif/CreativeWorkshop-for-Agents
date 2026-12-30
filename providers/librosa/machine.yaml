@@ -25,6 +25,7 @@ bindings:
   - audio.analyze.pitch@1
   - audio.analyze.key@1
   - audio.analyze.dynamic-range@1
+  - audio.analyze.chords@1
   - audio.edit.fit-length@1
   - audio.restore.declip@1
   - audio.separate.melody-drums@1
