@@ -1528,14 +1528,34 @@ def video_frames_thumbnail(inp, s, out_dir):
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
 
+COMB_WINDOW = 1.0        # seconds looked at together, so that one odd picture does not count
+COMB_FRAMES = 5          # fewest woven pictures that make a window woven
+COMB_PAD = 0.5           # seconds added around a stretch: the detector is a few pictures late
+
+
 def _comb_lines(inp):
-    """True when the pictures are woven from two moments, as television and tape recordings are."""
-    log = _run(["-i", inp, "-map", "0:V:0", "-vf", "idet", "-frames:v", "300", "-f", "null", "-"])
-    seen = re.findall(r"Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)", log)
-    if not seen:
-        return False
-    top, bottom, whole = map(int, seen[-1])
-    return top + bottom > whole
+    """Where the pictures are woven from two moments, as television and tape recordings are.
+
+    None for nowhere, [] for the recording as a whole, else the stretches as (start, end) in seconds.
+    """
+    log = _run(["-i", inp, "-map", "0:V:0", "-vf", "idet,metadata=mode=print:key=lavfi.idet.multiple.current_frame",
+                "-f", "null", "-"])
+    windows, woven, whole = {}, 0, 0
+    for at, kind in re.findall(r"pts_time:(\S+).*\n.*lavfi\.idet\.multiple\.current_frame=(tff|bff|progressive)", log):
+        count = windows.setdefault(int(float(at) // COMB_WINDOW), [0, 0])
+        count[kind == "progressive"] += 1
+        woven, whole = woven + (kind != "progressive"), whole + (kind == "progressive")
+    if woven > whole:
+        return []
+    spans = []
+    for n, (yes, no) in sorted(windows.items()):
+        if yes < COMB_FRAMES or yes <= no:
+            continue
+        start, end = max(0.0, n * COMB_WINDOW - COMB_PAD), (n + 1) * COMB_WINDOW + COMB_PAD
+        if spans and start <= spans[-1][1]:
+            start = spans.pop()[0]
+        spans.append((start, end))
+    return spans or None
 
 
 def video_restore_clean_up(inp, s, out_dir):
@@ -1543,10 +1563,14 @@ def video_restore_clean_up(inp, s, out_dir):
     if not info["has_video"]:
         raise Stop("video.no-picture", "this file has no picture to clean", "choose a video")
     noise, lines = float(s.get("noise", 0.4)), str(s.get("comb_lines", "auto"))
-    woven = lines == "remove" or lines == "auto" and _comb_lines(inp)
+    spans = [] if lines == "remove" else _comb_lines(inp) if lines == "auto" else None
+    woven, smooth = spans is not None, s.get("smooth_motion", False)
     steps = []
     if woven:           # first of all: every other step would smear the two moments together
-        steps.append(f"bwdif=mode={'send_field' if s.get('smooth_motion', False) else 'send_frame'}")
+        step = f"bwdif=mode={'send_field' if smooth else 'send_frame'}"
+        if spans and not smooth:    # twice as many pictures cannot be made for only a part of the video
+            step += ":enable='" + "+".join(f"gte(t,{start:g})*lt(t,{end:g})" for start, end in spans) + "'"
+        steps.append(step)
     if s.get("blocks", False):
         steps.append("deblock=filter=strong:block=8")
     if s.get("flicker", False):

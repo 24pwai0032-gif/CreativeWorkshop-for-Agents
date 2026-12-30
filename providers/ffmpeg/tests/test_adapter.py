@@ -5291,6 +5291,32 @@ class CleanUpTests(VideoFixture):
         with self.assertRaisesRegex(adapter.Stop, "turned off"):
             self.clean(whole, noise=0)
 
+    def test_comb_lines_that_start_late_are_removed_only_where_they_are(self):
+        def moving(seconds, rate):
+            return (f"color=0x303030:s=160x120:d={seconds}:r={rate}[b];color=0xe0e0e0:s=30x60:d={seconds}:r={rate}[w];"
+                    "[b][w]overlay=x=mod(n*2.5\\,130):y=30:eval=frame,format=yuv420p")
+
+        self.clip("first.mkv", "-filter_complex", moving(16, 25), "-c:v", "ffv1")        # 400 whole pictures
+        self.clip("then.mkv", "-filter_complex", moving(6, 50) + ",interlace=lowpass=off", "-c:v", "ffv1")
+        listing = os.path.join(self.dir, "parts.txt")
+        with open(listing, "w") as f:
+            f.write("file 'first.mkv'\nfile 'then.mkv'\n")
+        mixed = self.clip("mixed.mkv", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy")
+
+        def stripes(frames):
+            return sum(abs(2 * p[y * 160 + x] - p[(y - 1) * 160 + x] - p[(y + 1) * 160 + x]) > 150
+                       for p in frames for y in range(35, 85) for x in range(160))
+
+        before = self.gray(mixed)
+        made = self.clean(mixed, noise=0)
+        after = self.gray(made["path"])
+        self.assertTrue(made["props"]["comb_lines_removed"])
+        self.assertEqual(len(after), len(before))
+        self.assertLess(stripes(after[405:]), 0.1 * stripes(before[405:]))
+        untouched = self.gray(self.clean(mixed, noise=0.01, comb_lines="keep")["path"])
+        changed = sum(abs(a - b) > 40 for one, two in zip(after[:350], untouched[:350]) for a, b in zip(one, two))
+        self.assertEqual(changed, 0)                    # the whole pictures before are not deinterlaced
+
     def test_flicker_is_evened_out(self):
         path = self.clip("flicker.mp4", "-f", "lavfi", "-i", "color=gray:s=160x120:d=2:r=10,geq=lum=110+30*mod(N\\,2):cb=128:cr=128",
                          "-pix_fmt", "yuv420p")
