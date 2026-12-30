@@ -2961,6 +2961,8 @@ class GrayscaleTests(AdapterTestCase):
                 made.append(hashlib.sha256(f.read()).hexdigest())
         self.assertEqual(made[0], made[1])
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_text_compare import TextCompareTests  # noqa: E402,F401
 
 class MiniZineTests(AdapterTestCase):
     def request(self, source, out_dir, **settings):
