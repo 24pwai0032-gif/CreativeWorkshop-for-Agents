@@ -358,7 +358,7 @@ def encode(clip, path, pictures, count, tmp, out_dir):
     with open(os.path.join(tmp, "log"), "w+b") as log:
         args = [ffmpeg(), "-y", "-v", "error", "-xerror", "-f", "rawvideo", "-pix_fmt", "bgr24",
                 "-s", "%dx%d" % clip.size, "-r", f"{clip.fps:.6f}", "-i", "-", "-i", path,
-                "-map", "0:v:0", "-map", "1:a:0?", "-vf", ",".join(filters), *colour, *EXACT,
+                "-map", "0:v:0", "-map", "1:a?", "-vf", ",".join(filters), *colour, *EXACT,
                 "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", finished]
         try:
