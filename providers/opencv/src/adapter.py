@@ -285,6 +285,20 @@ def lock_background(path, settings, out_dir, mask):
                             "use one locked-off shot with a matching white-on-black protection mask") from exc
 
 
+def reduce_texture_shimmer(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import surface
+    import texture_shimmer
+
+    try:
+        return texture_shimmer.restore(path, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except texture_shimmer.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc), "trim the video or use a smaller copy") from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -314,6 +328,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.restore.lock-background": ("video", lock_background),
             "video.restore.remove-object": ("video", remove_object),
             "video.restore.color-drift": ("video", correct_color_drift),
+            "video.restore.texture-shimmer": ("video", reduce_texture_shimmer),
             "video.timeline.join-continuation": ("video", join_continuation)}
 
 
