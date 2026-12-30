@@ -44,6 +44,7 @@ CAPABILITY_FIXTURES = {
     "design.chart.map": os.path.join(ROOT, "conformance", "fixtures", "data", "countries.csv"),
     "design.diagram.from-text": os.path.join(ROOT, "conformance", "fixtures", "text", "diagram.txt"),
     "design.typeset.sheet-music": os.path.join(ROOT, "conformance", "fixtures", "text", "song.txt"),
+    "document.generate.labels": os.path.join(ROOT, "conformance", "fixtures", "data", "addresses.csv"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
     "video.composite.twin-takes": os.path.join(ROOT, "conformance", "fixtures", "video", "twin-first.mp4"),
     "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
@@ -100,6 +101,8 @@ CAPABILITY_FIXTURES = {
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "video.restore.lock-background": {"mask": os.path.join(ROOT, "conformance", "fixtures", "video", "background-mask.mkv")},
     "font.inspect.compare": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
+    # the sample font names itself for old Macs only; nearly every font, and this copy, also does for Windows
+    "document.generate.labels": {"font": os.path.join(ROOT, "conformance", "fixtures", "font", "windows-names.ttf")},
     "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "video.timeline.join-continuation": {"following": os.path.join(ROOT, "conformance", "fixtures", "video", "continuation-following.mp4")},
