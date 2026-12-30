@@ -160,6 +160,37 @@ class PyMuPdfTests(AdapterTestCase):
                 inside = fitz.Pixmap(doc, image[0])
                 self.assertNotEqual(inside.pixel(int((place.x0 + place.x1) / 2 - 50), int((place.y0 + place.y1) / 2 - 50))[:3], (255, 0, 0))
 
+    def test_a_box_covers_what_it_covers_on_the_page_as_shown(self):
+        """Scanners and phones often store a page lying on its side and only note how it has to be turned."""
+        for turn in (0, 90, 180, 270):
+            with self.subTest(turn=turn):
+                source = os.path.join(self.tmp, f"turned-{turn}.pdf")
+                with fitz.open() as doc:
+                    page = doc.new_page(width=300, height=420)
+                    page.set_rotation(turn)
+                    back = page.derotation_matrix
+                    page.insert_text(fitz.Point(20, 40) * back, "SECRET", rotate=turn)
+                    page.insert_text(fitz.Point(150, 200) * back, "public", rotate=turn)
+                    field = fitz.Widget()
+                    field.field_type, field.field_name, field.field_value = fitz.PDF_WIDGET_TYPE_TEXT, "n", "SECRET"
+                    field.rect = (fitz.Rect(20, 60, 90, 80) * back).normalize()
+                    page.add_widget(field)
+                    page.add_highlight_annot((fitz.Rect(20, 85, 90, 95) * back).normalize()).set_info(content="SECRET")
+                    page.add_highlight_annot((fitz.Rect(150, 210, 200, 220) * back).normalize()).set_info(content="public")
+                    doc.save(source)
+                res = self.call({"method": "invoke", "params": {
+                    "capability": "document.pdf.redact@1", "settings": {"terms": "", "box": "10,10,100,100"},
+                    "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+                }})[0]["result"]["outputs"]["document"]
+                with fitz.open(res["path"]) as doc:
+                    page = doc[0]
+                    self.assertEqual(page.get_text().split(), ["public"])
+                    self.assertEqual(list(page.widgets()), [])
+                    self.assertEqual([note.info["content"] for note in page.annots()], ["public"])
+                    seen = page.get_pixmap(annots=False)
+                    self.assertEqual({seen.pixel(*place) for place in ((12, 12), (98, 12), (12, 98), (98, 98))}, {(0, 0, 0)})
+                    self.assertEqual({seen.pixel(*place) for place in ((8, 50), (102, 50), (50, 8), (50, 102))}, {(255, 255, 255)})
+
     def test_redacts_notes_fields_bookmarks_and_metadata(self):
         source = os.path.join(self.tmp, "hidden.pdf")
         with fitz.open() as doc:
@@ -438,9 +469,14 @@ class PyMuPdfTests(AdapterTestCase):
                 source = os.path.join(self.tmp, "rotated.pdf")
                 with fitz.open() as doc:
                     page = doc.new_page()
-                    # turned with the page, the last two land on the box
-                    for uri, area in (("covered", (110, 310, 150, 330)), ("a", (400, 690, 500, 720)), ("b", (200, 110, 290, 150))):
-                        page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(area), "uri": f"https://e.com/{uri}"})
+                    page.set_rotation(rotation)
+                    back = page.derotation_matrix
+                    page.set_rotation(0)
+                    # The first is under the box as the page is shown. The second would be, if the turn were forgotten.
+                    stored = fitz.Rect(110, 310, 150, 330)
+                    beside = fitz.Rect(300, 100, 340, 120) * back if rotation == 0 else stored
+                    for uri, area in (("covered", stored * back), ("a", beside), ("b", fitz.Rect(200, 110, 290, 150) * back)):
+                        page.insert_link({"kind": fitz.LINK_URI, "from": area.normalize(), "uri": f"https://e.com/{uri}"})
                     page.set_rotation(rotation)
                     doc.save(source)
                 res = self.call({"method": "invoke", "params": {
