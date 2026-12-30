@@ -21,6 +21,7 @@ import fit_music  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
 import multicam  # noqa: E402
+import segments  # noqa: E402
 
 PROVIDER = "librosa"
 
@@ -228,11 +229,17 @@ def restore_declip(inp, s, out_dir):
     return declip.declip(np.atleast_2d(y), sr, s, out_dir)
 
 
+
+def analyze_segments(inp, s, out_dir):
+    y, sr = _load(inp, out_dir)
+    return segments.analyze(y, sr, s, out_dir)
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
+    "audio.analyze.segments": analyze_segments,
     "audio.analyze.dynamic-range": analyze_dynamic_range,
     "audio.analyze.chords": analyze_chords,
     "audio.edit.fit-length": fit_music.fit,
