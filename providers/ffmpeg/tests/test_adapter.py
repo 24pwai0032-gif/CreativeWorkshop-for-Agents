@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
@@ -54,6 +55,19 @@ def face(path, start=0.0, end=4.0, size=60):
     times = [start + n / 8 for n in range(int((end - start) * 8) + 1)]
     return [(t, path(t) - size / 2, path(t) + size / 2) for t in times]
 
+
+def cut_off_jpeg(path, out):
+    """A JPEG that ends in its Huffman tables, as an interrupted download of one written by libjpeg does.
+    Its size can still be read, but no picture can be decoded from it."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x200", "-frames:v", "1",
+                    "-huffman", "optimal", path], check=True)
+    with open(path, "rb") as f:
+        data = f.read()
+    size, tables = data.index(b"\xff\xc0"), data.index(b"\xff\xc4")    # FFmpeg writes the tables first, libjpeg the size
+    length = int.from_bytes(data[size + 2:size + 4], "big")
+    with open(out, "wb") as f:
+        f.write(data[:tables] + data[size:size + 2 + length] + data[tables:tables + 150])
+    return out
 
 class SlideshowPlanTests(unittest.TestCase):
     def test_beats_are_rounded_one_by_one_so_a_long_song_does_not_drift(self):
@@ -2422,6 +2436,17 @@ class FFmpegAdapterTests(unittest.TestCase):
             props = self.run_with("video.generate.audiogram@1", inputs, {"aspect": "4:5", "width": 400})["result"]["outputs"]["video"]["props"]
             self.assertEqual((props["width"], props["height"], props["has_audio"]), (400, 500, True))
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
+
+    def test_a_cover_that_cannot_be_read_is_refused_at_once(self):
+        # FFmpeg with -loop 1 retried both of these forever
+        cut = cut_off_jpeg(os.path.join(self.tmp, "whole.jpg"), os.path.join(self.tmp, "cut.jpg"))
+        junk = os.path.join(self.tmp, "junk.png")
+        with open(junk, "w", encoding="utf-8") as f:
+            f.write("not a picture")
+        for cover in (cut, junk):
+            error = self.run_with("video.generate.audiogram@1", {"audio": self.audio, "cover": cover})["error"]["data"]
+            self.assertEqual(error["code"], "video.bad-cover")
+            self.assertIn("cannot be read", error["message"])
 
     def test_an_audiogram_is_the_same_file_every_time(self):
         made = []
@@ -5493,6 +5518,162 @@ class VideoFixture(unittest.TestCase):
         return [[tuple(data[at + n:at + n + 4]) for n in range(0, size, 4)] for at in range(0, len(data), size)]
 
 
+class TrackTests(VideoFixture):
+    """A recording can hold several sound tracks and subtitles. A tool that changes the picture keeps them."""
+    KEEP_ALL = {
+        "video.color.adjust": {"brightness": 0.05}, "video.color.apply-lut": {}, "video.color.spotlight": {},
+        "video.composite.overlay": {}, "video.composite.text-overlay": {"text": "Hi"}, "video.effects.fade": {},
+        "video.encode.change-frame-rate": {}, "video.encode.compress": {}, "video.format.convert": {},
+        "video.restore.clean-up": {}, "video.stabilize.deshake": {}, "video.timeline.trim": {"start": 0.5, "end": 2},
+        "video.transform.crop": {}, "video.transform.flatten-360": {"size": 320}, "video.transform.reframe": {},
+        "video.transform.rotate": {}, "video.transform.scale": {},
+    }
+
+    def captions(self, name="words.srt", text="1\n00:00:00,200 --> 00:00:01,200\nEarly\n\n2\n00:00:01,400 --> 00:00:02,800\nLate\n"):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def recording(self, name="two.mkv", *extra, codec="srt"):
+        """Three seconds with a low English and a high Urdu sound track, and Urdu subtitles that are off."""
+        return self.clip(name, "-f", "lavfi", "-i", "testsrc2=s=320x160:r=15:d=3", "-f", "lavfi", "-i", "sine=300:d=3",
+                         "-f", "lavfi", "-i", "sine=2000:d=3", "-i", self.captions(), "-map", "0", "-map", "1", "-map", "2",
+                         "-map", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                         "-c:s", codec, "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=urd",
+                         "-metadata:s:s:0", "language=urd", "-disposition:a:0", "default", "-disposition:s:0", "0", *extra)
+
+    def make(self, capability, path, settings=None, **more):
+        folder = tempfile.mkdtemp(dir=self.dir)
+        inputs = {"video": {"path": path}, **{port: {"path": other} for port, other in more.items()}}
+        output = adapter.invoke({"capability": capability, "inputs": inputs, "settings": settings or {},
+                                 "output_dir": folder})["outputs"]["video"]
+        return output["path"], output["props"].get("warnings", [])
+
+    def languages(self, path):
+        tracks = adapter._tracks(path)
+        return [track["language"] for track in tracks["sound"]], [track["language"] for track in tracks["subtitles"]]
+
+    def pitch(self, path, track):
+        """How often the sound of a track crosses zero in a second, which is twice its frequency."""
+        data = array.array("h", subprocess.run([FFMPEG, "-v", "error", "-i", path, "-map", f"0:a:{track}", "-ac", "1",
+                                                "-ar", "16000", "-f", "s16le", "-"], capture_output=True, check=True).stdout)
+        middle = data[8000:16000]
+        return sum((a < 0) != (b < 0) for a, b in zip(middle, middle[1:]))
+
+    def test_changing_the_picture_keeps_every_track(self):
+        source = self.recording()
+        for capability, settings in self.KEEP_ALL.items():
+            with self.subTest(capability):
+                path, warnings = self.make(capability, source, settings)
+                self.assertEqual((self.languages(path), warnings), ((["eng", "urd"], ["urd"]), []))
+                self.assertAlmostEqual(self.pitch(path, 0), 300, delta=30)
+                self.assertAlmostEqual(self.pitch(path, 1), 2000, delta=60)
+
+    def test_every_way_to_reframe_keeps_every_track(self):
+        source = self.recording()
+        faces = os.path.join(self.dir, "faces.json")
+        with open(faces, "w", encoding="utf-8") as f:
+            json.dump({"duration": 3, "faces": [{"boxes": [[0, .4, .3, .5, .6], [2.9, .4, .3, .5, .6]]}]}, f)
+        for mode in ("pad", "blur", "crop", "follow"):
+            with self.subTest(mode):
+                path, _ = self.make("video.transform.reframe", source, {"mode": mode}, **({"faces": faces} if mode == "follow" else {}))
+                self.assertEqual(self.languages(path), (["eng", "urd"], ["urd"]))
+
+    def test_converting_keeps_every_track_in_each_format(self):
+        source = self.recording()
+        for fmt, codec in (("mp4", "mov_text"), ("mov", "mov_text"), ("mkv", "subrip"), ("webm", "webvtt")):
+            with self.subTest(fmt):
+                path, warnings = self.make("video.format.convert", source, {"format": fmt})
+                self.assertEqual((self.languages(path), warnings), ((["eng", "urd"], ["urd"]), []))
+                self.assertEqual(adapter._tracks(path)["subtitles"][0]["codec"], codec)
+                if fmt in ("mkv", "webm"):      # MP4 always marks one track of each kind
+                    self.assertNotIn("default", adapter._tracks(path)["subtitles"][0]["flags"])
+                    self.assertIn("default", adapter._tracks(path)["sound"][0]["flags"])
+        path, _ = self.make("video.format.convert", self.recording("tx3g.mp4", codec="mov_text"), {"format": "mkv"})
+        self.assertEqual(adapter._tracks(path)["subtitles"][0]["codec"], "subrip")
+
+    def test_styled_subtitles_stay_styled_in_mkv(self):
+        path, _ = self.make("video.format.convert", self.recording(codec="ass"), {"format": "mkv"})
+        self.assertEqual(adapter._tracks(path)["subtitles"][0]["codec"], "ass")
+
+    def cues(self, path):
+        text = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-map", "0:s:0", "-f", "srt", "-"],
+                              capture_output=True, check=True, encoding="utf-8").stdout
+        copy = self.captions("read.srt", text)
+        return [(round(start, 1), round(end, 1), words) for start, end, words in adapter._parse_subtitles(copy)]
+
+    def test_trimmed_subtitles_stay_in_time_and_end_with_the_clip(self):
+        source = self.recording()
+        path, _ = self.make("video.timeline.trim", source, {"start": 0.5, "end": 2})
+        self.assertEqual(self.cues(path), [(0.0, 0.7, "Early"), (0.9, 1.5, "Late")])
+        self.assertAlmostEqual(adapter._probe(path)["duration"], 1.5, delta=0.1)
+        path, _ = self.make("video.timeline.trim", source, {"start": 1.3, "end": 0})
+        self.assertEqual(self.cues(path), [(0.1, 1.5, "Late")])
+        path, warnings = self.make("video.timeline.trim", source, {"start": 2.85, "end": 0})     # nobody speaks there
+        self.assertEqual(self.languages(path), (["eng", "urd"], []))
+        self.assertEqual(warnings, ["The result has 0 of the 1 subtitle track."])
+
+    def test_subtitles_are_not_cut_out_of_time_when_ffmpeg_cannot_go_to_a_time(self):
+        real = adapter._probe
+        with unittest.mock.patch.object(adapter, "_probe", lambda *a, **k: {**real(*a, **k), "exact_seek": False}):
+            path, warnings = self.make("video.timeline.trim", self.recording(), {"start": 0.5, "end": 2})
+        self.assertEqual(self.languages(path), (["eng", "urd"], []))
+        self.assertEqual(warnings, ["The result has 0 of the 1 subtitle track."])
+
+    def test_a_track_that_cannot_be_read_is_left_out_with_a_warning(self):
+        # Newer iPhones save a spatial track in a format that FFmpeg cannot read, after the ordinary one.
+        with open(self.recording("phone.mp4", "-sn"), "rb") as f:
+            data = bytearray(f.read())
+        entry = data.rfind(b"mp4a")
+        setup = data.find(b"esds", entry)
+        data[entry:entry + 4], data[setup:setup + 4] = b"apac", b"free"
+        phone = os.path.join(self.dir, "iphone.mp4")
+        with open(phone, "wb") as f:
+            f.write(data)
+        self.assertNotIn(adapter._tracks(phone)["sound"][1]["codec"], adapter._readable_codecs())
+        for capability in ("video.encode.compress", "video.effects.fade", "video.timeline.trim"):
+            with self.subTest(capability):
+                path, warnings = self.make(capability, phone)
+                self.assertEqual(self.languages(path)[0], ["eng"])
+                self.assertEqual(warnings, ["The result has 1 of the 2 sound tracks."])
+
+    def test_a_second_sound_track_with_nothing_in_it_is_no_obstacle(self):
+        source = self.recording("empty.mkv", "-filter:a:1", "atrim=end=0")
+        self.assertEqual(len(adapter._tracks(source)["sound"]), 2)
+        for capability in ("video.effects.fade", "video.encode.compress", "video.timeline.trim"):
+            with self.subTest(capability):
+                path, _ = self.make(capability, source)
+                self.assertAlmostEqual(self.pitch(path, 0) if capability != "video.timeline.trim" else 300, 300, delta=30)
+
+    def test_another_channel_of_a_tv_recording_stays_out(self):
+        tv = self.clip("tv.ts", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=1", "-f", "lavfi", "-i", "sine=300:d=1",
+                       "-f", "lavfi", "-i", "testsrc2=s=160x120:d=1", "-f", "lavfi", "-i", "sine=2000:d=1",
+                       "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c:v", "libx264", "-c:a", "aac",
+                       "-program", "title=One:st=0:st=1", "-program", "title=Two:st=2:st=3")
+        path, warnings = self.make("video.encode.compress", tv)
+        self.assertEqual((len(adapter._tracks(path)["sound"]), warnings), (1, []))
+
+    def test_picture_subtitles_stay_only_where_they_fit(self):
+        source = self.recording()
+        with unittest.mock.patch.object(adapter, "PICTURE_SUBTITLES", ("subrip",)):      # no tool here draws real ones
+            kept = adapter._keep_tracks(source, "mkv")
+            left = adapter._keep_tracks(source, "mp4")
+        self.assertEqual(kept[kept.index("-c:s:0") + 1], "copy")
+        self.assertNotIn("-c:s:0", left)
+
+    def test_tools_that_still_take_one_sound_track_say_so(self):
+        path, warnings = self.make("video.timeline.change-speed", self.recording(), {"factor": 2})
+        self.assertEqual(warnings[0], "The result has 1 of the 2 sound tracks.")
+        _, warnings = self.make("video.audio.mute", self.recording("plain.mp4", "-sn"))
+        self.assertEqual(warnings, [])
+
+    def test_a_burned_in_caption_is_not_shown_twice(self):
+        path, warnings = self.make("video.subtitle.burn-in", self.recording(), subtitle=self.captions())
+        self.assertEqual(self.languages(path), (["eng", "urd"], []))
+        self.assertEqual(warnings, ["The result has 0 of the 1 subtitle track."])
+
+
 class ReverseTests(VideoFixture):
     """Every picture is one flat shade that grows with time, so the order can be read back."""
 
@@ -5856,6 +6037,12 @@ class GreenScreenTests(VideoFixture):
                 self.near(picture[0], (0x80, 0x20, 0x60))
                 self.near(picture[15], (0x80, 0x20, 0x60))
                 self.near(picture[5 * 16 + 8], (0xd9, 0xa0, 0x7a))
+
+    def test_a_background_picture_that_cannot_be_read_is_refused_at_once(self):
+        # its size can still be read, so only decoding it finds the damage
+        cut = cut_off_jpeg(os.path.join(self.dir, "whole.jpg"), os.path.join(self.dir, "cut.jpg"))
+        with self.assertRaisesRegex(adapter.Stop, "cannot be read"):
+            self.key(self.filmed(), background=cut)
 
     def test_without_a_background_it_is_transparent(self):
         video = self.key(self.filmed())
