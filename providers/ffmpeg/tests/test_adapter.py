@@ -1267,6 +1267,25 @@ class FFmpegAdapterTests(unittest.TestCase):
                                                           "-f", "s16le", "-"])) // 2
                 self.assertEqual(total, 14 * 44100)
 
+    def test_split_parts_have_the_asked_length_and_no_gaps(self):
+        for rate, seconds, count in ((44100, 1, 3), (8000, 0.25, 8), (44100, 0.7, 4), (96000, 1, 2)):
+            tone = os.path.join(self.tmp, "steady.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc=0.5*sin(2*PI*440*t):s={rate}:d={seconds * count}", tone], check=True)
+            for fmt in ("wav", "flac", "mp3"):
+                with self.subTest(rate=rate, seconds=seconds, fmt=fmt):
+                    res = self.invoke("audio.edit.split@1", "audio", tone, {"format": fmt, "segment_seconds": seconds})
+                    parts = tempfile.mkdtemp(dir=self.tmp)
+                    with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as zf:
+                        zf.extractall(parts)
+                    names = sorted(name for name in os.listdir(parts) if name.endswith(fmt))
+                    self.assertEqual(len(names), count)         # an MP3 had one more, without any sound in it
+                    for name in names:
+                        sound = array.array("f", subprocess.check_output(
+                            [FFMPEG, "-v", "error", "-i", os.path.join(parts, name), "-ar", str(rate), "-f", "f32le", "-"]))
+                        self.assertAlmostEqual(len(sound) / rate, seconds, delta=0.001)
+                        self.assertGreater(max(sound[:rate // 200]), 0.3)       # the tone plays from the first 5 ms on
+
     def test_split_low_rate_audio_to_ogg(self):
         speech = os.path.join(self.tmp, "speech.wav")
         subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "sine=r=22050:d=2", speech], check=True, capture_output=True)
