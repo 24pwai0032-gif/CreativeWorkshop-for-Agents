@@ -651,7 +651,8 @@ class DynamicRangeTests(unittest.TestCase):
         self.assertFalse(report["is_silent"])
         self.assertAlmostEqual(report["peak_dbfs"], -6.02, delta=0.1)
         self.assertAlmostEqual(report["crest_db"], 3.01, delta=0.1)
-        self.assertAlmostEqual(report["dr_score"], 3.01, delta=0.15)
+        # DR meters count the RMS of a sine as equal to its peak, so a steady tone scores 0.
+        self.assertAlmostEqual(report["dr_score"], 0.0, delta=0.15)
         self.assertEqual(report["dr_rating"], "heavily_compressed")
         self.assertEqual(props["dr_score"], report["dr_score"])
 
