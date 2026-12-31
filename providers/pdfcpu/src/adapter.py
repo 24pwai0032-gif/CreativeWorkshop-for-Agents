@@ -642,9 +642,12 @@ def pdf_split(inp, s, out_dir):
         _run(["split", "--", inp, stage, str(span)], out_dir)
         out = os.path.join(out_dir, "split-pages.zip")
         dates = _dates(inp)
+        stem = os.path.splitext(os.path.basename(inp))[0]
         for name in os.listdir(stage):
             if name.lower().endswith(".pdf"):
                 _finish_pdf(os.path.join(stage, name), dates)
+                if re.fullmatch(r"[0-9a-f]{64}", stem):     # the store's copy: its name is a code, not the user's
+                    os.rename(os.path.join(stage, name), os.path.join(stage, "page" + name[len(stem):]))
         files = _pack_zip(stage, out, {"span": span})
     finally:
         shutil.rmtree(stage, ignore_errors=True)
