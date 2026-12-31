@@ -595,6 +595,28 @@ class FFmpegAdapterTests(unittest.TestCase):
                     return max(map(abs, array.array("h", heard)))
                 self.assertLess(loudest(sound - 0.05, sound), loudest(sound - 0.8, sound - 0.6) / 5)
 
+    def test_a_guessed_length_does_not_silence_or_skip_the_end(self):
+        # Without a stored length FFmpeg guesses it from the bitrate at the start, here 7 or 9 and 15 or 34 of 10 seconds.
+        busy, calm = "0.5*(random(0)*2-1)", "0.1*sin(2*PI*440*t)"
+        for name, first, last in (("short", busy, calm), ("long", "0.001*sin(2*PI*440*t)", busy)):
+            for ext, coding in (("mp3", ["-q:a", "4", "-write_xing", "0"]), ("aac", ["-b:a", "128k"])):
+                with self.subTest(guess=name, format=ext):
+                    path = os.path.join(self.tmp, f"guessed-{name}.{ext}")
+                    subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"aevalsrc='if(lt(t,5),{first},{last})':s=44100:d=10",
+                                    *coding, path], check=True, capture_output=True)
+
+                    def loudest(file, start, length):
+                        raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", file, "-ss", str(start), "-t", str(length),
+                                                       "-f", "f32le", "-"])
+                        return max(map(abs, array.array("f", raw)))
+
+                    faded = self.invoke("audio.edit.fade@1", "audio", path, {"fade_in": 0, "fade_out": 1})
+                    faded = faded["result"]["outputs"]["audio"]["path"]
+                    self.assertAlmostEqual(loudest(faded, 8.7, 0.3), loudest(path, 8.7, 0.3), delta=0.01)
+                    self.assertLess(loudest(faded, 9.97, 1), 0.1 * loudest(path, 8.7, 0.3))
+                    rest = self.invoke("audio.edit.trim@1", "audio", path, {"start": 9.5, "end": 0})
+                    self.assertAlmostEqual(rest["result"]["outputs"]["audio"]["props"]["duration"], 0.53, delta=0.03)
+
     def test_audio_fade_out_longer_than_the_sound_still_ends_in_silence(self):
         for seconds, fade_out in ((0.4, 1.5), (0.4, 60), (0.1, 0.25), (1.0, 0.25)):
             with self.subTest(seconds=seconds, fade_out=fade_out):
