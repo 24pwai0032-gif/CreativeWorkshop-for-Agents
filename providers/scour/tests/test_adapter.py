@@ -765,6 +765,68 @@ class TestScourAdapter(unittest.TestCase):
                     self.assertEqual(tuple((root.get(name) or "").removesuffix("px") or None for name in ("width", "height")), shown)
                     self.assertEqual(root.get("viewBox"), box)
 
+    def test_optimize_keeps_the_shape_of_a_drawing_far_from_zero(self):
+        shape = ((20.5, 30.5), (120.25, 37), (60, 150.75))
+
+        def spots(root):
+            """The corners of the path and the middle of the circle, where they show in the viewBox."""
+            found, box = [], [float(n) for n in root.get("viewBox").split()]
+
+            def walk(elem, matrix):
+                matrix = adapter._compose(matrix, adapter._transform(elem.get("transform")))
+                points = [(float(elem.get("cx")), float(elem.get("cy")))] if elem.tag.endswith("circle") else []
+                if elem.tag.endswith("path"):
+                    points = adapter._path_points(elem.get("d"))[0]
+                a, b, c, d, e, f = matrix
+                found.extend((a * x + c * y + e - box[0], b * x + d * y + f - box[1]) for x, y in points)
+                for child in elem:
+                    walk(child, matrix)
+            walk(root, adapter._IDENTITY)
+            return found
+
+        for name, x, y, box, group in (
+                ("near", 0, 0, "0 0 200 200", ""),
+                ("a little away", 1000, 700, "1000 700 200 200", ""),
+                ("a map", 500000, 4649776, "500000 4649776 200 200", ""),
+                ("left and above", -80000, -90000, "-80000 -90000 200 200", ""),
+                ("a layer", 0, 10360, "0 0 200 200", "translate(0,-10360)"),
+                ("a scaled layer", 500000, 700, "0 0 20 20", "scale(.1) translate(-500000 -700)")):
+            with self.subTest(name):
+                path = "M" + "L".join(f"{x + px} {y + py}" for px, py in shape) + "z"
+                svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="{box}"><g transform="{group}">'
+                       f'<path d="{path}"/><circle cx="{x + 150.5}" cy="{y + 150}" r="9"/></g></svg>')
+                before, after = spots(ET.fromstring(svg)), spots(self.run_on("vector.svg.optimize@1", svg))
+                self.assertEqual(len(before), 4)
+                self.assertEqual(len(before), len(after))
+                size = float(box.split()[2])
+                for old, new in zip(before, after):
+                    self.assertLess(math.dist(old, new), size / 1000)
+
+    def test_optimize_keeps_detail_that_only_one_direction_has(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="{}">{}</svg>'
+        line = '<path fill="none" stroke="red" d="M20000 {0}.66L40000 {0}.32"/>'
+        for box, body, expected in (
+                ("0 0 800 200", '<g transform="matrix(.01 0 0 -10 0 10250)">' + line.format(1015) + "</g>", "1015.66"),     # a pressure chart
+                ("0 5000 60000 40", line.format(5015), "5015.66"),
+                ("0 0 60000 40", line.format(15), "15.66"),
+                ("0 0 200 200", '<svg x="-500000" width="500200" height="200"><path d="M500020.5 9h9v9"/></svg>', "500020.5"),
+                ("0 0 200 200", '<defs><path id="a" d="M500020.5 9h9v9"/></defs><use href="#a" x="-500000"/>', "500020.5")):
+            with self.subTest(box=box):
+                self.assertIn(expected, ET.tostring(self.run_on("vector.svg.optimize@1", svg.format(box, body)), encoding="unicode"))
+
+    def test_optimize_accepts_an_entity_from_a_dtd_outside_the_file(self):
+        root = self.run_on("vector.svg.optimize@1", '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+                           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><title>A&nbsp;B</title><path d="M1 1h5v5"/></svg>')
+        self.assertEqual(len(root.findall("{http://www.w3.org/2000/svg}path")), 1)
+
+    def test_optimize_spends_no_digits_on_a_drawing_near_zero(self):
+        for box, group in (("0 0 200 200", ""), ("-100 -100 200 200", ""), ("0 0 200 200", "translate(0,-150)"),
+                           ("0 0 200 200", "rotate(30 100 100)"), ("0 0 200 200", "scale(.001)"), ("0 0 90000 90000", ""),
+                           ("0 0 200 200", "scale(0)"), ("0 0 40 40", "translate(0,-60)")):
+            with self.subTest(box=box, group=group):
+                svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}"><g transform="{group}"><path d="M12.34567 1h5"/></g></svg>'
+                self.assertIn("12.35", ET.tostring(self.run_on("vector.svg.optimize@1", svg), encoding="unicode"))
+
     def test_crop_keeps_the_scale_of_the_drawing(self):
         body = '<rect x="20" y="30" width="100" height="50"/>'
         for root, expected in (
