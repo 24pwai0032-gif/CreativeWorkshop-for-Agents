@@ -109,6 +109,15 @@ class ChartRaceTests(unittest.TestCase):
         names, moments, rows = chart_race.read_table(self.table('Year,A,B\n2021,"1,200",\n2022,,5\n'))
         self.assertEqual((names, moments, rows), (["A", "B"], ["2021", "2022"], [[1200.0, 0.0], [1200.0, 5.0]]))
 
+    def test_literal_inches_and_multiline_column_names(self):
+        for header, expected in [('40";50", flat', ['40"', '50", flat']),
+                                 ('"A, B, C,\nD";Total', ["A, B, C,\nD", "Total"])]:
+            with self.subTest(header=header):
+                text = f"Year;{header}\n2024;1;2\n2025;3;4\n"
+                names, _, rows = chart_race.read_table(self.table(text))
+                self.assertEqual(names, expected)
+                self.assertEqual(rows, [[1, 2], [3, 4]])
+
     def test_quoted_punctuation_does_not_choose_the_table_separator(self):
         for sep, label in ((";", "North, East, West, South"), ("\t", "A,B,C"), (",", "A;B;C;D")):
             text = f'\nYear{sep}"{label}"{sep}Total\n2024{sep}1{sep}2\n2025{sep}3{sep}4\n'
@@ -5385,6 +5394,13 @@ class AssDrawingTests(unittest.TestCase):
 
 
 class SubtitleClockTests(unittest.TestCase):
+    def test_shift_preserves_indentation_and_byte_order_mark(self):
+        for prefix in ["\u00a0", "\u2003", " \ufeff", "\ufeff  ", "\t"]:
+            with self.subTest(prefix=prefix):
+                line = prefix + "00:01.500 --> 00:02.500"
+                self.assertEqual(subtitle_sync.read_cues(line), [(1.5, 2.5)])
+                self.assertEqual(subtitle_sync.shift_text(line, 1, 2), prefix + "00:03.500 --> 00:04.500")
+
     def test_timing_example_in_caption_is_not_a_cue(self):
         caption = "Example: 00:10.000 --> 00:20.000"
         text = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\n" + caption
