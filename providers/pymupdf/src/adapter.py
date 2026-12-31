@@ -1349,7 +1349,7 @@ def _unique_answers(pairs):
 def _answers(path):
     """Accept named answers or an edited export. An omitted answer leaves the field alone."""
     try:
-        with open(path, encoding="utf-8-sig") as f:
+        with open(path, "rb") as f:         # json finds out by itself whether it is UTF-8 or UTF-16
             # Keep the supplied digits for form text, including trailing zeros and exponents.
             data = json.load(f, object_pairs_hook=_unique_answers, parse_float=str)
     except json.JSONDecodeError as exc:

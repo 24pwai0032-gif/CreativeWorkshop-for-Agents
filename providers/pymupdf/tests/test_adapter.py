@@ -2230,9 +2230,9 @@ class FillFormTests(AdapterTestCase):
                 self.assertIn(message, reply["error"]["message"])
                 self.assertEqual(os.listdir(out), [])
 
-    def fill(self, data, form=None, settings=None):
+    def fill(self, data, form=None, settings=None, encoding="utf-8"):
         answers = os.path.join(tempfile.mkdtemp(dir=self.tmp), "answers.json")
-        with open(answers, "w", encoding="utf-8") as f:
+        with open(answers, "w", encoding=encoding) as f:
             f.write(data if isinstance(data, str) else json.dumps(data))
         return self.call({"method": "invoke", "params": {
             "capability": "document.pdf.fill-form@1", "settings": settings or {}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
@@ -2266,6 +2266,14 @@ class FillFormTests(AdapterTestCase):
                 self.assertEqual(self.seen(path, "name"), number)
         conflict = '{"name":123456789012345.68,"name":123456789012345.69}'
         self.assertIn("more than one answer", self.fill(conflict)["error"]["message"])
+
+    def test_fill_reads_answers_saved_by_windows_programs(self):
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                reply = self.fill('{"name": "Zo\u00eb", "code": 1.50}', encoding=encoding)
+                self.assertIn("result", reply, reply)
+                stored = self.stored(reply["result"]["outputs"]["document"]["path"])
+                self.assertEqual((stored["name"], stored["code"]), ("Zo\u00eb", "1.50"))
 
     def test_fill_text_checkbox_and_choices(self):
         out = self.filled({"name": "Ayesha Khan", "notes": "Line one\nLine two", "agree": True, "country": "Japan", "code": 42})
