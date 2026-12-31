@@ -3080,6 +3080,36 @@ class BlankPageTests(AdapterTestCase):
                 self.assertEqual(self.cleaned(self.text(), paint, None, tolerance=0), [3])
         self.assertEqual(self.cleaned(self.text(), None, self.scan(255), self.scan(200), tolerance=0), [2, 3, 4])
 
+    def test_light_text_on_gray_paper_survives_blank_removal(self):
+        def gray(page):
+            page.draw_rect(page.rect, color=None, fill=(0.55, 0.55, 0.55))
+
+        def title(page):
+            gray(page)
+            self.text("Section two", 30, (1, 1, 1))(page)
+
+        self.assertEqual(self.cleaned(self.text(), gray, title, None), [2, 4])
+
+    def test_colour_only_marks_on_a_scan_keep_the_sheet(self):
+        def chart(page):
+            image = Image.new("RGB", (600, 800), "white")
+            draw = ImageDraw.Draw(image)
+            for x, height in enumerate((80, 180, 120)):
+                left = 100 + 100 * x
+                draw.rectangle((left, 500 - height, left + 60, 500), fill="cyan")
+            data = io.BytesIO()
+            image.save(data, "PNG")
+            page.insert_image(page.rect, stream=data.getvalue())
+
+        self.assertEqual(self.cleaned(self.text(), None, chart, None, None, None, keep_pairs=True), [5, 6])
+
+    def test_tinted_paper_with_faint_show_through_is_still_blank(self):
+        def paper(page):
+            page.draw_rect(page.rect, color=None, fill=(1, 0.9, 0.65))
+            self.text("other side", 20, (0.9, 0.8, 0.55))(page)
+
+        self.assertEqual(self.cleaned(self.text(), paper), [2])
+
     def test_tolerance_pairs_and_nothing_left(self):
         number = self.text("12", 9)
         self.assertEqual(self.cleaned(self.text("Many words " * 4), number), [])

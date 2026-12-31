@@ -22,7 +22,7 @@ import fitz
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import table_of_contents  # noqa: E402
 from fitz import mupdf
-from PIL import Image, ImageChops, ImageCms, ImageFilter, ImageMath, ImageOps, ImageSequence
+from PIL import Image, ImageChops, ImageCms, ImageFilter, ImageMath, ImageOps, ImageSequence, ImageStat
 
 PROVIDER = "pymupdf"
 fitz.set_messages(stream=sys.stderr)    # MuPDF prints warnings about damaged files, which must not mix with the replies
@@ -2106,24 +2106,24 @@ def pdf_compare_text(inp, s, out_dir, revised):
 def _ink(page):
     """The share of a page that is written on. Paper may be yellow or gray, and scans have specks, shadows along
     their edges and pale writing that shines through from the other side: none of that counts."""
-    picture = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY, alpha=False)
-    image = Image.frombytes("L", (picture.width, picture.height), picture.samples)
+    picture = page.get_pixmap(dpi=72, colorspace=fitz.csRGB, alpha=False)
+    image = Image.frombytes("RGB", (picture.width, picture.height), picture.samples_mv)
+    del picture
     x, y = max(1, round(image.width * 0.03)), max(1, round(image.height * 0.03))
     if image.width > 4 * x and image.height > 4 * y:
         image = image.crop((x, y, image.width - x, image.height - y))
-    shades = image.histogram()
-    count, paper, seen = image.width * image.height, 255, 0
-    for shade in range(255, -1, -1):        # the shade of the paper: half of the page is at least that bright
-        seen += shades[shade]
-        if seen * 2 >= count:
-            paper = shade
-            break
-    dark = paper < 100                      # a black page is printed all over, not empty
-    marks = image.point(lambda shade: 255 if shade < paper - 45 else 0)
+    if ImageStat.Stat(image.convert("L")).median[0] < 100:
+        return 1.0                         # a dark page is printed all over, not empty
+    # Light lettering and coloured ink can be as bright as the paper or brighter.
+    # Measure contrast in both directions against the median of each paper channel.
+    marks = Image.new("L", image.size)
+    for band, paper in zip(image.getbands(), ImageStat.Stat(image).median):
+        contrast = image.getchannel(band).point(lambda value: 255 if abs(value - paper) > 45 else 0)
+        marks = ImageChops.lighter(marks, contrast)
     solid = marks.filter(ImageFilter.MinFilter(3)).histogram()[255] * 9     # wider than two dots
     lines = marks.filter(ImageFilter.BoxBlur(1)).histogram()
     drawn = sum(lines[85:])                 # at least three marks close together, such as letters and thin lines
-    return 1.0 if dark else max(solid, drawn) / count
+    return max(solid, drawn) / (image.width * image.height)
 
 
 def _untouched(page):
