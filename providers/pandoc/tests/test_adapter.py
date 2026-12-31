@@ -425,6 +425,13 @@ class PandocTests(unittest.TestCase):
         self.assertEqual(self.table("Name;Price;City\nAnna;1,50;K\u00f6ln\nBen;2,75;Bonn\n", fmt="docx"), rows)
         self.assertEqual(self.table("sep=|\nName|Price\nAnna|1,50\n"), [["Name", "Price"], ["Anna", "1,50"]])
 
+    def test_quoted_separators_do_not_choose_the_wrong_columns(self):
+        for separator, inside in ((",", ";"), ("\t", ";"), (";", ",")):
+            with self.subTest(separator=separator, inside=inside):
+                text = f'Name{separator}"Size{inside} cm"\nAnna{separator}"1{inside} 2"\n'
+                self.assertEqual(self.table(text), [["Name", f"Size{inside} cm"], ["Anna", f"1{inside} 2"]])
+        self.assertEqual(self.table('Name,"Size\tcm"\nAnna,"1\t2"\n'), [["Name", "Size cm"], ["Anna", "1 2"]])
+
     def test_csv_separators_inside_the_text_stay(self):
         for text, rows in (
             ("Name,Note\nAnna,tea; milk\nBen,none\n", [["Name", "Note"], ["Anna", "tea; milk"], ["Ben", "none"]]),

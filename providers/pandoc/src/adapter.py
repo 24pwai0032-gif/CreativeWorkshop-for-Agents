@@ -90,9 +90,11 @@ def _csv_rows(text):
         text = text[named.end():]
         return read(named[1])
     tables = [rows for rows in map(read, ";\t,") if len(rows) > 1 and len(rows[0]) > 1]
-    for rows in tables:
-        if len({len(row) for row in rows}) == 1:
-            return rows
+    regular = [rows for rows in tables if len({len(row) for row in rows}) == 1]
+    if regular:
+        # A separator inside every quoted field can also yield a rectangular table.
+        # Prefer the parse that consumed the field quotes instead of leaving them in the cells.
+        return min(regular, key=lambda rows: sum(cell.count('"') for row in rows for cell in row))
     # Rows of other lengths: go by the headings, unless no other row has the character. A comma wins a draw.
     tables = [rows for rows in reversed(tables) if any(len(row) > 1 for row in rows[1:])]
     return max(tables, key=lambda rows: len(rows[0]), default=read(","))
