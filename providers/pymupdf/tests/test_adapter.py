@@ -3010,6 +3010,14 @@ class BlankPageTests(AdapterTestCase):
             page.insert_image(page.rect, stream=data.getvalue())
         return paint
 
+    def test_link_only_page_survives_blank_removal(self):
+        def link(page):
+            page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 40, 160, 80),
+                              "uri": "https://example.org/"})
+
+        for tolerance in (0, 0.002):
+            self.assertEqual(self.cleaned(self.text(), link, None, tolerance=tolerance), [3])
+
     def test_empty_pages_go_and_written_ones_stay(self):
         self.assertEqual(self.cleaned(self.text(), None, self.text("7", 9), None), [2, 4])
         self.assertEqual([title for _, title, page in self.toc if page > 0], ["Page 1", "Page 3"])
