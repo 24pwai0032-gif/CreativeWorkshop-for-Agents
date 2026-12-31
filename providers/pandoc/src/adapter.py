@@ -1,7 +1,9 @@
 """Pandoc provider: speaks provider-protocol@1 via the single prebuilt Pandoc binary (GPL process boundary)."""
 import base64
 import codecs
+import csv
 import html
+import io
 import json
 import mimetypes
 import os
@@ -74,6 +76,39 @@ def _as_utf8(inp, folder):
     copy = os.path.join(folder, "source" + os.path.splitext(inp)[1].lower())
     with open(copy, "w", encoding="utf-8", newline="") as f:
         f.write(text)
+    return copy
+
+
+def _csv_rows(text):
+    """The rows of a table. Excel separates columns with semicolons where the comma is the decimal mark, or with tabs."""
+    def read(separator):
+        lines = csv.reader(io.StringIO(text, newline=""), delimiter=separator, skipinitialspace=True)
+        return [row for row in lines if row]
+
+    named = re.match(r"sep=([^\r\n])[\r\n]+", text, re.IGNORECASE)      # a note to Excel, not a row
+    if named:
+        text = text[named.end():]
+        return read(named[1])
+    tables = [rows for rows in map(read, ";\t,") if len(rows) > 1 and len(rows[0]) > 1]
+    for rows in tables:
+        if len({len(row) for row in rows}) == 1:
+            return rows
+    # Rows of other lengths: go by the headings, unless no other row has the character. A comma wins a draw.
+    tables = [rows for rows in reversed(tables) if any(len(row) > 1 for row in rows[1:])]
+    return max(tables, key=lambda rows: len(rows[0]), default=read(","))
+
+
+def _with_commas(source, folder):
+    """Pandoc only separates columns at commas, and drops the cells of a row that is longer than the first."""
+    csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
+    with open(source, encoding="utf-8-sig", newline="") as f:
+        rows = _csv_rows(f.read())
+    if not rows:
+        return source
+    rows[0] += [""] * (max(map(len, rows)) - len(rows[0]))
+    copy = os.path.join(folder, "table.csv")
+    with open(copy, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f, lineterminator="\n", quoting=csv.QUOTE_ALL).writerows(rows)
     return copy
 
 
@@ -230,6 +265,8 @@ def convert_markup(inp, s, out_dir):
         staged = os.path.join(tmp, f"document.{fmt}")
         log = os.path.join(tmp, "messages.json")
         source = _as_utf8(os.path.abspath(inp), tmp)
+        if source.lower().endswith(".csv"):
+            source = _with_commas(source, tmp)
         args = [_bin(), "--sandbox", "--log", log, source, "-t", to_fmt, "-o", staged]
         if source.lower().endswith(MARKDOWN):
             args[args.index(source)] = _with_empty_lines(source, tmp)
