@@ -103,6 +103,13 @@ class ChartRaceTests(unittest.TestCase):
         names, moments, rows = chart_race.read_table(self.table('Year,A,B\n2021,"1,200",\n2022,,5\n'))
         self.assertEqual((names, moments, rows), (["A", "B"], ["2021", "2022"], [[1200.0, 0.0], [1200.0, 5.0]]))
 
+    def test_quoted_punctuation_does_not_choose_the_table_separator(self):
+        for sep, label in ((";", "North, East, West, South"), ("\t", "A,B,C"), (",", "A;B;C;D")):
+            text = f'\nYear{sep}"{label}"{sep}Total\n2024{sep}1{sep}2\n2025{sep}3{sep}4\n'
+            names, _, rows = chart_race.read_table(self.table(text))
+            self.assertEqual(names, [label, "Total"])
+            self.assertEqual(rows, [[1, 2], [3, 4]])
+
     def test_semicolon_tables_are_read(self):
         names, _, rows = chart_race.read_table(self.table("Year;A;B\n1;2;3\n2;4;5\n"))
         self.assertEqual((names, rows), (["A", "B"], [[2.0, 3.0], [4.0, 5.0]]))
