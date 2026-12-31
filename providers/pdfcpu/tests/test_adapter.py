@@ -618,6 +618,43 @@ class PdfcpuTests(unittest.TestCase):
                 names = [f"pages_{part}.pdf" for part in expected]
                 self.assertEqual(archive.namelist(), names + ["manifest.json"])
                 self.assertEqual(json.loads(archive.read("manifest.json"))["files"], names)
+                with pikepdf.open(io.BytesIO(archive.read(names[-1]))) as last:
+                    self.assertNotIn("/PageLabels", last.Root)
+
+    def test_split_keeps_page_labels_across_chunks(self):
+        source = self.pdf(12)
+        with pikepdf.open(source, allow_overwriting_input=True) as pdf:
+            for number, page in enumerate(pdf.pages, 1):
+                page.obj.MediaBox = [0, 0, 400 + number, 600]
+            pdf.Root.PageLabels = pikepdf.Dictionary(Nums=pikepdf.Array([
+                0, pikepdf.Dictionary(S=pikepdf.Name.r),
+                2, pikepdf.Dictionary(S=pikepdf.Name.D),
+                8, pikepdf.Dictionary(S=pikepdf.Name.D, P=pdf.make_indirect(pikepdf.String("A-")), St=7)]))
+            pdf.save()
+        labels = ["i", "ii", "1", "2", "3", "4", "5", "6", "A-7", "A-8", "A-9", "A-10"]
+        for span in (1, 5):
+            with self.subTest(span=span):
+                res = self.invoke("document.pdf.split@1", source, {"span": span})
+                with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
+                    names = json.loads(archive.read("manifest.json"))["files"]
+                    chunks, widths = [], []
+                    for name in names:
+                        with pikepdf.open(io.BytesIO(archive.read(name))) as pdf:
+                            chunks.append([page.label for page in pdf.pages])
+                            widths.extend(page.MediaBox[2] for page in pdf.pages)
+                    self.assertEqual(widths, list(range(401, 413)))
+                    self.assertEqual(chunks, [labels[i:i + span] for i in range(0, len(labels), span)])
+
+    def test_split_ignores_unreadable_page_labels(self):
+        source = self.pdf(3)
+        with pikepdf.open(source, allow_overwriting_input=True) as pdf:
+            pdf.Root.PageLabels = pikepdf.Dictionary(Nums=[0, pikepdf.Dictionary(S=pikepdf.Name.D, St="bad")])
+            pdf.save()
+        res = self.invoke("document.pdf.split@1", source, {"span": 2})
+        with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
+            for name in json.loads(archive.read("manifest.json"))["files"]:
+                with pikepdf.open(io.BytesIO(archive.read(name))) as pdf:
+                    self.assertNotIn("/PageLabels", pdf.Root)
 
     def test_merge_includes_only_requested_files(self):
         for extras, count in (("", 1), (SAMPLE_PDF, 2)):
