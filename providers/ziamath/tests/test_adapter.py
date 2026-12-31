@@ -148,9 +148,16 @@ class MistakeTests(Files):
                 self.assertIn("line 2", message)
 
     def test_two_amounts_are_not_a_formula(self):
-        for line in ("The price is $5 and $10 today.", "from $5 to $10"):
+        for line in ("The price is $5 and $10 today.", "from $5 to $10", "from $5 to $.50"):
             with self.subTest(line):
-                self.assertIn("\\$5", self.stops("math.dollar", line) + "\\$5")
+                with self.assertRaises(adapter.Stop) as caught:
+                    self.draw(line)
+                self.assertEqual(caught.exception.code, "math.dollar")
+                self.assertIn("\\$5", caught.exception.fix)
+
+    def test_a_spaced_number_after_a_formula_is_allowed(self):
+        self.draw("Use $x$ 2 times.")
+        self.draw(r"Pay \$5 and \$10 for $x$.")
 
     def test_files_without_a_formula(self):
         self.stops("math.empty", "")
