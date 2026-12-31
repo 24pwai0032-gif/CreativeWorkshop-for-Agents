@@ -3032,6 +3032,21 @@ class FFmpegAdapterTests(unittest.TestCase):
             good = self.invoke(cap, port, path, {"start": 1, "end": 0})
             self.assertAlmostEqual(good["result"]["outputs"][port]["props"]["duration"], 1, delta=0.1)
 
+    def test_panning_a_mono_recording_keeps_it_as_loud(self):
+        for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
+            path = os.path.join(self.tmp, f"pan-{codec}.wav")
+            subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):s=44100:d=1", "-c:a", codec, path],
+                           check=True, capture_output=True)
+            for pan, expected in ((0.01, (0.495, 0.5)), (0.5, (0.25, 0.5)), (1, (0, 0.5)), (-1, (0.5, 0))):
+                with self.subTest(codec=codec, pan=pan):
+                    res = self.invoke("audio.mix.volume@1", "audio", path, {"gain_db": 0, "pan": pan})
+                    raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["audio"]["path"],
+                                                   "-f", "f32le", "-"])
+                    samples = struct.unpack(f"<{len(raw) // 4}f", raw)
+                    self.assertEqual(len(samples), 2 * 44100)       # a left and a right channel
+                    for side, level in enumerate(expected):
+                        self.assertAlmostEqual(max(map(abs, samples[side::2])), level, delta=0.002)
+
     def test_mixing_channels_is_as_loud_at_every_bit_depth(self):
         for source, channels in (("stereo", 1), ("5.1", 1), ("5.1", 2), ("mono", 2)):
             peaks = []
