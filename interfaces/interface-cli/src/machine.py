@@ -77,6 +77,12 @@ class CLI:
     def cmd_search(self, words, options):
         in_type = self._type(options.get("in"))
         out_type = self._type(options.get("out"))
+        known = {_primary(b[side]) for b in self.registry.blocks() for side in ("inputs", "outputs")}
+        unknown = [t for t in (in_type, out_type) if t and t not in known and not self.registry.media_type(t)]
+        if unknown:
+            print(f"{self.c['d']}no blocks match{self.c['r']}")
+            return self._fail({"code": "argument.invalid", "message": f"there is no media type called {unknown[0]}",
+                               "fix": "use one of: " + ", ".join(sorted(known))})
         found = self.registry.search(" ".join(words), in_type, out_type)
         if not found:
             print(f"{self.c['d']}no blocks match{self.c['r']}")
