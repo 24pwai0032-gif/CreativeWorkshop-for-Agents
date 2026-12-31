@@ -12,6 +12,7 @@
 - Compressing, converting, trimming, resizing and other changes to the picture of a video keep all its sound tracks and subtitles. Tools that leave one out now say so.
 - `document.convert.markup` keeps every column of CSV files that use semicolons or tabs, as Excel saves them in many countries. It used to drop part of the table.
 - Setup works from PowerShell 7 on Windows.
+- Reverb, echo and chorus no longer cut the peaks of loud music off flat, which crackles.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.
 
 ## 0.2.0 (2026-12-29)

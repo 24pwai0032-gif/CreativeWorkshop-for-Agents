@@ -3277,6 +3277,31 @@ class FFmpegAdapterTests(unittest.TestCase):
         samples = array.array("d", subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "f64le", "-"]))
         return re.search(r"Audio: (\w+)", text).group(1), samples
 
+    def test_echo_reverb_and_chorus_do_not_cut_off_the_peaks_of_loud_music(self):
+        chord = "0.33*(sin(2*PI*220*t)+sin(2*PI*277*t)+sin(2*PI*330*t))"
+        whisper = self.recording("whisper.wav", f"0.01*{chord}", "pcm_f32le")       # far too quiet to be cut off
+        for name, settings in (("echo", {"decay": 0.9, "delay_ms": 100}), ("reverb", {"room": "hall", "wet": 0.8}),
+                               ("modulate", {"effect": "chorus"})):
+            def heard(path):
+                res = self.invoke(f"audio.effects.{name}@1", "audio", path, settings)
+                return self.stored(res["result"]["outputs"]["audio"]["path"])[1]
+
+            right = heard(whisper)
+            self.assertGreater(100 * max(right), 1)         # whole numbers cannot store the peaks of this one
+            for codec, level in (("pcm_s16le", 1), ("pcm_s24le", 1), ("pcm_f32le", 1), ("pcm_f32le", 4), ("pcm_s16le", 0.2)):
+                with self.subTest(effect=name, codec=codec, level=level):
+                    made = heard(self.recording("song.wav", f"{level}*{chord}", codec))
+                    self.assertEqual(len(made), len(right))
+                    if codec == "pcm_f32le" or level < 1:
+                        self.assertLess(max(abs(a - 100 * level * b) for a, b in zip(made, right)), 0.0002)
+                        continue
+                    flat = longest = 0
+                    for value in made:
+                        flat = flat + 1 if abs(value) > 0.9999 else 0
+                        longest = max(longest, flat)
+                    self.assertLess(longest, 4)
+                    self.assertGreater(max(made), 0.95)
+
     def test_every_audio_edit_keeps_the_stored_precision(self):
         extra = {"audio.edit.concat": {"crossfade": 0.1}, "audio.edit.trim": {"start": 0, "end": 0.5},
                  "audio.format.convert": {"format": "wav"}, "audio.mix.volume": {"pan": 0.2}}

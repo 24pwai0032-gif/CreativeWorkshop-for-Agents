@@ -774,11 +774,17 @@ def audio_effects_distort(inp, s, out_dir):
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
+def _repeats(inp, af, out_dir):
+    """Lay copies of a sound over itself without cutting off the peaks. aecho does that above full scale even in
+    floating point, so it works on a quiet copy. Whole numbers cannot store more than full scale either."""
+    limit = "" if _probe(inp)["wav_codec"].startswith("pcm_f") else ",alimiter=limit=1:level=0:latency=1"
+    return _audio_filter(inp, f"volume={1 / 64}:precision=double,{af},volume=64:precision=double{limit}", out_dir)
+
+
 def audio_effects_echo(inp, s, out_dir):
     delay = int(s.get("delay_ms", 250))
     decay = float(s.get("decay", 0.4))
-    af = f"aecho=0.8:0.88:{delay}:{decay}"
-    return {"audio": _audio_filter(inp, af, out_dir)}
+    return {"audio": _repeats(inp, f"aecho=0.8:0.88:{delay}:{decay}", out_dir)}
 
 
 def audio_effects_modulate(inp, s, out_dir):
@@ -791,7 +797,7 @@ def audio_effects_modulate(inp, s, out_dir):
         "tremolo": f"tremolo=f=5.0:d={d:.2f}",
         "vibrato": f"vibrato=f=5.0:d={d:.2f}",
     }
-    return {"audio": _audio_filter(inp, table[eff], out_dir)}
+    return {"audio": (_repeats if eff == "chorus" else _audio_filter)(inp, table[eff], out_dir)}
 
 
 def audio_effects_reverb(inp, s, out_dir):
@@ -801,7 +807,7 @@ def audio_effects_reverb(inp, s, out_dir):
     decays = {"small": f"{wet:.2f}|{wet * 0.7:.2f}|{wet * 0.45:.2f}",
               "medium": f"{wet:.2f}|{wet * 0.75:.2f}|{wet * 0.5:.2f}|{wet * 0.3:.2f}",
               "hall": f"{wet:.2f}|{wet * 0.8:.2f}|{wet * 0.6:.2f}|{wet * 0.4:.2f}"}[room]
-    return {"audio": _audio_filter(inp, f"aecho=0.8:0.9:{delays}:{decays}", out_dir)}
+    return {"audio": _repeats(inp, f"aecho=0.8:0.9:{delays}:{decays}", out_dir)}
 
 
 def audio_format_channels(inp, s, out_dir):
