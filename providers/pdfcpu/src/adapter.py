@@ -734,6 +734,37 @@ def _relabel_merged_bookmarks(pdf, titles):
         raise ValueError("the merged document has more bookmarks than input files")
 
 
+def _keep_attachments(path, sources):
+    """pdfcpu keeps one attachment for each name, so add the different files it left out."""
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        held = {(name, spec.filename, spec.get_file().read_bytes()) for name, spec in pdf.attachments.items()}
+        # A name-tree key can be an opaque identifier, unrelated to the filename.
+        taken = set(pdf.attachments) | {spec.filename for spec in pdf.attachments.values()}
+        missing = False
+        for source in sources:
+            with pikepdf.open(source) as other:
+                for name, spec in other.attachments.items():
+                    original = spec.get_file()
+                    data = original.read_bytes()
+                    if (name, spec.filename, data) in held:
+                        continue
+                    filename = spec.filename or name
+                    stem, extension = os.path.splitext(filename)
+                    free, number = filename, 2
+                    while free in taken:
+                        free, number = f"{stem} ({number}){extension}", number + 1
+                    params = original.obj.get("/Params", {})
+                    pdf.attachments[free] = pikepdf.AttachedFileSpec(
+                        pdf, data, filename=free, description=spec.description, mime_type=original.mime_type,
+                        relationship=spec.relationship, creation_date=str(params.get("/CreationDate", "")),
+                        mod_date=str(params.get("/ModDate", "")))
+                    held.add((name, spec.filename, data))
+                    taken.add(free)
+                    missing = True
+        if missing:
+            pdf.save(path)
+
+
 def pdf_merge(inp, s, out_dir):
     extras = _split_paths(str(s.get("extra_pdfs") or ""))
     sources = [inp] + extras
@@ -750,6 +781,7 @@ def pdf_merge(inp, s, out_dir):
         args.append("--divider")
     args += ["--", out] + sources
     _run(args, out_dir)
+    _keep_attachments(out, sources)
     titles = None
     if s.get("bookmarks", True):
         titles = s.get("_bookmark_titles") or [os.path.splitext(os.path.basename(p))[0] for p in sources]
