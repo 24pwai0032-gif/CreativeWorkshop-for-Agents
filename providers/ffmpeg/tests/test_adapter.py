@@ -3190,6 +3190,32 @@ class FFmpegAdapterTests(unittest.TestCase):
                     for side, level in enumerate(expected):
                         self.assertAlmostEqual(max(map(abs, samples[side::2])), level, delta=0.002)
 
+    def test_mixing_loud_tracks_does_not_cut_off_the_peaks(self):
+        def tone(name, codec, pitch, level, length=2.0):
+            path = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc={level}*sin(2*PI*{pitch}*t):s=44100:d={length}", "-c:a", codec, path], check=True)
+            return path, self.stored(path)[1]
+
+        for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
+            # Loud tracks fit without a flat top, quiet ones are added up as they are, and floats have room for any sum.
+            for level, length in ((0.9, 2.0), (0.3, 2.0), (0.3, 0.003)):
+                with self.subTest(codec=codec, level=level, length=length):
+                    song, one = tone("song.wav", codec, 220, level, length)
+                    beat, two = tone("beat.wav", codec, 330, level, length)
+                    res = self.invoke("audio.mix.tracks@1", "audio", song, {"extra_audio": beat, "mix_volume": 1})
+                    mixed = self.stored(res["result"]["outputs"]["audio"]["path"])[1]
+                    self.assertEqual(len(mixed), len(one))
+                    if level < 0.5 or codec == "pcm_f32le":
+                        self.assertLess(max(abs(m - a - b) for m, a, b in zip(mixed, one, two)), 0.0001)
+                        continue
+                    flat = longest = 0
+                    for value in mixed:
+                        flat = flat + 1 if abs(value) > 0.9999 else 0
+                        longest = max(longest, flat)
+                    self.assertLess(longest, 4)             # cut off, the peaks of these tones are flat for 48 samples
+                    self.assertGreater(max(mixed), 0.95)
+
     def test_mixing_channels_is_as_loud_at_every_bit_depth(self):
         for source, channels in (("stereo", 1), ("5.1", 1), ("5.1", 2), ("mono", 2)):
             peaks = []
