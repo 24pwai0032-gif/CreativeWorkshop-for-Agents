@@ -826,6 +826,45 @@ class TestScourAdapter(unittest.TestCase):
             with self.subTest(box=box, group=group):
                 svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}"><g transform="{group}"><path d="M12.34567 1h5"/></g></svg>'
                 self.assertIn("12.35", ET.tostring(self.run_on("vector.svg.optimize@1", svg), encoding="unicode"))
+    def test_crop_counts_only_the_part_of_a_switch_that_shows(self):
+        art = '<rect x="60" y="70" width="30" height="20"/>'
+        all_of_it = '<rect width="200" height="200"/>'
+        placeholder = '<foreignObject requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/" x="0" y="0" width="1" height="1"/>'
+        for body, expected in (
+                (f"<switch>{placeholder}<g>{art}</g></switch>", "60 70 30 20"),             # as Illustrator saves it
+                (f"<switch><!-- a note -->{placeholder}{art}{all_of_it}</switch>", "60 70 30 20"),
+                (f"<switch>{art}{all_of_it}</switch>", "60 70 30 20"),
+                (f'<switch><rect systemLanguage="de" x="50" y="70" width="9" height="9"/>{art}{all_of_it}</switch>', "50 70 40 20"),
+                (f'<switch><g requiredExtensions="">{all_of_it}</g>{art}{all_of_it}</switch>', "60 70 30 20"),
+                (f"{placeholder}{art}", "60 70 30 20"),
+                (f'<switch><g display="none">{all_of_it}</g>{all_of_it}</switch>{art}', "60 70 30 20"),
+                (f'<foreignObject requiredExtensions="http://www.w3.org/1999/xhtml" x="10" y="70" width="9" height="20"/>{art}', "10 70 80 20"),
+                (f"<g>{art}{all_of_it}</g>", "0 0 200 200")):
+            with self.subTest(body=body):
+                root = self.run_on("vector.svg.crop-to-content@1", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">{body}</svg>')
+                self.assertEqual([float(n) for n in root.get("viewBox").split()], [float(n) for n in expected.split()])
+
+    def test_crop_keeps_every_part_of_a_switch_that_some_viewer_shows(self):
+        fallback = '<rect x="150" y="150" width="40" height="40"/>'
+        for first in ('<x:g xmlns:x="http://ns.adobe.com/AdobeIllustrator/10.0/"/>', '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+                      "<title>Art</title>", "<metadata/>", "<style/>", "<unknown/>", '<rect width="9" height="9" requiredExtensions=" "/>',
+                      '<rect x="60" y="70" width="9" height="9" requiredFeatures="any"/>',
+                      '<foreignObject x="60" y="70" width="1" height="1" style="overflow:visible"/>',
+                      '<g requiredExtensions="http://www.w3.org/1999/xhtml"/>'):
+            with self.subTest(first=first):
+                root = self.run_on("vector.svg.crop-to-content@1", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">'
+                                   f'<circle cx="65" cy="75" r="5"/><switch>{first}{fallback}</switch></svg>')
+                self.assertEqual([float(n) for n in root.get("viewBox").split()], [60, 70, 130, 120])
+
+    def test_crop_turns_a_switch_around_the_middle_of_what_shows(self):
+        art = '<rect x="60" y="90" width="100" height="20"/>'
+        hidden = '<rect width="1" height="1" requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/"/>'
+        for body in (f'<switch>{art}<rect width="200" height="9"/></switch>', f"<switch>{hidden}{art}</switch>", hidden + art):
+            with self.subTest(body=body):
+                root = self.run_on("vector.svg.crop-to-content@1", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">'
+                                   f'<g style="transform-box:fill-box;transform-origin:center;transform:rotate(90deg)">{body}</g></svg>')
+                for got, wanted in zip(map(float, root.get("viewBox").split()), (100, 50, 20, 100)):
+                    self.assertAlmostEqual(got, wanted, places=3)
 
     def test_crop_keeps_the_scale_of_the_drawing(self):
         body = '<rect x="20" y="30" width="100" height="50"/>'

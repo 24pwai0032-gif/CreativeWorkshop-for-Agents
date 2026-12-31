@@ -578,6 +578,23 @@ _NON_RENDERED = {"defs", "symbol", "clippath", "mask", "pattern", "marker", "lin
                  "radialgradient", "filter"}
 _CROP_SHAPES = {"path", "line", "polyline", "polygon", "rect", "circle", "ellipse"}
 _MAX_USES = 50_000
+_KNOWN_EXTENSIONS = {"http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"}
+_SURE_TO_SHOW = _CROP_SHAPES | {"g", "a", "svg", "switch", "use", "image", "text"}
+
+
+def _shown_children(elem):
+    """The children that can show. Of a <switch> that is the first one that the viewer supports, and viewers differ:
+    the ones after it count too, unless it is a plain shape or group that every viewer shows."""
+    space, _, tag = str(elem.tag).rpartition("}")
+    for child in elem:
+        # Browsers know no extensions. Illustrator puts a small placeholder that needs one in front of the artwork.
+        needs = child.get("requiredExtensions")
+        if needs is not None and not (needs.split() and set(needs.split()) <= _KNOWN_EXTENSIONS):
+            continue
+        yield child
+        if (tag == "switch" and needs is None and child.get("systemLanguage") is None and child.get("requiredFeatures") is None
+                and child.tag in {f"{space}}}{name}" if space else name for name in _SURE_TO_SHOW}):
+            return
 
 
 def _view_box(elem):
@@ -957,7 +974,7 @@ def _walk(root, media, fixed, hide, freeze):
         if tag == "symbol" or tag == "svg" and elem is not root:
             start, fit, view, _ = viewport(elem, use, style, view)
             matrix = _compose(matrix, _compose(start, fit))
-        for child in elem if target is None else [target]:
+        for child in _shown_children(elem) if target is None else [target]:
             name = child.tag.split("}")[-1].lower()
             if own(child).get("display") == "none" or name in _NON_RENDERED and target is None:
                 continue
@@ -1154,7 +1171,7 @@ def _walk(root, media, fixed, hide, freeze):
             if tag in _CROP_SHAPES and (not hide or shown and seen):
                 yield from markers(outline, matrix, style, drawing, clip)
 
-            for child in elem if tag != "foreignobject" else ():
+            for child in _shown_children(elem) if tag != "foreignobject" else ():
                 yield from walk(child, matrix, style, drawing, active, view, clip, shown)
             if tag == "use":
                 link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
