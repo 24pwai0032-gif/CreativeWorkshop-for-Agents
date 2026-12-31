@@ -6328,7 +6328,7 @@ class BeforeAfterTests(VideoFixture):
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_time_slice import TimeSliceTests  # noqa: E402, F401
+from test_time_slice import FeatherTests, TimeSliceTests  # noqa: E402, F401
 
 class PercentInFolderNameTests(VideoFixture):
     """FFmpeg reads %d and the like in a path as part of a numbering, also in the folder's name."""
