@@ -679,12 +679,12 @@ def _own_tags(path, wav, new):
 
 
 def _add_own_tags(tags, own):
-    """Copy them to a new ID3 tag, because programs that find one do not look further."""
+    """Fill missing ID3 fields from native tags without overwriting existing values."""
     for name, text in own:
         frame = _OWN_TAGS.get(name)
-        if frame is COMM and tags.getall("COMM"):
-            note = tags.getall("COMM")[0]
-            if text not in note.text[0].split("\n"):
+        if frame is COMM and "COMM::XXX" in tags:
+            note = tags["COMM::XXX"]
+            if note.text and text != note.text[0] and text not in note.text[0].split("\n"):
                 note.text[0] += "\n" + text
             continue
         if frame and (frame is not TDRC or _ID3_DATE.fullmatch(text)):
@@ -829,10 +829,10 @@ def _write_metadata(src, out_dir, s):
             own = _own_tags(out, isinstance(audio, WAVE), new) if isinstance(audio, (WAVE, AIFF)) else []
             if audio.tags is None:
                 audio.add_tags()
-                _add_own_tags(audio.tags, own)
             for frame, value in new.items():
                 if value:
                     audio.tags.add(frame(encoding=3, text=value))
+            _add_own_tags(audio.tags, own)
         else:
             _keep_old_text(out, audio)
             for key, value in (("title", title), ("artist", author), ("copyright", copyright_str), ("description", description)):

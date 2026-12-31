@@ -492,7 +492,20 @@ class TestPiexifAdapter(unittest.TestCase):
             chunks = [(chunk.id, chunk.read()) for chunk in AIFFFile(f).root.subchunks() if chunk.id in ("NAME", "AUTH", "ANNO")]
         self.assertEqual(chunks, [("NAME", b"Other one"), ("ANNO", b"Live"), ("AUTH", b"Zo\x91"), ("ANNO", b"Second note")])
         tags = self.id3(self.write(path, description="Studio"))
-        self.assertEqual((tags["TIT2"], tags["COMM::XXX"]), ("Song", "Studio"))
+        self.assertEqual((tags["TIT2"], tags["COMM::XXX"]), ("Song", "Studio\nSecond note"))
+
+    def test_existing_id3_tags_keep_their_values_and_gain_missing_native_tags(self):
+        for ext in ("wav", "aiff"):
+            with self.subTest(ext=ext):
+                path = self.song("partial." + ext, title="Native title", comment="A note")
+                audio = mutagen.File(path)
+                audio.add_tags()
+                audio.tags.add(adapter.TIT2(encoding=3, text="ID3 title"))
+                audio.save()
+                tags = self.id3(self.write(path, author="New author"))
+                self.assertEqual(tags["TIT2"], "ID3 title")
+                self.assertEqual(tags["TPE1"], "New author")
+                self.assertEqual(tags.get("COMM::XXX"), "A note")
 
     def test_a_sound_file_with_another_ending(self):
         for kind, ending in (("m4a", "ogg"), ("m4a", "opus"), ("wav", "aiff"), ("aiff", "wav"), ("flac", "ogg")):
