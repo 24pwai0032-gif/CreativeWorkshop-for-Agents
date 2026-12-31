@@ -52,7 +52,9 @@ def _read_text(path):
 
 def generate_barcode(inp, s, out_dir):
     # Not with splitlines(): it also breaks a code at the separators that GS1 puts between its fields.
-    lines = [line.strip() for line in re.split(r"[\n\r\v\f\x85\u2028\u2029]", _read_text(inp)) if line.strip()]
+    # Plain strip() treats the group separator itself as whitespace.
+    rows = re.split(r"[\n\r\v\f\x85\u2028\u2029]", _read_text(inp))
+    lines = [line.strip(" \t") for line in rows if line.strip(" \t")]
     if not lines:
         raise ValueError("barcode text input is empty")
     if len(lines) > 1:

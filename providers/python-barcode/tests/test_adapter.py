@@ -64,6 +64,13 @@ class BarcodeTests(unittest.TestCase):
         padded = self.invoke("\n  SKU-1  \n\n")
         self.assertEqual(padded["result"]["outputs"]["vector"]["props"]["code"], "SKU-1")
 
+    def test_code128_preserves_separators_at_the_ends(self):
+        for code in ("\x1d10ABC", "10ABC\x1d", "\x1e10ABC\x1f"):
+            with self.subTest(code=code):
+                vector = self.invoke(code + "\r\n")["result"]["outputs"]["vector"]
+                self.assertEqual(vector["props"]["code"], code)
+                ET.parse(vector["path"])
+
     def test_separators_inside_a_code_do_not_end_the_line(self):
         code = "10LOT42\x1d21SERIAL7"           # a GS1 separator, after a value that can have any length
         vector = self.invoke(code + "\r\n")["result"]["outputs"]["vector"]
