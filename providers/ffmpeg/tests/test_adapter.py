@@ -4954,6 +4954,18 @@ class SoundBlueprintTests(unittest.TestCase):
         return subprocess.run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"],
                               check=True, capture_output=True, text=True).stdout.strip()
 
+    def test_pacing_ignores_silence_markers_in_metadata(self):
+        import sound_mix
+
+        for source, expected in (("sine=d=1", 0), ("anullsrc=d=1", 1)):
+            with self.subTest(source=source):
+                path = os.path.join(self.tmp, "tagged.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", source,
+                                "-metadata", "comment=silence_start: 0", path], check=True)
+                pace = sound_mix.pacing(FFMPEG, path, 1, None)
+                self.assertEqual(pace["silence_segments"], expected)
+                self.assertEqual(pace["silence_ratio"], expected)
+
     def test_blueprint_has_the_expected_schema_and_sane_ranges(self):
         path, data = self.blueprint(self.reference)
         self.assertEqual(os.path.basename(path), "sound-blueprint.json")
