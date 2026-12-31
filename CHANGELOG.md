@@ -7,6 +7,7 @@
 - Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
+- Sounds shorter than 0.4 seconds, such as a notification, get the loudness that was asked for. They became far too loud before.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
 - Titles behind people keep the exact colours of full-range video. Blues became slightly weaker before.
 - Compressing, converting, trimming, resizing and other changes to the picture of a video keep all its sound tracks and subtitles. Tools that leave one out now say so.

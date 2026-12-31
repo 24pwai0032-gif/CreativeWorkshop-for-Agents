@@ -3217,6 +3217,21 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)
 
+    def test_normalize_makes_short_sounds_as_loud_as_long_ones(self):
+        for channels in (1, 2):
+            for length in (0.01, 0.1, 0.3, 0.39, 0.41, 1):
+                with self.subTest(channels=channels, length=length):
+                    path = os.path.join(self.tmp, "ding.wav")
+                    tone = "|".join(["0.05*sin(2*PI*1000*t)"] * channels)
+                    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc={tone}:s=44100:d={length}", path],
+                                   check=True)
+                    out = self.invoke("audio.master.normalize@1", "audio", path)["result"]["outputs"]["audio"]["path"]
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    self.assertEqual(len(sound), round(length * 44100) * channels)
+                    # A 1 kHz tone in one channel is as many LUFS as its level in dB, and 3 more in two.
+                    level = 10 * math.log10(sum(value * value for value in sound) / len(sound))
+                    self.assertAlmostEqual(level, -16 if channels == 1 else -19, delta=0.5)
+
     def test_extra_clips_may_have_commas_in_their_names(self):
         folder = os.path.join(self.tmp, "Rome, Italy")
         os.mkdir(folder)

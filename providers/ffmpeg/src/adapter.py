@@ -319,6 +319,16 @@ def _audio_filter(inp, af, out_dir, name="audio"):
     return _audio_out(out, "wav")
 
 
+def _short_samples(inp, limit):
+    """How many samples a sound of less than `limit` seconds has, or 0 when it is longer."""
+    info = _probe(inp)
+    if info["duration"] > limit:
+        return 0
+    samples = len(subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", inp, "-map", "0:a:0", "-t", str(limit + 0.01),
+                                           "-ac", "1", "-f", "u8", "-"], stderr=subprocess.PIPE))
+    return samples if samples < limit * info["sample_rate"] else 0
+
+
 # Opus knows only these layouts. The 5.1 that films use, with side speakers, becomes the 5.1 with back speakers.
 OPUS_SOUND = ["-af", "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1", "-c:a", "libopus"]
 
@@ -896,8 +906,13 @@ def audio_master_normalize(inp, s, out_dir):
     target = float(s.get("target_lufs", -16.0))
     tp = float(s.get("true_peak_db", -1.5))
     lra = float(s.get("lra", 11.0))
+    rate = _probe(inp)["sample_rate"]
     # loudnorm resamples to 192 kHz internally, so put the input rate back.
-    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={_probe(inp)['sample_rate']}"
+    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={rate}"
+    samples = _short_samples(inp, 0.4)
+    if samples:
+        # Loudness is measured over 0.4 seconds. Repeat a shorter sound for a second to measure it, and keep the first one.
+        af = f"aloop=loop=-1:size={samples},atrim=end_sample={rate},{af},atrim=end_sample={samples}"
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
