@@ -2236,9 +2236,11 @@ def _print_images(page, min_dpi, issues):
         if not width or not height or not math.isfinite(width + height):
             issues.append({"code": "unknown_image_dpi", "image": number})
             continue
-        dpi = [round(72 * image["width"] / width, 2), round(72 * image["height"] / height, 2)]
+        dpi = [72 * image["width"] / width, 72 * image["height"] / height]
         if min(dpi) < min_dpi:
-            issues.append({"code": "low_image_dpi", "image": number, "dpi": dpi,
+            # Keep near-threshold failures distinguishable from a passing value.
+            shown = [v if v < min_dpi <= round(v, 2) else round(v, 2) for v in dpi]
+            issues.append({"code": "low_image_dpi", "image": number, "dpi": shown,
                            "pixels": [image["width"], image["height"]]})
     return len(images)
 
