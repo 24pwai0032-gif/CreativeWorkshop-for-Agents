@@ -1177,6 +1177,34 @@ class FFmpegAdapterTests(unittest.TestCase):
                                                  "pan=mono|c0=c1,highpass=f=12000:p=2", "-f", "u8", "-"])
                 self.assertGreater(max(right) - min(right), 20, cap)  # its bright right channel is still there
 
+    def test_a_mono_clip_stays_as_loud_next_to_a_stereo_one(self):
+        def sound(name, source):
+            path = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"aevalsrc={source}:s=48000:d=1", path], check=True, capture_output=True)
+            return path
+
+        def clip(name, audio):
+            path = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=s=64x64:r=15:d=1", "-i", audio, "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-b:a", "192k", path], check=True, capture_output=True)
+            return path
+
+        voice, silence = sound("voice.wav", "0.5*sin(2*PI*440*t)"), sound("silence.wav", "0|0")
+        voice_clip, silent_clip = clip("voice.mp4", voice), clip("silence.mp4", silence)
+        for cap, one, two, settings in (
+                ("audio.edit.concat@1", voice, silence, {}), ("audio.edit.concat@1", voice, silence, {"crossfade": 0.2}),
+                ("audio.mix.tracks@1", voice, silence, {"mix_volume": 1}), ("video.timeline.concat@1", voice_clip, silent_clip, {}),
+                ("video.transition.crossfade@1", voice_clip, silent_clip, {"duration": 0.2})):
+            kind = cap.split(".")[0]
+            for first, second in ((one, two), (two, one)):
+                with self.subTest(cap=cap, settings=settings, mono_first=first == one):
+                    res = self.run_with(cap, {kind: first}, {f"extra_{'videos' if kind == 'video' else kind}": second, **settings})
+                    raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"][kind]["path"],
+                                                   "-map", "0:a", "-f", "f32le", "-"])
+                    heard = array.array("f", raw)
+                    for side in (heard[0::2], heard[1::2]):
+                        self.assertAlmostEqual(max(side), 0.5, delta=0.02 if kind == "video" else 0.001)
+
     def test_mix_and_join_preserve_the_surround_layout_and_rear_channel(self):
         voice = os.path.join(self.tmp, "speech.wav")
         subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "sine=r=22050:d=0.4", voice],
