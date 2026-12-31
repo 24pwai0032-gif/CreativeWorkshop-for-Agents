@@ -71,7 +71,8 @@ def soften(path, settings, out_dir):
         sound[start:start + len(part)] -= part * less[:, None].astype(np.float32)
 
     out = os.path.join(out_dir, "softened.wav")
-    soundfile.write(out, np.clip(sound, -1, 1), rate, subtype="PCM_24")
+    # Only floating point holds the peaks above full scale of a 32-bit float recorder. 24 bits would cut them off flat.
+    soundfile.write(out, sound, rate, subtype="FLOAT" if np.abs(sound).max() > 1 else "PCM_24")
     return {"audio": {"path": out, "format": "wav", "props": {
         "duration": round(len(sound) / rate, 3), "sample_rate": rate, "channels": sound.shape[1],
         "sounds_softened": int(count), "most_reduction_db": round(float(cut.max()), 1)}}}

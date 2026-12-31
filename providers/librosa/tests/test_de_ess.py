@@ -72,6 +72,12 @@ class DeEssTests(unittest.TestCase):
         for start, end in ((0, 0.95), (1.2, 1.95), (2.2, 2.95), (3.25, 4)):
             np.testing.assert_allclose(between(made, start, end), between(self.voice, start, end), atol=1e-6)
 
+    def test_leaves_a_recording_above_full_scale_as_it_is(self):
+        loud = self.voice * (1.5 / np.abs(self.voice).max())        # a 32-bit float recorder keeps peaks above 1
+        made, props = self.soften(loud)
+        self.assertEqual(props["sounds_softened"], 0)
+        np.testing.assert_allclose(made, loud, atol=1e-6)
+
     def test_leaves_a_soft_s_alone(self):
         sound = self.voice + hiss(self.level - 15)
         made, props = self.soften(sound)
