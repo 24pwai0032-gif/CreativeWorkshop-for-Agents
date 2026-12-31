@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.

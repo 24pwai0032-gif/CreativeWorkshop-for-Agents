@@ -901,6 +901,9 @@ def audio_mix_volume(inp, s, out_dir):
     pan = float(s.get("pan", 0.0))
     parts = [f"volume={gain}dB:precision=double"]
     if pan != 0.0:
+        if _probe(inp)["channels"] == 1:
+            # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides start as loud as it is.
+            parts.append("pan=stereo|c0=c0|c1=c0")
         parts.append(f"stereotools=balance_out={pan:.3f}")
     return {"audio": _audio_filter(inp, ",".join(parts), out_dir)}
 
