@@ -640,8 +640,10 @@ def _write_metadata(src, out_dir, s):
                 meta["author"] = author
             if description:
                 meta["subject"] = description
-            if copyright_str:
-                meta["keywords"] = copyright_str
+            known = meta.get("keywords") or ""
+            if copyright_str and not f", {known}".endswith(f", {copyright_str}"):
+                # A PDF has no field for it. The keywords show it, after the ones that are there already.
+                meta["keywords"] = f"{known}, {copyright_str}" if known else copyright_str
             doc.set_metadata(meta)
             pages = len(doc)
             doc.save(out, deflate=True)
