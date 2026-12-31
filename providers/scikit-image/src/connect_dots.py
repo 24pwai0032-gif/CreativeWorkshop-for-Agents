@@ -13,6 +13,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from skimage import filters, measure
 
+import depth
+
 DPI = 200
 PAPERS = {"a4": (210, 297), "letter": (215.9, 279.4), "a3": (297, 420)}
 MARGIN_MM = 15
@@ -30,6 +32,8 @@ def _picture(path):
         im = ImageOps.exif_transpose(im)
         if im.mode == "I;16":
             im = im.point(lambda v: v / 256).convert("L")
+        elif im.mode in ("I", "F"):         # Pillow's own conversion clips them to black and white
+            im = Image.fromarray(np.rint(depth.unit(np.asarray(im)) * 255).astype(np.uint8), "L")
         rgba = im.convert("RGBA")
     clear = rgba.getchannel("A").getextrema()[0] < 128
     white = Image.new("RGBA", rgba.size, "white")

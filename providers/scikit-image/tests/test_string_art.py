@@ -29,6 +29,26 @@ class StringArt(unittest.TestCase):
         with zipfile.ZipFile(string_art.make(self.picture(), settings, self.dir)["archive"]["path"]) as z:
             return {name: z.read(name) for name in z.namelist()}
 
+    def test_32_bit_grays_give_the_same_shading(self):
+        grey = Image.new("L", (300, 300), 200)
+        ImageDraw.Draw(grey).rectangle((60, 120, 240, 180), fill=60)
+        paths = {}
+        for name, picture in (("grey.png", grey), ("whole.tif", grey.point(lambda v: v * 257, "I")),
+                              ("decimal.tif", grey.convert("F").point(lambda v: v / 255))):
+            paths[name] = os.path.join(self.dir, name)
+            picture.save(paths[name])
+        want = string_art.shade(paths["grey.png"])
+        for name in ("whole.tif", "decimal.tif"):
+            with self.subTest(name):
+                self.assertLess(abs(string_art.shade(paths[name]) - want).max(), 0.01)
+
+    def test_32_bit_values_without_a_known_brightness_are_refused(self):
+        for picture, message in ((Image.new("I", (50, 50), -1), "0 to 65535"), (Image.new("F", (50, 50), 255.0), "0 is black")):
+            path = os.path.join(self.dir, f"bad-{picture.mode}.tif")
+            picture.save(path)
+            with self.subTest(mode=picture.mode), self.assertRaisesRegex(ValueError, message):
+                string_art.shade(path)
+
     def test_files_and_instructions_agree(self):
         files = self.run_on(nails=80, lines=200)
         self.assertEqual(set(files), {"preview.png", "template.svg", "steps.txt", "report.json"})
