@@ -678,14 +678,17 @@ def _own_tags(path, wav, new):
     return found
 
 
-def _add_own_tags(tags, own):
+def _add_own_tags(tags, own, description):
     """Fill missing ID3 fields from native tags without overwriting existing values."""
+    # An existing ID3 comment wins unless the caller is replacing it. Keep whole
+    # native notes together because a single AIFF annotation can span several lines.
+    keep_comment = "COMM::XXX" in tags and not description
+    notes = [description] if description else []
     for name, text in own:
         frame = _OWN_TAGS.get(name)
-        if frame is COMM and "COMM::XXX" in tags:
-            note = tags["COMM::XXX"]
-            if note.text and text != note.text[0] and text not in note.text[0].split("\n"):
-                note.text[0] += "\n" + text
+        if frame is COMM:
+            if not keep_comment and text not in notes:
+                notes.append(text)
             continue
         if frame and (frame is not TDRC or _ID3_DATE.fullmatch(text)):
             made = frame(encoding=3, text=text)
@@ -693,6 +696,8 @@ def _add_own_tags(tags, own):
             made = TXXX(encoding=3, desc="date" if frame else _OTHER_NAMES.get(name, name), text=text)
         if made.HashKey not in tags:
             tags.add(made)
+    if notes:
+        tags.add(COMM(encoding=3, text="\n".join(notes)))
 
 
 # What comes before the tags, for each kind of sound in an Ogg file
@@ -832,9 +837,9 @@ def _write_metadata(src, out_dir, s):
             if audio.tags is None:
                 audio.add_tags()
             for frame, value in new.items():
-                if value:
+                if value and frame is not COMM:
                     audio.tags.add(frame(encoding=3, text=value))
-            _add_own_tags(audio.tags, own)
+            _add_own_tags(audio.tags, own, description)
         else:
             _keep_old_text(out, audio)
             for key, value in (("title", title), ("artist", author), ("copyright", copyright_str), ("description", description)):

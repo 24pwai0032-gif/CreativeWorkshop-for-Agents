@@ -507,6 +507,28 @@ class TestPiexifAdapter(unittest.TestCase):
                 self.assertEqual(tags["TPE1"], "New author")
                 self.assertEqual(tags.get("COMM::XXX"), "A note")
 
+    def test_changing_the_title_leaves_an_existing_id3_comment_alone(self):
+        for ext in ("wav", "aiff"):
+            with self.subTest(ext=ext):
+                path = self.song("dual." + ext, comment="Old")
+                audio = mutagen.File(path)
+                audio.add_tags()
+                audio.tags.add(adapter.COMM(encoding=3, text="Current"))
+                audio.save()
+                tags = self.id3(self.write(path, title="New"))
+                self.assertEqual(tags["COMM::XXX"], "Current")
+
+    def test_a_multiline_aiff_note_is_copied_only_once(self):
+        path = self.song("recording.aiff", comment="First")
+        with open(path, "r+b") as f:
+            AIFFFile(f).root.insert_chunk("ANNO", b"Line 1\nLine 2")
+        tagged = self.write(path, author="Alex")
+        self.assertEqual(self.id3(tagged)["COMM::XXX"], "First\nLine 1\nLine 2")
+        with tempfile.TemporaryDirectory() as dest:
+            again, _, _ = adapter._write_metadata(tagged, dest, {"title": "New"})
+            self.assertEqual(self.sound(again), self.sound(path))
+            self.assertEqual(self.id3(again)["COMM::XXX"], "First\nLine 1\nLine 2")
+
     def test_a_sound_file_with_another_ending(self):
         for kind, ending in (("m4a", "ogg"), ("m4a", "opus"), ("wav", "aiff"), ("aiff", "wav"), ("flac", "ogg")):
             with self.subTest(kind, ending=ending):
