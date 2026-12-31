@@ -3618,6 +3618,19 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertEqual(props["sample_rate"], 16000)
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
 
+    def test_ogg_from_high_sample_rate_audio(self):
+        for rate in (48000, 88200, 96000, 192000):
+            sound, film = os.path.join(self.tmp, "studio.wav"), os.path.join(self.tmp, "studio.mov")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=440:r={rate}:d=1", "-f", "lavfi", "-i",
+                            "color=s=64x64:d=1", "-map", "0", sound, "-map", "0", "-map", "1", "-c:a", "pcm_s16le", film], check=True)
+            for cap, port, path in (("audio.format.convert@1", "audio", sound), ("video.audio.extract@1", "video", film)):
+                with self.subTest(rate=rate, cap=cap):
+                    res = self.invoke(cap, port, path, {"format": "ogg"})
+                    self.assertIn("result", res, res)
+                    props = res["result"]["outputs"]["audio"]["props"]
+                    self.assertEqual(props["sample_rate"], 48000)
+                    self.assertAlmostEqual(props["duration"], 1, delta=0.05)
+
     def test_denoise_keeps_the_sound_in_time(self):
         for rate in (8000, 44100, 48000):
             with self.subTest(rate=rate):

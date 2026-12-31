@@ -4,6 +4,7 @@
 
 - Joining or mixing a mono clip with a stereo one keeps the mono clip as loud as it was. It became 3 dB quieter before, in recordings and in videos.
 - Fading and trimming MP3 and AAC recordings that do not store their length work. Before, a fade-out could silence the last seconds or do nothing, and a trim near the end could be refused.
+- Recordings above 48 kHz, such as 96 kHz studio sound, convert to OGG. They become 48 kHz, as in an MP3. They failed before.
 - Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.

@@ -832,6 +832,11 @@ def _audio_codec(fmt, inp):
     return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
+def _ogg_rate(inp, codec):
+    """OGG has no bitrates for more than 48 kHz, so such a recording becomes 48 kHz, as it does in an MP3."""
+    return ["-ar", "48000"] if codec == "libvorbis" and _probe(inp)["sample_rate"] > 48000 else []
+
+
 def _encode_lossy(args, codec, bitrate, out, after=()):
     try:
         _run(args + ["-b:a", bitrate, out, *after])
@@ -847,7 +852,7 @@ def audio_format_convert(inp, s, out_dir):
     bitrate = str(s.get("bitrate", "192k"))
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec])
+    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec]) + _ogg_rate(inp, codec)
     if lossy:
         _encode_lossy(args, codec, bitrate, out)
     else:
@@ -1266,7 +1271,7 @@ def video_audio_extract(inp, s, out_dir):
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
     # Sound that starts after the picture keeps the silence before it, so that captions made from it fit the video.
-    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec]
+    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec] + _ogg_rate(inp, codec)
     if lossy:
         _encode_lossy(args, codec, "192k", out, _picture_in_play())
     else:
