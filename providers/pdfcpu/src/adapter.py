@@ -729,6 +729,31 @@ def _relabel_merged_bookmarks(pdf, titles):
         raise ValueError("the merged document has more bookmarks than input files")
 
 
+def _keep_attachments(path, sources):
+    """pdfcpu keeps one attachment for each name, so add the different files it left out."""
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        held = {(name, spec.get_file().read_bytes()) for name, spec in pdf.attachments.items()}
+        taken = {name for name, _ in held}
+        missing = False
+        for source in sources:
+            with pikepdf.open(source) as other:
+                for name, spec in other.attachments.items():
+                    data = spec.get_file().read_bytes()
+                    if (name, data) in held:
+                        continue
+                    stem, extension = os.path.splitext(name)
+                    free, number = name, 2
+                    while free in taken:
+                        free, number = f"{stem} ({number}){extension}", number + 1
+                    pdf.attachments[free] = pikepdf.AttachedFileSpec(
+                        pdf, data, filename=free, description=spec.description, mime_type=spec.get_file().mime_type)
+                    held.add((name, data))
+                    taken.add(free)
+                    missing = True
+        if missing:
+            pdf.save(path)
+
+
 def pdf_merge(inp, s, out_dir):
     extras = _split_paths(str(s.get("extra_pdfs") or ""))
     sources = [inp] + extras
@@ -745,6 +770,7 @@ def pdf_merge(inp, s, out_dir):
         args.append("--divider")
     args += ["--", out] + sources
     _run(args, out_dir)
+    _keep_attachments(out, sources)
     titles = None
     if s.get("bookmarks", True):
         titles = s.get("_bookmark_titles") or [os.path.splitext(os.path.basename(p))[0] for p in sources]

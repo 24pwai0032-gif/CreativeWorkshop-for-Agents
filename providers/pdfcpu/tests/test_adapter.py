@@ -639,6 +639,18 @@ class PdfcpuTests(unittest.TestCase):
                             self.assertEqual([child.title for child in item.children], ["CreativeWorkshop", "Page Two"])
                             self.assertEqual(destinations[str(item.destination)][0].objgen, doc.pages[page].objgen)
 
+    def test_merge_keeps_different_attachments_that_share_a_name(self):
+        paths = []
+        for number, data in enumerate((b"first", b"second", b"first")):
+            paths.append(os.path.join(self.tmp, f"{number}.pdf"))
+            with pikepdf.open(SAMPLE_PDF) as pdf:
+                pdf.attachments["note.txt"] = pikepdf.AttachedFileSpec(pdf, data, filename="note.txt")
+                pdf.save(paths[-1])
+        res = self.invoke("document.pdf.merge@1", paths[0], {"extra_pdfs": ",".join(paths[1:])})
+        with pikepdf.open(res["result"]["outputs"]["document"]["path"]) as doc:
+            held = {name: spec.get_file().read_bytes() for name, spec in doc.attachments.items()}
+        self.assertEqual(held, {"note.txt": b"first", "note (2).txt": b"second"})
+
     def test_merge_uses_original_titles_when_paths_are_snapshots(self):
         settings = {"extra_pdfs": SAMPLE_PDF, "_bookmark_titles": ["Résumé", "Appendix A"]}
         res = self.invoke("document.pdf.merge@1", settings=settings)
