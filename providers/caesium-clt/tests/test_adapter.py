@@ -123,6 +123,17 @@ class CaesiumTests(unittest.TestCase):
                     for at in range(len(made)) if made[at:at + 3] == b"!\xf9\x04"]
             self.assertEqual(held, [50, 10, 10, 10, 70], capability)
 
+    def test_an_untimed_frame_does_not_shorten_the_last_pause(self):
+        data = base64.b64decode(PAUSING_GIF)
+        marker = b"!\xf9\x04"
+        second = data.index(marker, data.index(marker) + 8)
+        path = os.path.join(self.tmp, "untimed.gif")
+        with open(path, "wb") as f:
+            f.write(data[:second] + data[second + 8:])  # the second frame has no graphic control extension
+        made = self.compress(path, "image.animated.optimize@1", {"quality": 60})
+        last = made.rindex(marker)
+        self.assertEqual(struct.unpack_from("<H", made, last + 4)[0], 70)
+
     RUNS = (("image.compress.lossy@1", {"quality": 60}), ("image.compress.lossy@1", {"max_size": 3000}),
             ("image.compress.lossy@1", {"quality": 60, "keep_metadata": True}), ("image.compress.optimize@1", {}))
 

@@ -138,22 +138,41 @@ def _print_size(data):
     return b""
 
 
+def _gif_controls(parts):
+    """The control block for each frame, including a slot for frames without one."""
+    controls, pending = [], None
+    for at, (kind, block) in enumerate(parts):
+        if kind == b"!\xf9" and len(block) == 8:
+            pending = at
+        elif kind == b"frame":
+            controls.append(pending)
+            pending = None
+        elif kind == b"!\x01":     # a plain text block consumes its own control
+            pending = None
+    return controls
+
+
 def _gif_times(source, result):
-    """The GIF result with each frame held as long as in the source: caesium shortens the pause on the last one."""
-    wanted = [part[4:6] for name, part in _parts(source) if name == b"!\xf9"]
-    parts = _parts(result)
-    held = [at for at, (name, _) in enumerate(parts) if name == b"!\xf9"]
+    """Restore explicit frame delays. The encoder can shorten the pause on the last frame."""
+    original, parts = _parts(source), _parts(result)
+    wanted = [original[at][1][4:6] if at is not None else None for at in _gif_controls(original)]
+    held = _gif_controls(parts)
     if not wanted or not held:
         return result
     if len(wanted) == len(held):
         times = wanted
     else:                               # frames were merged, so give what is missing to the last one
+        held = [at for at in held if at is not None]
+        if not held:
+            return result
         now = [int.from_bytes(parts[at][1][4:6], "little") for at in held]
-        now[-1] = min(0xFFFF, now[-1] + max(0, sum(int.from_bytes(time, "little") for time in wanted) - sum(now)))
+        total = sum(int.from_bytes(time, "little") for time in wanted if time is not None)
+        now[-1] = min(0xFFFF, now[-1] + max(0, total - sum(now)))
         times = [time.to_bytes(2, "little") for time in now]
     for at, time in zip(held, times):
-        name, part = parts[at]
-        parts[at] = (name, part[:4] + time + part[6:])
+        if at is not None and time is not None:
+            name, part = parts[at]
+            parts[at] = (name, part[:4] + time + part[6:])
     return b"".join(part for _, part in parts)
 
 
