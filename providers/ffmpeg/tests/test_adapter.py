@@ -369,6 +369,30 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertEqual(clip.readframes(clip.getnframes()),
                                      samples[round(take["start"] * 16000):round(take["end"] * 16000)])
 
+    def test_split_pauses_keeps_the_bit_depth_and_every_sample(self):
+        for codec, layout in (("pcm_s16le", "stereo"), ("pcm_s24le", "mono"), ("pcm_s24le", "5.1"), ("pcm_s32le", "mono"),
+                              ("pcm_f32le", "stereo")):
+            with self.subTest(codec=codec, layout=layout):
+                source, count = os.path.join(self.tmp, "deep.wav"), {"mono": 1, "stereo": 2, "5.1": 6}[layout]
+                tone = "|".join(["0.3*sin(2*PI*441*t)*lt(mod(t,4),1.0001)"] * count)
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=44100:d=8:c={layout}",
+                                "-c:a", codec, source], check=True)
+                read = lambda path: subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "f64le", "-"])
+                samples = read(source)
+                result = self.invoke("audio.edit.split-pauses@1", "audio", source)
+                parts = tempfile.mkdtemp(dir=self.tmp)
+                with zipfile.ZipFile(result["result"]["outputs"]["archive"]["path"]) as z:
+                    z.extractall(parts)
+                    takes = json.loads(z.read("manifest.json"))["takes"]
+                self.assertEqual(len(takes), 2)
+                for take in takes:
+                    path = os.path.join(parts, take["file"])
+                    facts = subprocess.run([FFMPEG, "-i", path], capture_output=True, text=True).stderr
+                    self.assertRegex(facts, rf"Audio: {codec} .* 44100 Hz, {layout},")
+                    self.assertAlmostEqual(adapter._probe(path)["duration"], take["end"] - take["start"], delta=0.011)
+                    first, last = (round(take[at] * 44100) * 8 * count for at in ("start", "end"))
+                    self.assertEqual(read(path), samples[first:last])
+
     def test_split_pauses_no_long_gap_or_overlapping_handles(self):
         for settings, count in [({}, 1), ({"min_duration": 0.3, "padding": 2}, 2)]:
             reply = self.invoke("audio.edit.split-pauses@1", "audio", self.audio, settings)

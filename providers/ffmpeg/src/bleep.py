@@ -157,6 +157,17 @@ class Wav:
         self.file.seek(self.start + first * self.block)
         return self.file.read(count * self.block)
 
+    def header(self, frames):
+        """The start of a file with this many frames of the same kind of sound."""
+        self.file.seek(0)
+        head, size = bytearray(self.file.read(self.start)), frames * self.block
+        struct.pack_into("<I", head, 4, self.start - 8 + size + size % 2)
+        struct.pack_into("<I", head, self.start - 4, size)
+        fact = head.find(b"fact", 12)
+        if fact > 0:
+            struct.pack_into("<I", head, fact + 8, frames)      # floating point also stores its length here
+        return bytes(head)
+
     def write(self, first, data):
         self.file.seek(self.start + first * self.block)
         self.file.write(data)

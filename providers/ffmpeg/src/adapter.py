@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-import wave
 import zipfile
 import zlib
 from fractions import Fraction
@@ -3085,15 +3084,17 @@ def audio_edit_split_pauses(inp, s, out_dir):
     with tempfile.TemporaryDirectory(dir=out_dir) as work:
         # Decode once to get a sample clock even for sources without a duration header.
         source = os.path.join(work, "recording.wav")
-        _run(["-i", inp, "-map", "0:a:0", "-c:a", "pcm_s16le", source])
+        codec = _probe(inp)["wav_codec"]
+        _run(["-i", inp, "-map", "0:a:0", "-map_metadata", "-1", "-c:a", codec, source])
         result = audio_analyze_silence(source, {"threshold_db": threshold, "min_duration": minimum}, work)
         with open(result["silences"]["path"], encoding="utf-8") as f:
             gaps = json.load(f)["silences"]
         stage = os.path.join(work, "clips")
         os.mkdir(stage)
         takes = []
-        with wave.open(source, "rb") as audio:
-            rate, total = audio.getframerate(), audio.getnframes()
+        with open(source, "rb") as file:
+            audio = bleeps.Wav(file, codec)
+            rate, total = audio.rate, audio.frames
             first = 0
             for gap in gaps + [{"start": total / rate, "end": total / rate}]:
                 start = min(total, max(first, round(gap["start"] * rate)))
@@ -3102,16 +3103,11 @@ def audio_edit_split_pauses(inp, s, out_dir):
                 if start > first:
                     stop = start + pad
                     name = f"take-{len(takes) + 1:04d}.wav"
-                    audio.setpos(first)
-                    with wave.open(os.path.join(stage, name), "wb") as clip:
-                        clip.setnchannels(audio.getnchannels())
-                        clip.setsampwidth(audio.getsampwidth())
-                        clip.setframerate(rate)
-                        while audio.tell() < stop:
-                            data = audio.readframes(min(65536, stop - audio.tell()))
-                            if not data:
-                                raise ValueError("recording ended before the last take")
-                            clip.writeframesraw(data)
+                    with open(os.path.join(stage, name), "wb") as clip:
+                        clip.write(audio.header(stop - first))
+                        for at in range(first, stop, 65536):
+                            clip.write(audio.read(at, min(65536, stop - at)))
+                        clip.write(bytes((stop - first) * audio.block % 2))
                     takes.append({"file": name, "start": first / rate, "end": stop / rate})
                 first = end if end == total else end - pad
         if not takes:
