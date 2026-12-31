@@ -20,6 +20,7 @@ from urllib.parse import unquote, unquote_plus
 
 import fitz
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deep_gray  # noqa: E402
 import table_of_contents  # noqa: E402
 from fitz import mupdf
 from PIL import Image, ImageChops, ImageCms, ImageFilter, ImageMath, ImageOps, ImageSequence
@@ -424,9 +425,13 @@ def _has_attachments(doc):
             or any(a.type[0] == fitz.PDF_ANNOT_FILE_ATTACHMENT for page in doc for a in page.annots()))
 
 
+class PasswordProtected(ValueError):
+    """The PDF needs a password before its pages can be read."""
+
+
 def _require_unlocked(doc):
     if doc.needs_pass:
-        raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
+        raise PasswordProtected("this PDF is password-protected; run document.pdf.decrypt on it first")
 
 
 def pdf_redact(inp, s, out_dir):
@@ -680,6 +685,42 @@ def _insert_pages(result, source, start=0, stop=None):
             result.xref_set_key(link["xref"], "A/D", f"[{target.xref} 0 R{tail}]")
 
 
+def _copy_files_and_xmp(source, target):
+    """Copy the attached files and the XML metadata as they are stored, with their dates and both of their names."""
+    from pymupdf import mupdf
+    name = mupdf.pdf_new_name
+    pdfs = [mupdf.pdf_specifics(doc.this) for doc in (source, target)]
+    roots = [mupdf.pdf_dict_get(mupdf.pdf_trailer(pdf), name("Root")) for pdf in pdfs]
+    copies = mupdf.pdf_new_graft_map(pdfs[1])                       # a file listed twice is copied once
+    for key in ("Metadata", "AF"):
+        value = mupdf.pdf_dict_get(roots[0], name(key))
+        if value.m_internal:
+            mupdf.pdf_dict_put(roots[1], name(key), mupdf.pdf_graft_mapped_object(copies, value))
+    tree = mupdf.pdf_dict_get(mupdf.pdf_dict_get(roots[0], name("Names")), name("EmbeddedFiles"))
+    if not tree.m_internal:
+        return
+    listed, pending, seen = mupdf.pdf_new_array(pdfs[1], 2), [tree], set()
+    while pending:                                                  # in the order of the tree, which is sorted
+        node = pending.pop(0)
+        number = mupdf.pdf_to_num(node)
+        if number:
+            if number in seen:
+                continue
+            seen.add(number)
+        pairs = mupdf.pdf_dict_get(node, name("Names"))
+        for i in range(mupdf.pdf_array_len(pairs)):
+            mupdf.pdf_array_push(listed, mupdf.pdf_graft_mapped_object(copies, mupdf.pdf_array_get(pairs, i)))
+        kids = mupdf.pdf_dict_get(node, name("Kids"))
+        pending[:0] = [mupdf.pdf_array_get(kids, i) for i in range(mupdf.pdf_array_len(kids))]
+    files = mupdf.pdf_new_dict(pdfs[1], 1)
+    mupdf.pdf_dict_put(files, name("Names"), listed)
+    names = mupdf.pdf_dict_get(roots[1], name("Names"))
+    if not names.m_internal:
+        names = mupdf.pdf_new_dict(pdfs[1], 1)
+        mupdf.pdf_dict_put(roots[1], name("Names"), names)
+    mupdf.pdf_dict_put(names, name("EmbeddedFiles"), files)
+
+
 def pdf_split_spreads(inp, s, out_dir):
     fraction = s.get("split_percent", 50)
     if type(fraction) not in (float, int) or not 1 <= fraction <= 99:
@@ -719,10 +760,7 @@ def pdf_split_spreads(inp, s, out_dir):
         result.set_metadata(source.metadata)
         result.set_toc([[level, title, starts[number - 1] + 1 if number > 0 else -1]
                         for level, title, number in source.get_toc()])
-        for name in source.embfile_names():
-            info = source.embfile_info(name)
-            result.embfile_add(name, source.embfile_get(name), filename=info.get("filename") or name,
-                               desc=info.get("description") or "")
+        _copy_files_and_xmp(source, result)
         result.save(path, garbage=3, deflate=True, no_new_id=True)
         props = {"pages": len(result), "format": "pdf", "bytes": os.path.getsize(path)}
     return {"document": {"path": path, "format": "pdf", "props": props}}
@@ -1125,10 +1163,8 @@ def _plain_picture(image):
     """Upright 8-bit gray or RGB on white, as PNG data, and its size."""
     image = ImageOps.exif_transpose(image)
     profile = image.info.get("icc_profile")
-    if image.mode.startswith("I;16"):           # convert() would clip 16-bit grays to white
-        image = image.convert("I").point(lambda value: (value + 128) / 257).convert("L")
-    elif image.mode in ("I", "F"):
-        raise ValueError("its pixels are measurements, not a picture; save it as an ordinary PNG first")
+    if image.mode.startswith(("I", "F")):
+        image = deep_gray.eight_bit(image)
     elif image.mode == "CMYK" and profile:
         image = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
                                           ImageCms.createProfile("sRGB"), outputMode="RGB")
@@ -2246,9 +2282,11 @@ def _print_images(page, min_dpi, issues):
         if not width or not height or not math.isfinite(width + height):
             issues.append({"code": "unknown_image_dpi", "image": number})
             continue
-        dpi = [round(72 * image["width"] / width, 2), round(72 * image["height"] / height, 2)]
+        dpi = [72 * image["width"] / width, 72 * image["height"] / height]
         if min(dpi) < min_dpi:
-            issues.append({"code": "low_image_dpi", "image": number, "dpi": dpi,
+            # Keep near-threshold failures distinguishable from a passing value.
+            shown = [v if v < min_dpi <= round(v, 2) else round(v, 2) for v in dpi]
+            issues.append({"code": "low_image_dpi", "image": number, "dpi": shown,
                            "pixels": [image["width"], image["height"]]})
     return len(images)
 
@@ -2508,6 +2546,8 @@ def main():
                 fix = "use an unlocked PDF with 1 to 8 pages and no layers, and change the setting that the message names"
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
+            elif isinstance(exc, PasswordProtected):
+                fix = "run document.pdf.decrypt with its password, then run this again on the unlocked copy"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
