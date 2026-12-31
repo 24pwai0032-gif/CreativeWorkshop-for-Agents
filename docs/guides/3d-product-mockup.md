@@ -14,15 +14,19 @@ On Windows, use `bin\cw.cmd` instead of `bin/cw`.
 The folder `mug` now holds the picture (`mark.image.png`) and the 3D model
 (`mark.model.glb`).
 
+![A logo on a T-shirt, a sports bag and a tote bag, a website on a computer screen, and a poster design on a billboard](3d-product-mockup/more-products.webp)
+
 ## Products
 
 | `product` | Good for |
 | --- | --- |
+| `shirt`, `tote`, `duffel` | logos and prints on fabric |
 | `mug`, `cup`, `can`, `bottle` | logos and wraparound designs |
-| `box`, `bag`, `book`, `card`, `poster` | finished designs: the product takes the shape of your design |
-| `phone`, `laptop` | screenshots; a wide picture turns the phone on its side |
+| `box`, `bag`, `book`, `card`, `poster`, `billboard` | finished designs: the product takes the shape of your design |
+| `phone`, `laptop`, `monitor` | screenshots; a wide picture turns the phone on its side |
 
-A paper `cup` has a lid. The products have their real size, so a mug and a can
+A `tote` is a cotton bag, a `duffel` is a sports bag, a `bag` is a paper bag, and
+a paper `cup` has a lid. The products have their real size, so a mug and a can
 from two runs fit together in one 3D scene.
 
 ## Your design
@@ -35,8 +39,16 @@ or on a dark product, whichever lets it stand out. Choose another colour with
 bin/cw run design.compose.mockup docs/brand/mark.png --product bottle --color "#ffb52e" --size 0.5 -o bottle/
 ```
 
-A QR code on a cup, can or bottle needs a `size` of about 0.45. A larger one
-bends too far round the product to be read.
+The shirt and the two fabric bags are cut and sewn from flat pieces and then fall
+into place, so the folds are those of real fabric, and your design folds with it. A tote
+is natural cotton for a logo, or any `color` you choose:
+
+```sh
+bin/cw run design.compose.mockup docs/brand/mark.png --product shirt --color "#16161d" -o shirt/
+```
+
+A QR code on a cup, can, bottle or `duffel` needs a `size` of about 0.45. A larger
+one bends too far round the product to be read.
 
 **A full design** is shown whole. If the area has another shape, the rest takes
 the colour of the edge of your design. `--fit fill` covers the area and cuts

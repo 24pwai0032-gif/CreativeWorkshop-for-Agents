@@ -13,6 +13,7 @@ STEEL, DARK, GLASS = "#dcdee2", "#232227", "#050506"
 HEAVY = 3_000_000               # bytes for one picture in the 3D model
 CUT = 0.05                      # a design may lose this share of itself without being asked
 ROUND = ("mug", "cup", "can", "bottle")
+FLOATING = {"shirt": 0.10, "tote": 0.08}         # so far above the ground, as a share of their size
 
 
 class Artwork:
@@ -23,7 +24,7 @@ class Artwork:
         self.bare = picture.mode == "RGBA" and np.mean(np.asarray(picture.getchannel("A")) < 250) > 0.02      # a logo without a background
         if self.bare and fit in ("auto", "whole"):
             picture = picture.crop(picture.getchannel("A").getbbox())
-        self.picture, self.ratio = picture, picture.width / picture.height
+        self.picture, self.ratio, self.free = picture, picture.width / picture.height, not colour
         pixels = np.asarray(picture.convert("RGB"))
         edge = np.concatenate([pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]]).astype(float)
         middle = np.median(edge, 0)
@@ -109,6 +110,11 @@ def skin(name, colour=(255, 255, 255), rough=0.4, metal=0.0, coat=0.0, picture=N
     if glow:
         look["Base Color"].default_value, look["Emission Strength"].default_value = (0, 0, 0, 1), glow
     return material
+
+
+def darker(colour):
+    """The shade of a seam in this colour, or a light one on what is almost black."""
+    return tuple(round(value * 0.45) for value in colour) if sum(colour) > 150 else tuple(min(255, value + 70) for value in colour)
 
 
 # Shapes
@@ -522,10 +528,83 @@ def _poster(artwork):
     return 24, 6
 
 
+def _monitor(artwork):
+    """A 27 inch screen, whose picture is 597 by 336 mm."""
+    screen, side, below, deep, lift = (0.5967, 0.3357), 0.0075, 0.0150, 0.0125, 0.125
+    wide, tall = screen[0] + 2 * side, screen[1] + side + below
+    metal, glass = skin("metal", "#c3c5cb", 0.32, 1), skin("glass", GLASS, 0.1, 0, 0.5)
+    drawn = artwork.skin("artwork", *screen, rough=0.12, glow=1.0)
+    middle = lift + tall / 2
+    things = [_place("case", _slab([(x, middle + z) for x, z in _rounded(wide, tall, 0.009)], 0, deep, 0.0022), [metal]),
+              _place("glass", _slab([(x, middle + z) for x, z in _rounded(wide - 0.004, tall - 0.004, 0.0075)], -0.0006, None), [glass]),
+              _place("screen", _slab([(x, lift + below + screen[1] / 2 + z) for x, z in _rounded(*screen, 0.0015, 3)], -0.0012, None, shown=True),
+                     [glass, drawn]),
+              _place("back", _slab([(x, middle + 0.01 + z) for x, z in _rounded(0.30, 0.20, 0.03)], deep - 0.001, deep + 0.020, 0.008), [metal])]
+    panel = bpy.data.objects.new("panel", None)
+    bpy.context.scene.collection.objects.link(panel)
+    for thing in things:
+        thing.parent = panel
+    _place("base", _lying([(x, 0.045 + y) for x, y in _rounded(0.235, 0.185, 0.014)], 0, 0.0066, 0.0018), [metal])
+    _place("neck", _slab([(x, 0.147 + z) for x, z in _rounded(0.062, 0.280, 0.006)], deep + 0.030, deep + 0.040, 0.002), [metal])
+    _place("joint", _slab([(x, middle + 0.01 + z) for x, z in _rounded(0.062, 0.070, 0.006)], deep + 0.015, deep + 0.035, 0.002), [metal])
+    return -20, 7
+
+
+def _billboard(artwork):
+    """A single-column billboard with 18 square metres, 6 by 3 m if the design does not ask for another shape."""
+    ratio = artwork.shape(1.5, 4, 2)
+    height = math.sqrt(18 / ratio)
+    width, low, deep = height * ratio, 3.0, 0.42
+    middle = low + height / 2
+    steel, frame, dark = skin("steel", "#8e939b", 0.5, 0.6), skin("frame", "#33333b", 0.5, 0.3), skin("grate", "#4a4d55", 0.6, 0.6)
+    drawn = artwork.skin("artwork", width, height, rough=0.6)
+    face = [(x * width / 2, middle + z * height / 2) for x, z in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+    _place("sheet", _slab(face, 0, 0.05, shown=True), [frame, drawn])
+    half, high, rim = width / 2, low + height, 0.09
+    for name, corners in (("top", (-half - rim, high, half + rim, high + rim)), ("bottom", (-half - rim, low - rim, half + rim, low)),
+                          ("left", (-half - rim, low, -half, high)), ("right", (half, low, half + rim, high))):
+        _place(name, _block((corners[0], -0.05, corners[1]), (corners[2], 0.16, corners[3]), 0.012), [frame])
+    beams = bmesh.new()
+
+    def beam(*corners):
+        part = bpy.data.meshes.new("beam")
+        one = _block(*corners, 0.006, 1)
+        one.to_mesh(part)
+        one.free()
+        beams.from_mesh(part)
+        bpy.data.meshes.remove(part)
+
+    for share in (0.12, 0.5, 0.88):             # rails across the back, and posts that carry them
+        beam((-width / 2, 0.05, low + share * height - 0.06), (width / 2, 0.17, low + share * height + 0.06))
+    posts = max(4, round(width / 1.2))
+    for number in range(posts):
+        x = width * (0.46 - 0.92 * number / (posts - 1))
+        beam((x - 0.05, 0.17, low - 0.30), (x + 0.05, 0.29, low + height - 0.05))
+    beam((-width * 0.46 - 0.05, 0.29, low + 0.30), (width * 0.46 + 0.05, 0.62, low + 0.64))
+    for x in np.arange(-width / 2, width / 2 + 0.01, width / 6):        # what the walkway lies on
+        beam((x - 0.03, -0.95, low - 0.36), (x + 0.03, 0.29, low - 0.30))
+    _place("beams", beams, [steel])
+    _place("walkway", _block((-width / 2 - 0.05, -0.95, low - 0.30), (width / 2 + 0.05, -0.25, low - 0.26), 0.008), [dark])
+    column = _turned([(0, 0), (0.52, 0), (0.52, 0.05), (0.2286, 0.05), (0.2286, low + 0.62), (0, low + 0.62)])
+    _place("column", column, [steel], 40).location.y = 0.455
+    for number in range(8):
+        turn = math.tau * number / 8
+        bolt = _place("bolt", _turned([(0, 0.05), (0.035, 0.05), (0.035, 0.11), (0, 0.11)]), [dark], 40)
+        bolt.location = 0.40 * math.cos(turn), 0.455 + 0.40 * math.sin(turn), 0
+    lamps = max(2, round(width / 1.8))
+    for number in range(lamps):
+        x = width * ((number + 0.5) / lamps - 0.5)
+        _tube("arm", [((x, -0.90, low - 0.28), (0, -0.12, 0)), ((x, -1.32, low - 0.20), (0, -0.05, 0.10))], 0.022, frame)
+        lamp = _place("lamp", _block((-0.17, -0.09, -0.05), (0.17, 0.09, 0.05), 0.02), [frame])
+        lamp.location, lamp.rotation_euler.x = (x, -1.33, low - 0.10), math.radians(-35)
+    return 22, 2
+
+
 PRODUCTS = {"mug": _mug, "cup": _cup, "can": _can, "bottle": _bottle, "box": _box, "bag": _bag, "book": _book, "card": _cards, "phone": _phone,
-            "laptop": _laptop, "poster": _poster}
+            "laptop": _laptop, "monitor": _monitor, "poster": _poster, "billboard": _billboard}
 
 
 def build(product, artwork):
     """Put the product into the empty scene. Returns the side and the height, in degrees, from which it looks best."""
-    return PRODUCTS[product](artwork)
+    import sewn     # which builds on this file
+    return {**PRODUCTS, **sewn.PRODUCTS}[product](artwork)

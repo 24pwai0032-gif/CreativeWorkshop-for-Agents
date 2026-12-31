@@ -194,6 +194,7 @@ def make_mockup(path, settings, out_dir):
         staged = {name: os.path.join(work, name) for name in ("image.png", "model.glb")}
         bpy.ops.export_scene.gltf(filepath=staged["model.glb"], export_format="GLB", export_apply=True, export_animations=False)
         scene, corners, ground, _ = _stage(staged["model.glb"], {**settings, "up": "y"}, size, SAMPLES["still"])       # what is photographed is the model
+        ground.location.z -= products.FLOATING.get(settings["product"], 0)
         faces = sum(len(thing.data.polygons) for thing, _ in _surfaces() if thing.name != ground.name)
         if settings["view"] == "above":
             height = max(height + 12, 42)
