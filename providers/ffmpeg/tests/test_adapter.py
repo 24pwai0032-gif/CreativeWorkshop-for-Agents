@@ -3213,6 +3213,21 @@ class FFmpegAdapterTests(unittest.TestCase):
                     [FFMPEG, "-v", "error", "-i", back["result"]["outputs"]["audio"]["path"], "-f", "f32le", "-"]))
                 self.assertAlmostEqual(max(again), max(before), delta=max(before) * 0.01)
 
+    def test_tempo_and_pitch_keep_very_short_sounds(self):
+        for samples in (44, 441, 882, 2205, 4400):
+            path = os.path.join(self.tmp, "click.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc=0.5*cos(2*PI*1000*t):s=44100:d=1,atrim=end_sample={samples}", path], check=True)
+            for cap, settings, length in (("audio.edit.tempo@1", {"factor": 0.25}, samples * 4),
+                                          ("audio.edit.tempo@1", {"factor": 4}, samples / 4),
+                                          ("audio.edit.pitch-shift@1", {"semitones": 12}, samples),
+                                          ("audio.edit.pitch-shift@1", {"semitones": -5}, samples)):
+                with self.subTest(samples=samples, cap=cap, **settings):
+                    out = self.invoke(cap, "audio", path, settings)["result"]["outputs"]["audio"]["path"]
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    self.assertAlmostEqual(len(sound), length, delta=1)
+                    self.assertGreater(max(sound), 0.3)
+
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)

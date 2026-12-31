@@ -9,6 +9,7 @@
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
 - Titles behind people keep the exact colours of full-range video. Blues became slightly weaker before.
+- Changing the speed or pitch of a sound of a few hundredths of a second works. The result was empty or had the wrong length before.
 - Compressing, converting, trimming, resizing and other changes to the picture of a video keep all its sound tracks and subtitles. Tools that leave one out now say so.
 - Setup works from PowerShell 7 on Windows.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.

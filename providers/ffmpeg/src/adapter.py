@@ -286,6 +286,12 @@ def _atempo_chain(factor):
     return ",".join(parts)
 
 
+def _keep_short(inp, af, factor):
+    """atempo needs a few hundredths of a second to start and drops anything shorter. Add silence, then cut it off again."""
+    samples = _short_samples(inp, 0.1)
+    return f"apad=pad_dur=1,{af},atrim=end_sample={max(1, round(samples / factor))}" if samples else af
+
+
 def _audio_out(path, fmt="wav"):
     info = _probe(path)
     return {"path": path, "format": fmt, "props": {"duration": round(info["duration"], 3),
@@ -317,6 +323,16 @@ def _audio_filter(inp, af, out_dir, name="audio"):
     out = os.path.join(out_dir, f"{name}.wav")
     _run(["-i", inp, "-vn", "-af", af, "-c:a", _probe(inp)["wav_codec"], out])
     return _audio_out(out, "wav")
+
+
+def _short_samples(inp, limit):
+    """How many samples a sound of less than `limit` seconds has, or 0 when it is longer."""
+    info = _probe(inp)
+    if info["duration"] > limit:
+        return 0
+    samples = len(subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", inp, "-map", "0:a:0", "-t", str(limit + 0.01),
+                                           "-ac", "1", "-f", "u8", "-"], stderr=subprocess.PIPE))
+    return samples if samples < limit * info["sample_rate"] else 0
 
 
 # Opus knows only these layouts. The 5.1 that films use, with side speakers, becomes the 5.1 with back speakers.
@@ -717,7 +733,7 @@ def audio_edit_pitch_shift(inp, s, out_dir):
     sr = _probe(inp)["sample_rate"] or 44100
     ratio = 2.0 ** (semi / 12.0)
     af = f"asetrate={sr * ratio:.2f},aresample={sr},{_atempo_chain(1.0 / ratio)}"
-    return {"audio": _audio_filter(inp, af, out_dir)}
+    return {"audio": _audio_filter(inp, _keep_short(inp, af, 1), out_dir)}
 
 
 def audio_edit_remove_silence(inp, s, out_dir):
@@ -737,7 +753,8 @@ def audio_edit_remove_silence(inp, s, out_dir):
 
 
 def audio_edit_tempo(inp, s, out_dir):
-    return {"audio": _audio_filter(inp, _atempo_chain(float(s.get("factor", 1.25))), out_dir)}
+    factor = float(s.get("factor", 1.25))
+    return {"audio": _audio_filter(inp, _keep_short(inp, _atempo_chain(factor), factor), out_dir)}
 
 
 def _trim_times(inp, s):
