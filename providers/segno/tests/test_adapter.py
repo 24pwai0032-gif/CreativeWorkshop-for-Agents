@@ -193,6 +193,11 @@ class BatchTests(unittest.TestCase):
         self.assertIn("entry 2 is empty", self.codes("name,url\na,x\nb,\n,\n")[0])        # half a row is a mistake
         self.assertIn("no rows", self.codes("name,url\n,\n,\n")[0])
 
+    def test_first_record_is_not_a_heading_when_its_first_line_looks_like_one(self):
+        text = '"Link\nhttps://a.example"\nhttps://b.example\n'
+        rows, _ = self.codes(text)
+        self.assertEqual([row["content"] for row in rows], ["Link\nhttps://a.example", "https://b.example"])
+
     def test_line_breaks_inside_a_cell_are_kept(self):
         card = "BEGIN:VCARD\nVERSION:3.0\nFN:Ana\n\nEND:VCARD"
         for text, wanted in ((f'text\n"{card}"\n\nhttps://a.example\n', [card, "https://a.example"]),

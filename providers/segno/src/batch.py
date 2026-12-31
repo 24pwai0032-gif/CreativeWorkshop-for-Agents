@@ -25,12 +25,15 @@ def _rows(text, templates):
     text = text[text.index(first):]
     mark = max(",;\t", key=first.count)
     if not first.count(mark) or re.match(r"\s*(https?://|WIFI:|mailto:|tel:)", first, re.I):
-        lone = first.strip().strip('"').lower()
+        # A quoted value can span lines. Only a complete first record can be a heading.
+        reader = csv.reader(io.StringIO(text), delimiter="\t", strict=True)
+        values = [row[0].strip() for row in reader if row and row[0].strip()]
+        if not values:
+            raise ValueError("the list is empty")
+        lone = values[0].lower()
         named = lone in ("text", "url", "link", "code", "number", "id") or "{" + lone + "}" in templates.lower()
         column = lone if named else "text"
-        # Use a single field, even when a bare URL contains commas.
-        values = [row[0] for row in csv.reader(io.StringIO(text), delimiter="\t", strict=True) if row and not row[0].isspace()]
-        return [column], [{column: value.strip()} for value in values[int(named):]]
+        return [column], [{column: value} for value in values[int(named):]]
     reader = csv.reader(io.StringIO(text), delimiter=mark, strict=True)
     head = [name.strip() for name in next(reader)]
     if len(set(head)) < len(head) or not all(head):
