@@ -1729,7 +1729,7 @@ class Adapter(unittest.TestCase):
         path = os.path.join(self.dir, "words.txt")
         photo = self.png("photo.png", Image.new("RGB", (300, 200)))
         for text, missing in (("Hello, it\u2019s 50% off!\nBye", None), ("Hi \u062e\u0648\u0634", "\u062e\u0648\u0634"),
-                              ("Caf\u00e9", "\u00e9"), ("\u6b22\u8fce", "\u6b22\u8fce")):
+                              ("Caf\u00e9 \u20ac50 \u2014 M\u00fcller", None), ("\u6b22\u8fce", "\u6b22\u8fce")):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
             typeset = self.call({"method": "invoke", "params": {
@@ -1741,6 +1741,18 @@ class Adapter(unittest.TestCase):
                     self.assertIn("result", reply)
                 else:
                     self.assertIn(missing, reply["error"]["message"])
+
+    def test_accented_and_currency_text_is_drawn(self):
+        # Latin accents, currency signs and dashes are ordinary text; they must be drawn,
+        # not refused (regressed in #820 when only the ASCII built-in font was used).
+        plain, _ = self.ink("image.composite.text", {"text": "Cafe", "color": "#000000", "stroke_width": 0})
+        for text in ("Caf\u00e9 \u20ac50", "\u00a35 M\u00fcller \u2014 \u00f1o\u00ebl", "Se\u00f1or 90\u00b0"):
+            box, count = self.ink("image.composite.text", {"text": text, "color": "#000000", "stroke_width": 0})
+            self.assertIsNotNone(box, text)
+            self.assertGreater(count, 0, text)
+        # It is not a fallback box: the accented string draws more ink than its bare ASCII core.
+        rich, _ = self.ink("image.composite.text", {"text": "Caf\u00e9 \u20ac50", "color": "#000000", "stroke_width": 0})
+        self.assertGreater(rich[2] - rich[0], plain[2] - plain[0])
 
     def ink(self, capability, settings, size=(200, 100)):
         """The box that holds every dark pixel drawn on a white picture, and how many there are."""
@@ -2013,8 +2025,11 @@ class Adapter(unittest.TestCase):
         for encoding in ("utf-8-sig", "utf-16"):
             with self.subTest(encoding=encoding):
                 self.assertEqual(picture(encoding), expected)
-        # The built-in font has no accents. The message names the letters as they were typed.
-        self.assertIn("cannot draw these characters: '\u00e9'", typeset("cp1252", "Caf\u00e9")["error"]["message"])
+        # A cp1252 file is decoded correctly: its accented word renders, and matches the same text read as UTF-8.
+        windows = typeset("cp1252", "Caf\u00e9")
+        self.assertIn("result", windows, windows)
+        self.assertEqual(_open_copy(windows["result"]["outputs"]["image"]["path"]).tobytes(),
+                         _open_copy(typeset("utf-8", "Caf\u00e9")["result"]["outputs"]["image"]["path"]).tobytes())
 
 
     def _playback(self, path):

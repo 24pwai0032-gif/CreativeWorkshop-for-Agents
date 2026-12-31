@@ -35,7 +35,7 @@ from PIL import (
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dither as dither_mod  # noqa: E402
 import duotone as duotone_mod  # noqa: E402
-from image_inputs import _float_to_16bit, _int_to_16bit, _open, _plain_16bit, _reading, _several_frames, _text_font, _to_8bit  # noqa: E402
+from image_inputs import _float_to_16bit, _int_to_16bit, _open, _plain_16bit, _reading, _several_frames, _sized_font, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 import jigsaw  # noqa: E402
 from print_sheet import print_sheet  # noqa: E402
@@ -1263,7 +1263,7 @@ def _fit_text(text, size, stroke, room, gx, angle=0):
     widths = [longest * part for part in ((1, 0.8, 0.6, 0.4) if angle else (1,))]  # slanted lines need more room
     asked = size
     while size >= min(6, asked):
-        font = ImageFont.load_default(size=size)
+        font = _sized_font(size)
         edge = max(1, round(stroke * size / asked)) if stroke else 0
         for lines in dict.fromkeys([text] + [_wrap(text, font, width - 2 * edge) for width in widths]):
             style = {"font": font, "stroke_width": edge}

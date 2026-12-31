@@ -7,9 +7,9 @@ import os
 import unicodedata
 import zipfile
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
-from image_inputs import _open, _text_font, _to_8bit
+from image_inputs import _open, _sized_font, _text_font, _to_8bit
 
 
 _BRAND_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
@@ -115,7 +115,7 @@ def _brand_clean_text(text):
 
 
 def _brand_font(size):
-    return ImageFont.load_default(size=max(8, int(round(size))))
+    return _sized_font(max(8, int(round(size))))
 
 
 def _brand_wrap(text, font, max_width):

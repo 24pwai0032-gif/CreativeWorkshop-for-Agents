@@ -9,6 +9,10 @@ upstream:
   version: "13.0.0"
   license: MIT-CMU
   forms: [library]
+  also:
+    - repo: https://github.com/itfoundry/Poppins
+      version: Medium, the font for drawn text
+      license: OFL-1.1
 integration: library
 
 runtime:
@@ -16,6 +20,10 @@ runtime:
   python: "3.12"
   requirements: requirements.txt
   network: none               # the runtime blocks network access while it runs
+  files:                      # the font for drawn text: wide Latin, currency and punctuation coverage
+    - path: Poppins-Medium.ttf
+      url: https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/poppins/Poppins-Medium.ttf
+      sha256: 90373e7d838d32468438fc3e152dca0bdb12edcab99ea639f158790b1ba1fd05
 entry: src/adapter.py
 fusable: false
 
@@ -78,7 +86,7 @@ bindings:
   - design.brand.apply-kit@1
   - material.texture.channel-pack@1
 
-version: 0.5.1
+version: 0.6.0
 status: experimental
 license: Apache-2.0           # this adapter; Pillow itself is MIT-CMU
 maintainers: []
