@@ -107,6 +107,22 @@ class ChartRaceTests(unittest.TestCase):
         names, _, rows = chart_race.read_table(self.table("Year;A;B\n1;2;3\n2;4;5\n"))
         self.assertEqual((names, rows), (["A", "B"], [[2.0, 3.0], [4.0, 5.0]]))
 
+    def test_comma_decimals_require_valid_thousands_groups(self):
+        _, _, rows = chart_race.read_table(self.table("Year;A;B\n2020;1.234.567,8;0,25\n2021;2,1;3\n"))
+        self.assertEqual(rows[0], [1234567.8, 0.25])
+        for number in ("1.23,4", "1.2.3,4", "1..234,5", "1.23.456,7"):
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, "row 2"):
+                chart_race.read_table(self.table(f"Year;A;B\n2020;{number};1\n2021;3;4\n"))
+
+    def test_comma_decimals_are_not_read_as_thousands(self):
+        _, _, rows = chart_race.read_table(self.table("Year;A;B\n2020;1,5;12\n2021;2,25;1.234,5\n"))
+        self.assertEqual(rows, [[1.5, 12.0], [2.25, 1234.5]])
+        _, _, rows = chart_race.read_table(self.table('Year,A,B\n2020,"1,200","1,234,567.5"\n2021,3,4\n'))
+        self.assertEqual(rows[0], [1200.0, 1234567.5])
+        for text in ('Year,A,B\n2020,"1,5",2\n2021,3,4\n', "Year\tA\tB\n2020\t2,25\t2\n2021\t3\t4\n"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "decimal point"):
+                chart_race.read_table(self.table(text))
+
     def test_tables_that_cannot_race_are_refused_with_the_reason(self):
         for text, reason in (("Year,A,B\n1,2,3\n", "two rows"), ("Year,A\n1,2\n2,3\n", "two named"),
                              ("Year,A,A\n1,2,3\n2,3,4\n", "same name"), ("Year,A,B\n1,x,3\n2,3,4\n", "not a number"),
