@@ -48,8 +48,18 @@ def read_table(path):
     # Only a quote at the start of a cell opens a quoted name. Keep inch marks
     # in names like 40" and ignore line breaks inside a quoted heading.
     outside = re.sub(r'(^|[,;\t])"(?:[^"]|"")*"', r'\1x', text, flags=re.MULTILINE)
-    first = next((line for line in outside.splitlines() if line.strip()), "")
-    delimiter = max(",;\t", key=first.count)
+    records = (line for line in outside.splitlines() if line.strip())
+    first = next(records, "")
+    examples = [next(records, ""), next(records, "")]
+
+    def score(sep):
+        # A heading can say North, East, West in a semicolon table. Prefer a
+        # plausible column count repeated in the first two rows of values.
+        count = first.count(sep)
+        matches = sum(row.count(sep) == count for row in examples) if count >= 2 else 0
+        return matches, count
+
+    delimiter = max(",;\t", key=score)
     lines = [line for line in csv.reader(text.splitlines(keepends=True), delimiter=delimiter) if any(c.strip() for c in line)]
     if len(lines) < 3:
         raise ValueError("the table needs a heading row and at least two rows of values")

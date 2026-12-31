@@ -118,6 +118,14 @@ class ChartRaceTests(unittest.TestCase):
                 self.assertEqual(names, expected)
                 self.assertEqual(rows, [[1, 2], [3, 4]])
 
+    def test_unquoted_punctuation_that_does_not_recur_in_the_rows(self):
+        for sep, label in [(";", "North, East, West, South"), (",", "A;B;C;D"), ("\t", "A,B,C,D")]:
+            with self.subTest(separator=sep):
+                text = f'Year{sep}{label}{sep}Total\n2024{sep}1{sep}2\n2025{sep}3{sep}4\n'
+                names, _, rows = chart_race.read_table(self.table(text))
+                self.assertEqual(names, [label, "Total"])
+                self.assertEqual(rows, [[1, 2], [3, 4]])
+
     def test_quoted_punctuation_does_not_choose_the_table_separator(self):
         for sep, label in ((";", "North, East, West, South"), ("\t", "A,B,C"), (",", "A;B;C;D")):
             text = f'\nYear{sep}"{label}"{sep}Total\n2024{sep}1{sep}2\n2025{sep}3{sep}4\n'
