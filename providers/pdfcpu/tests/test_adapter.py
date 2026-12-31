@@ -690,6 +690,21 @@ class PdfcpuTests(unittest.TestCase):
         self.assertEqual(out["props"]["pages"], 2)
         self.assertEqual(os.listdir(os.path.dirname(out["path"])).count("selection.pdf"), 0)
 
+    def test_extracted_images_are_not_named_after_a_stored_copy(self):
+        stored = os.path.join(self.tmp, "a1" * 32 + ".pdf")
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(100, 100))
+            image = pikepdf.Stream(pdf, bytes([100]) * 16, Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image,
+                                   Width=4, Height=4, ColorSpace=pikepdf.Name.DeviceGray, BitsPerComponent=8)
+            page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=image))
+            page.obj.Contents = pikepdf.Stream(pdf, b"q 100 0 0 100 0 0 cm /Im0 Do Q")
+            pdf.save(stored)
+        res = self.invoke("document.extract.images@1", stored)
+        with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
+            names = [name for name in archive.namelist() if name != "manifest.json"]
+        self.assertEqual(len(names), 1)
+        self.assertTrue(names[0].startswith("page_1_"), names)
+
     def test_extract_images_outside_document_fails(self):
         res = self.invoke("document.extract.images@1", settings={"pages": "9"})
         self.assertIn("matches no page", res["error"]["message"])

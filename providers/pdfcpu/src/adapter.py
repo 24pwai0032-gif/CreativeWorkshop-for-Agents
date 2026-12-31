@@ -667,6 +667,10 @@ def extract_images(inp, s, out_dir):
             args += ["--pages", pages]
         args += ["--", inp, stage]
         _run(args, out_dir)
+        stem = os.path.splitext(os.path.basename(inp))[0]
+        if re.fullmatch(r"[0-9a-f]{64}", stem):             # the store's copy: its name is a code, not the user's
+            for name in os.listdir(stage):
+                os.rename(os.path.join(stage, name), os.path.join(stage, name.replace(stem, "page", 1)))
         out = os.path.join(out_dir, "extracted-images.zip")
         files = _pack_zip(stage, out, {"pages": pages or "all"})
     finally:
