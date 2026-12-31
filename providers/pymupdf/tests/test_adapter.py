@@ -47,6 +47,13 @@ class LockedPdfTests(AdapterTestCase):
                 "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["error"]["data"]
             self.assertIn("document.pdf.decrypt", error["fix"], capability)
 
+    def test_a_missing_file_is_not_treated_as_a_locked_pdf_because_of_its_name(self):
+        path = os.path.join(self.tmp, "this PDF is password-protected.pdf")
+        error = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.compress@1", "settings": {}, "inputs": {"document": {"path": path}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["error"]["data"]
+        self.assertNotIn("document.pdf.decrypt", error["fix"])
+
 
 class PyMuPdfTests(AdapterTestCase):
     def test_redacts_matching_text_permanently(self):
