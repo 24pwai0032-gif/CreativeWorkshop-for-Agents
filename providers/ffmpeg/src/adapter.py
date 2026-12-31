@@ -293,14 +293,17 @@ def _audio_out(path, fmt="wav"):
 
 
 def _common_sound(infos):
-    """Bring every clip to the fullest layout and rate among them. Left alone, FFmpeg follows the first
-    clip, so one mono voice note turns all the music after it mono and dull."""
+    """The common rate, and for each clip the filter that brings it to the fullest layout and rate among them.
+    Left alone, FFmpeg follows the first clip, so one mono voice note turns all the music after it mono and dull."""
     heard = [info for info in infos if info["has_audio"]] or infos
     if any(info["has_audio"] and not info.get("channel_layout") for info in heard):
         raise ValueError("unknown channel layout. Set the input speaker layout before combining these clips")
-    layout = max(heard, key=lambda info: info["channels"]).get("channel_layout", "mono")
+    fullest = max(heard, key=lambda info: info["channels"])
+    layout = fullest.get("channel_layout", "mono")
     rate = max(info["sample_rate"] for info in heard)
-    return rate, f"aresample={rate},aformat=channel_layouts={layout}"
+    # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides get it as loud as it is.
+    return rate, [f"aresample={rate}," + (f"pan={layout}|c0=c0|c1=c0" if info["channels"] == 1 and fullest["channels"] == 2
+                                          else f"aformat=channel_layouts={layout}") for info in infos]
 
 
 def _video_out(path, fmt="mp4"):
@@ -3561,7 +3564,7 @@ def video_timeline_concat(inp, s, out_dir):
     w = max(2, (_shown_width(info0) or 320) // 2 * 2)
     h = max(2, (info0["height"] or 240) // 2 * 2)
     has_audio = any(info["has_audio"] for info in streams)
-    sound = _common_sound(streams)[1]
+    sounds = _common_sound(streams)[1]
     args = []
     for c in clips:
         args += ["-i", c]
@@ -3571,10 +3574,10 @@ def video_timeline_concat(inp, s, out_dir):
         filters.append(f"[{idx}:v]{_sdr(info)}{_square(info)}scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
         v_labels.append(f"[v{idx}]")
         if info["has_audio"]:
-            filters.append(f"[{idx}:a]{sound}[sound{idx}]")
+            filters.append(f"[{idx}:a]{sounds[idx]}[sound{idx}]")
             v_labels.append(f"[sound{idx}]")
         elif has_audio:
-            filters.append(f"anullsrc=d={info['duration']},{sound}[silence{idx}]")
+            filters.append(f"anullsrc=d={info['duration']},{sounds[idx]}[silence{idx}]")
             v_labels.append(f"[silence{idx}]")
     a_flag = int(has_audio)
     out_pads = "[vout][aout]" if has_audio else "[vout]"
@@ -3621,7 +3624,7 @@ def video_transition_crossfade(inp, s, out_dir):
                        f"clip {idx + 1} is too short: it lasts {length / fps:.2f} s and its transitions need "
                        f"{overlap * fades / fps:.2f} s", "use a shorter duration or a longer clip")
     has_audio = any(info["has_audio"] for info in streams)
-    rate, common = _common_sound(streams)
+    rate, sounds = _common_sound(streams)
     args, filters = [], []
     for idx, (clip, info, length) in enumerate(zip(clips, streams, lengths)):
         args += ["-i", clip]
@@ -3633,7 +3636,7 @@ def video_transition_crossfade(inp, s, out_dir):
                        f"trim=end_frame={length}[v{idx}]")
         if has_audio:
             source = f"[{idx}:a:0]aresample=async=1:first_pts=0" if info["has_audio"] else f"anullsrc=r={rate}"
-            filters.append(f"{source},{common},aformat=sample_fmts=fltp,apad,atrim=end={seconds}[a{idx}]")
+            filters.append(f"{source},{sounds[idx]},aformat=sample_fmts=fltp,apad,atrim=end={seconds}[a{idx}]")
     picture, sound, end = "[v0]", "[a0]", lengths[0]
     for idx in range(1, len(clips)):
         filters.append(f"{picture}[v{idx}]xfade=transition={transition}:duration={overlap / fps:.6f}:"
@@ -4690,11 +4693,11 @@ def audio_edit_concat(inp, s, out_dir):
     for c in clips:
         args += ["-i", c]
     infos = [_probe(c) for c in clips]
-    rate, sound = _common_sound(infos)
+    rate, sounds = _common_sound(infos)
     wav = _fullest_wav(infos)
-    if wav == "pcm_f64le":      # left alone, FFmpeg joins integers and floats as 32-bit floats
-        sound += ",aformat=sample_fmts=dblp"
-    filters = [f"[{idx}:a]{sound}[s{idx}]" for idx in range(len(clips))]
+    # Left alone, FFmpeg joins integers and floats as 32-bit floats.
+    digits = ",aformat=sample_fmts=dblp" if wav == "pcm_f64le" else ""
+    filters = [f"[{idx}:a]{sound}{digits}[s{idx}]" for idx, sound in enumerate(sounds)]
     if xfade > 0.0 and len(clips) >= 2:
         samples = max(1, round(xfade * rate))
         last_sample = f"aresample={rate},atrim=start_sample={samples - 1}:end_sample={samples}"
@@ -4729,11 +4732,11 @@ def audio_mix_tracks(inp, s, out_dir):
     for t in tracks:
         args += ["-i", t]
     infos = [_probe(t) for t in tracks]
-    sound = _common_sound(infos)[1] + ",aformat=sample_fmts=dblp"      # 32-bit floats would round 32-bit integers
-    filters = [f"[0:a]{sound}[a0]"]
+    sounds = [f"{sound},aformat=sample_fmts=dblp" for sound in _common_sound(infos)[1]]    # 32-bit floats would round 32-bit integers
+    filters = [f"[0:a]{sounds[0]}[a0]"]
     labels = ["[a0]"]
     for idx in range(1, len(tracks)):
-        chain = [sound, f"volume={vol:.3f}:precision=double"]
+        chain = [sounds[idx], f"volume={vol:.3f}:precision=double"]
         if delay_ms > 0:
             chain.append(f"adelay={delay_ms}:all=1")
         filters.append(f"[{idx}:a]{','.join(chain)}[a{idx}]")
@@ -4749,14 +4752,7 @@ def audio_mix_duck(inp, s, out_dir, music, *, original_volume=1.0):
     voice_info, music_info = _probe(inp), _probe(music)
     if not voice_info["has_audio"] or not music_info["has_audio"]:
         raise Stop("audio.no-sound", "both tracks need sound", "choose a voice and music file with audio")
-    rate, common = _common_sound([voice_info, music_info])
-    stereo = max(voice_info["channels"], music_info["channels"]) == 2
-
-    def even_out(info):
-        # Preserve speaker positions. When mixing mono and stereo, keep the mono level unchanged.
-        if stereo and info["channels"] == 1:
-            return f"aresample={rate},aformat=sample_fmts=dblp,pan=stereo|c0=c0|c1=c0"
-        return f"{common},aformat=sample_fmts=dblp"
+    voice_sound, music_sound = (f"{sound},aformat=sample_fmts=dblp" for sound in _common_sound([voice_info, music_info])[1])
 
     # Loudness ignores the pauses, so a quiet recording ducks the music as much as a loud one.
     found = re.findall(r"I:\s*(-?[\d.]+) LUFS", _run(["-i", inp, "-map", "0:a:0", "-af", "apad=pad_dur=0.5,ebur128",
@@ -4775,8 +4771,8 @@ def audio_mix_duck(inp, s, out_dir, music, *, original_volume=1.0):
     block = "asetnsamples=n=1024:p=0"
     # Adjust the original independently of the signal that triggers ducking.
     voice = "[voice]" if original_volume == 1 else f"[dry];[dry]volume={original_volume:.5f}:precision=double[voice]"
-    graph = (f"[0:a:0]{even_out(voice_info)},asplit[words]{voice};[words]{key},{block}[key];"
-             f"[1:a:0]{even_out(music_info)},volume={float(s.get('music_volume', 1.0)):.4f}:precision=double,{block}[bed];"
+    graph = (f"[0:a:0]{voice_sound},asplit[words]{voice};[words]{key},{block}[key];"
+             f"[1:a:0]{music_sound},volume={float(s.get('music_volume', 1.0)):.4f}:precision=double,{block}[bed];"
              f"[bed][key]sidechaincompress=threshold=0.001:ratio=20:attack=20:release={release:.1f}:mix={1 - keep:.5f}[under];"
              f"[voice][under]amix=inputs=2:duration={ends}:normalize=0,alimiter=limit=0.98:level=0:latency=1[aout]")
     out = os.path.join(out_dir, "ducked.wav")
