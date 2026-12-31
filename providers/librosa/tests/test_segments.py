@@ -28,7 +28,7 @@ class AudioSegmentsTests(unittest.TestCase):
 
     def test_silence_has_no_sections(self):
         path = self._write_wav("silent.wav", np.zeros(22050 * 3))
-        self.assertIn("audio.silent", json.dumps(self.invoke(path)))
+        self.assertEqual(self.invoke(path)["error"]["data"]["code"], "audio.silent")
 
     def invoke(self, wav_path, settings=None):
         out_dir = tempfile.mkdtemp(dir=self.tmp)
