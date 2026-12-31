@@ -3177,6 +3177,32 @@ class FFmpegAdapterTests(unittest.TestCase):
                     for side, level in enumerate(expected):
                         self.assertAlmostEqual(max(map(abs, samples[side::2])), level, delta=0.002)
 
+    def test_panning_surround_sound_keeps_every_speaker(self):
+        for layout, left, right in (("5.1", (0, 4), (1, 5)), ("5.1(side)", (0, 4), (1, 5)), ("quad", (0, 2), (1, 3)),
+                                    ("7.1", (0, 4, 6), (1, 5, 7)), ("3.0", (0,), (1,))):
+            count = {"quad": 4, "7.1": 8, "3.0": 3}.get(layout, 6)
+            path = os.path.join(self.tmp, "film-sound.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc={'|'.join(['0.8*sin(2*PI*440*t)'] * count)}:s=48000:d=1:c={layout}", path], check=True)
+            for pan in (0.25, -1):
+                with self.subTest(layout=layout, pan=pan):
+                    res = self.invoke("audio.mix.volume@1", "audio", path, {"gain_db": 0, "pan": pan})
+                    out = res["result"]["outputs"]["audio"]["path"]
+                    self.assertIn(f" Hz, {layout},", subprocess.run([FFMPEG, "-i", out], capture_output=True, text=True).stderr)
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    for speaker in range(count):
+                        gain = 1 - max(0, pan) if speaker in left else 1 + min(0, pan) if speaker in right else 1
+                        self.assertAlmostEqual(max(sound[speaker::count]), 0.8 * gain, delta=0.002)
+
+    def test_panning_unnamed_speakers_says_what_to_do(self):
+        path = os.path.join(self.tmp, "unnamed.wav")
+        with wave.open(path, "wb") as f:
+            f.setparams((9, 2, 48000, 0, "NONE", ""))       # FFmpeg knows no usual places for nine speakers
+            f.writeframes(bytes(9 * 2 * 4800))
+        res = self.invoke("audio.mix.volume@1", "audio", path, {"gain_db": 0, "pan": 0.5})
+        self.assertEqual(res["error"]["data"]["code"], "audio.unnamed-speakers")
+        self.assertIn("audio.format.channels", res["error"]["data"]["fix"])
+
     def test_mixing_channels_is_as_loud_at_every_bit_depth(self):
         for source, channels in (("stereo", 1), ("5.1", 1), ("5.1", 2), ("mono", 2)):
             peaks = []
