@@ -5293,6 +5293,21 @@ class AssDrawingTests(unittest.TestCase):
                 self.assertEqual(f.read().count("m 0 0"), 2)        # ASS can draw them, so they stay
 
 
+class SubtitleClockTests(unittest.TestCase):
+    def test_timing_example_in_caption_is_not_a_cue(self):
+        caption = "Example: 00:10.000 --> 00:20.000"
+        text = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\n" + caption
+        self.assertEqual(subtitle_sync.read_cues(text), [(1, 2)])
+        self.assertEqual(subtitle_sync.shift_text(text, 1, 2),
+                         "WEBVTT\n\n00:03.000 --> 00:04.000 align:start\n" + caption)
+
+    def test_ass_dialogue_with_an_arrow_moves_only_its_event_times(self):
+        line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,10:00.000 --> 20:00.000"
+        self.assertEqual(subtitle_sync.read_cues(line), [(1, 2)])
+        self.assertEqual(subtitle_sync.shift_text(line, 1, 1),
+                         line.replace("01.00,0:00:02.00", "02.00,0:00:03.00"))
+
+
 class SubtitleSyncTests(unittest.TestCase):
     """Captions that arrive late, early, or drift are put back on the speech."""
 
