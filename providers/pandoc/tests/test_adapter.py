@@ -406,7 +406,12 @@ class PandocTests(unittest.TestCase):
             ("KOI8-R", "koi8-r", "\u041f\u0440\u0438\u0432\u0435\u0442"),
             ("iso-8859-2", "iso-8859-2", "\u0141\u00f3d\u017a"),
             ("windows-1256", "cp1256", "\u0645\u0631\u062d\u0628\u0627"),
-            ("Shift_JIS", "cp932", "\u65e5\u672c\u8a9e"),
+            ("iso-8859-8-i", "iso-8859-8", "\u05e9\u05dc\u05d5\u05dd"),
+            ("windows-874", "cp874", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35"),
+            ("Shift_JIS", "cp932", "\u65e5\u672c\u8a9e \u2460"),
+            ("x-sjis", "cp932", "\u65e5\u672c\u8a9e"),
+            ("gb2312", "gbk", "\u4e2d\u6587 \u9555"),
+            ("euc-kr", "cp949", "\ud55c\uad6d\uc5b4 \ub620"),
             ("iso-8859-1", "cp1252", "\u201ccaf\u00e9\u201d \u20ac5"),
         ):
             with self.subTest(name=name):

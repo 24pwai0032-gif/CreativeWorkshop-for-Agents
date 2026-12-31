@@ -33,8 +33,10 @@ MARKDOWN = (".md", ".markdown", ".txt")
 STARTS_BLOCK = re.compile(rb"[^\n]\r?\n[ >]*([-*+#>]|\d+[.)])")
 TEXT = (".md", ".markdown", ".html", ".htm", ".rst", ".tex", ".txt", ".org", ".csv")
 CHARSET = re.compile(rb"""(?:<meta[^>]+charset|^\s*<\?xml[^>]+encoding)\s*=\s*["']?\s*([\w.:-]+)""", re.I)
-# Browsers read these names as the larger Windows encoding.
-CHARSETS = {"ascii": "cp1252", "iso8859-1": "cp1252"}
+# Browsers read these names as the larger Windows encoding, or know them where Python does not.
+CHARSETS = {"ascii": "cp1252", "iso8859-1": "cp1252", "iso8859-9": "cp1254", "shift_jis": "cp932", "gb2312": "gb18030",
+            "gbk": "gb18030", "euc_kr": "cp949", "windows-31j": "cp932", "windows-874": "cp874", "windows-949": "cp949",
+            "iso-8859-8-i": "iso8859-8"}
 
 
 def _bin():
@@ -63,9 +65,9 @@ class MissingResource(ValueError):
 def _named_encoding(page):
     """The encoding that a web page names for itself, or Windows-1252 when it names none that can be right."""
     named = CHARSET.search(page[:4096])
-    label = named[1].decode("ascii", "replace").lower() if named else "cp1252"
+    label = named[1].decode("ascii", "replace").lower().removeprefix("x-") if named else "cp1252"
     try:
-        name = codecs.lookup(label).name
+        name = codecs.lookup(CHARSETS.get(label, label)).name
         name = CHARSETS.get(name, name)
         # The name itself was read as ASCII, which rules out UTF-16 and the like.
         return name if name != "utf-8" and b"<meta charset+=>".decode(name, "replace") == "<meta charset+=>" else "cp1252"
