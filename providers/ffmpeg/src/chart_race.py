@@ -45,8 +45,10 @@ def read_table(path):
         text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
     except UnicodeDecodeError:
         raise ValueError("the table is not UTF-8 or UTF-16 text; save it as CSV UTF-8") from None
-    first = text.split("\n", 1)[0]
-    delimiter = max(",;\t", key=first.count)
+    # Punctuation inside quoted column names is part of the name.
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    outside = re.sub(r'"(?:[^"]|"")*"', "", first)
+    delimiter = max(",;\t", key=outside.count)
     lines = [line for line in csv.reader(text.splitlines(), delimiter=delimiter) if any(c.strip() for c in line)]
     if len(lines) < 3:
         raise ValueError("the table needs a heading row and at least two rows of values")
