@@ -198,6 +198,16 @@ class BatchTests(unittest.TestCase):
         rows, _ = self.codes(text)
         self.assertEqual([row["content"] for row in rows], ["Link\nhttps://a.example", "https://b.example"])
 
+    def test_a_missing_first_value_is_not_a_blank_row(self):
+        self.assertIn("entry 1 is empty", self.codes("\thttps://a.example\nhttps://b.example\n")[0])
+
+    def test_extra_cells_in_a_plain_list_are_not_silently_lost(self):
+        self.assertIn("row 2 has several cells", self.codes("text\na\tb\n")[0])
+
+    def test_a_quoted_comma_in_the_first_value_is_not_a_heading(self):
+        rows, _ = self.codes('"Hello, Ana\nBye"\nhttps://b.example\n')
+        self.assertEqual([row["content"] for row in rows], ["Hello, Ana\nBye", "https://b.example"])
+
     def test_line_breaks_inside_a_cell_are_kept(self):
         card = "BEGIN:VCARD\nVERSION:3.0\nFN:Ana\n\nEND:VCARD"
         for text, wanted in ((f'text\n"{card}"\n\nhttps://a.example\n', [card, "https://a.example"]),

@@ -24,18 +24,28 @@ def _rows(text, templates):
         raise ValueError("the list is empty")
     text = text[text.index(first):]
     mark = max(",;\t", key=first.count)
-    if not first.count(mark) or re.match(r"\s*(https?://|WIFI:|mailto:|tel:)", first, re.I):
-        # A quoted value can span lines. Only a complete first record can be a heading.
+    plain = not first.count(mark) or re.match(r"\s*(https?://|WIFI:|mailto:|tel:)", first, re.I)
+    if plain:
+        mark = "\t"
+    reader = csv.reader(io.StringIO(text), delimiter=mark, strict=True)
+    head = [name.strip() for name in next(reader)]
+    if plain or len(head) == 1:
+        # Read the complete first record, including quoted commas and line breaks.
+        # Plain lists can contain unquoted commas in the following links.
         reader = csv.reader(io.StringIO(text), delimiter="\t", strict=True)
-        values = [row[0].strip() for row in reader if row and row[0].strip()]
+        values = []
+        for number, row in enumerate(reader, 1):
+            if not any(cell.strip() for cell in row):
+                continue
+            if row[0].strip() and any(cell.strip() for cell in row[1:]):
+                raise ValueError(f"row {number} has several cells, but the list has only one column")
+            values.append(row[0].strip())
         if not values:
             raise ValueError("the list is empty")
         lone = values[0].lower()
         named = lone in ("text", "url", "link", "code", "number", "id") or "{" + lone + "}" in templates.lower()
         column = lone if named else "text"
         return [column], [{column: value} for value in values[int(named):]]
-    reader = csv.reader(io.StringIO(text), delimiter=mark, strict=True)
-    head = [name.strip() for name in next(reader)]
     if len(set(head)) < len(head) or not all(head):
         raise ValueError("every column needs a heading of its own in the first row")
     rows = []
