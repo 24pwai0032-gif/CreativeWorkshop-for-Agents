@@ -67,6 +67,28 @@ class ConnectDots(unittest.TestCase):
         first = self.run_on(self.disc())[0]
         self.assertEqual(first, self.run_on(self.disc())[0])
 
+    def dots_from(self, picture, name):
+        path = os.path.join(self.dir, name)
+        picture.save(path)
+        out_dir = os.path.join(self.dir, name + "-out")
+        os.makedirs(out_dir)
+        with zipfile.ZipFile(connect_dots.make(path, {"dots": 30}, out_dir)["archive"]["path"]) as z:
+            return json.loads(z.read("dots.json"))["shapes"]
+
+    def test_32_bit_grays_give_the_same_dots(self):
+        grey = Image.new("L", (400, 400), 200)
+        ImageDraw.Draw(grey).ellipse((80, 80, 320, 320), fill=60)
+        want = self.dots_from(grey, "grey.png")
+        whole = grey.point(lambda v: v * 257, "I")              # 0 to 65535, as a 16-bit gray
+        decimal = grey.convert("F").point(lambda v: v / 255)   # 0 (black) to 1 (white)
+        self.assertEqual(self.dots_from(whole, "whole.tif"), want)
+        self.assertEqual(self.dots_from(decimal, "decimal.tif"), want)
+
+    def test_32_bit_values_without_a_known_brightness_are_refused(self):
+        for picture, message in ((Image.new("I", (50, 50), 70000), "0 to 65535"), (Image.new("F", (50, 50), 255.0), "0 is black")):
+            with self.subTest(mode=picture.mode), self.assertRaisesRegex(ValueError, message):
+                self.dots_from(picture, f"bad-{picture.mode}.tif")
+
     def test_flat_picture_is_refused(self):
         with self.assertRaises(ValueError):
             self.run_on(Image.new("RGB", (50, 50), "white"))
