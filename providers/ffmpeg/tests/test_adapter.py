@@ -76,6 +76,12 @@ def cut_off_jpeg(path, out):
     return out
 
 class SlideshowPlanTests(unittest.TestCase):
+    def test_duplicate_beats_do_not_change_picture_order_or_end_time(self):
+        options = dict(fps=10, seconds=1, first=2, every=2)
+        runs = slideshow.plan(3, beats=[1, 1, 2, 3, 3, 4, 4], **options)
+        self.assertEqual(runs, [(0, 20), (1, 20), (2, 10)])
+        self.assertEqual(slideshow.plan(2, beats=[0, 0], fps=10, seconds=2), [(0, 20)])
+
     def test_beats_are_rounded_one_by_one_so_a_long_song_does_not_drift(self):
         beats = [n * 0.3013 for n in range(1, 600)]
         runs = slideshow.plan(3, fps=30, seconds=1, beats=beats, music=200)
