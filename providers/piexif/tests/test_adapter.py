@@ -477,6 +477,8 @@ class TestPiexifAdapter(unittest.TestCase):
 
         self.assertEqual(tagged("finance, audit", "\u00a9 2026, Dana"), "finance, audit, \u00a9 2026, Dana")
         self.assertEqual(tagged("finance, audit, \u00a9 2026, Dana", "\u00a9 2026, Dana"), "finance, audit, \u00a9 2026, Dana")
+        known = "finance, \u00a9 2026, Dana, \u00a9 2026, Alex"
+        self.assertEqual(tagged(known, "\u00a9 2026, Dana"), known)
         self.assertEqual(tagged("CC0-1.0", "CC0"), "CC0-1.0, CC0")
         self.assertEqual(tagged("", "CC0"), "CC0")
 
