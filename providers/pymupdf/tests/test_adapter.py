@@ -931,6 +931,21 @@ class PreflightTests(AdapterTestCase):
         self.assertEqual(out["props"]["pages_with_issues"], len(report["pages_with_issues"]))
         return report
 
+    def test_compare_image_dpi_before_rounding_for_display(self):
+        path = os.path.join(self.tmp, "near-limit.pdf")
+        image = io.BytesIO()
+        Image.new("RGB", (300, 300), "blue").save(image, "PNG")
+        with fitz.open() as doc:
+            for width in (72.001, 72, 71.999):
+                page = doc.new_page()
+                page.insert_image(fitz.Rect(0, 0, width, 72), stream=image.getvalue(), keep_proportion=False)
+            doc.save(path)
+        pages = self.report(path, min_dpi=300)["pages"]
+        failures = [(p["page"], issue["dpi"]) for p in pages for issue in p["issues"]
+                    if issue["code"] == "low_image_dpi"]
+        self.assertEqual([number for number, _ in failures], [1])
+        self.assertLess(failures[0][1][0], 300)
+
     def test_print_proof_flags_only_the_wider_sheet_and_reports_each_reason(self):
         path = os.path.join(os.path.dirname(__file__), "fixtures", "preflight.pdf")
         report = self.report(path, min_bleed_mm=3)
