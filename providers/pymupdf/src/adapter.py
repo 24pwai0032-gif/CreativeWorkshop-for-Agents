@@ -2500,6 +2500,8 @@ def main():
                 fix = "use an unlocked PDF with 1 to 8 pages and no layers, and change the setting that the message names"
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
+            if "is password-protected" in str(exc) and fix == "check that the input is a valid PDF":   # it is one
+                fix = "run document.pdf.decrypt with its password, then run this again on the unlocked copy"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
