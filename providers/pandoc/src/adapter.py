@@ -89,15 +89,16 @@ def _csv_rows(text):
     if named:
         text = text[named.end():]
         return read(named[1])
-    tables = [rows for rows in map(read, ";\t,") if len(rows) > 1 and len(rows[0]) > 1]
-    regular = [rows for rows in tables if len({len(row) for row in rows}) == 1]
-    if regular:
-        # A separator inside every quoted field can also yield a rectangular table.
-        # Prefer the parse that consumed the field quotes instead of leaving them in the cells.
-        return min(regular, key=lambda rows: sum(cell.count('"') for row in rows for cell in row))
-    # Rows of other lengths: go by the headings, unless no other row has the character. A comma wins a draw.
-    tables = [rows for rows in reversed(tables) if any(len(row) > 1 for row in rows[1:])]
-    return max(tables, key=lambda rows: len(rows[0]), default=read(","))
+    def score(rows):
+        # A separator inside quoted fields can also yield a rectangular table.
+        # Prefer the parse that consumed the quotes, even for uneven rows.
+        quotes = sum(cell.count('"') for row in rows for cell in row)
+        regular = all(len(row) == len(rows[0]) for row in rows)
+        return -quotes, regular, len(rows[0])
+
+    # Prefer commas on a tie. A heading alone is not evidence of a separator.
+    tables = (rows for rows in map(read, ",;\t") if rows and len(rows[0]) > 1 and any(len(row) > 1 for row in rows[1:]))
+    return max(tables, key=score, default=None) or read(",")
 
 
 def _with_commas(source, folder):

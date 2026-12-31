@@ -432,6 +432,15 @@ class PandocTests(unittest.TestCase):
                 self.assertEqual(self.table(text), [["Name", f"Size{inside} cm"], ["Anna", f"1{inside} 2"]])
         self.assertEqual(self.table('Name,"Size\tcm"\nAnna,"1\t2"\n'), [["Name", "Size cm"], ["Anna", "1 2"]])
 
+    def test_csv_ambiguous_columns_and_uneven_rows(self):
+        for text, rows in (
+            ("id,authors; editors,title\n1,Smith; Jones,Book\n", [["id", "authors; editors", "title"], ["1", "Smith; Jones", "Book"]]),
+            ('Name,"Size; cm"\nAnna,"1; 2",extra\n', [["Name", "Size; cm", ""], ["Anna", "1; 2", "extra"]]),
+            ('Name;"Size, cm"\nAnna;"1, 2"\nTotal\n', [["Name", "Size, cm"], ["Anna", "1, 2"], ["Total", ""]]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.table(text), rows)
+
     def test_csv_separators_inside_the_text_stay(self):
         for text, rows in (
             ("Name,Note\nAnna,tea; milk\nBen,none\n", [["Name", "Note"], ["Anna", "tea; milk"], ["Ben", "none"]]),
