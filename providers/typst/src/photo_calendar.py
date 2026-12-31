@@ -12,6 +12,7 @@ import typst
 
 PAPERS = {"a4": (210, 297), "a3": (297, 420), "a5": (148, 210), "letter": (215.9, 279.4), "square": (210, 210)}
 MOST_BYTES = 400_000_000
+MOST_EVENTS = 3     # on one day, under its number
 # Months, weekdays from Monday on, and the day a week begins with (0 is Monday).
 WORDS = {
     "en": ("January February March April May June July August September October November December", "Mon Tue Wed Thu Fri Sat Sun", 6),
@@ -80,6 +81,10 @@ def _events(text, year, months):
                 occurrence = 28         # keep the original day for the next leap year
             age = f" ({y - born})" if born and len(cells) > 2 and cells[2].lower() == "birthday" and y > born else ""
             found.setdefault((y, m, occurrence), []).append(name + age)
+    for (y, m, day), notes in found.items():
+        if len(notes) > MOST_EVENTS:
+            raise ValueError(f"there are {len(notes)} events on {y}-{m:02d}-{day:02d}, and only {MOST_EVENTS} fit into one day. "
+                             f"Write some of them in one row, such as {notes[-2]} and {notes[-1]}")
     return found
 
 
@@ -144,7 +149,7 @@ def write(photos, events, s, out_dir, undated):
                         continue
                     colour = f"rgb({_quoted(accent)})" if day.weekday() == 6 else "luma(20)"
                     notes = marked.get((day.year, day.month, day.day), [])
-                    lines = "".join(f"#linebreak()#text(size: {6.5 * base:.2f}pt, fill: rgb({_quoted(accent)}), {_quoted(note)})" for note in notes[:3])
+                    lines = "".join(f"#linebreak()#text(size: {6.5 * base:.2f}pt, fill: rgb({_quoted(accent)}), {_quoted(note)})" for note in notes)
                     cells.append(f"box(width: 100%, height: 100%, clip: true, inset: (top: 0.8mm, x: 0.6mm), align(center + top)[#text(size: {15 * base:.2f}pt, fill: {colour}, {_quoted(day.day)}){lines}])")
             columns = "(7mm, " + "1fr, " * 7 + ")" if weeks else "(" + "1fr, " * 7 + ")"
             table = (f"block(width: {rest[0]:.2f}mm, height: {rest[1]:.2f}mm)[#text(size: {22 * base:.2f}pt, weight: \"bold\", {_quoted(names[m - 1] + ' ' + str(y))})\n"

@@ -21,7 +21,8 @@ date,name,kind
 
 - A date without a year returns every year. With `birthday`, the calendar also
   shows how old the person gets.
-- Up to three events fit into one day.
+- Up to three events fit into one day. With more, write some of them in one row,
+  such as `03-31,Dan and Eve`.
 
 Good to know:
 

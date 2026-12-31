@@ -274,6 +274,14 @@ class CalendarTests(unittest.TestCase):
         self.assertIn("does not exist", self.calendar("2027-02-29,x", year=2027)[0])
         self.assertIn("earlier start", self.calendar(year=9998, months=36)[0])
 
+    def test_no_event_is_left_out_of_a_full_day(self):
+        import photo_calendar as p
+        three = "2027-03-31,Ann\n03-31,Bob\n1990-03-31,Cleo,birthday\n"
+        self.assertEqual(p._events(three, 2027, [(2027, 3)]), {(2027, 3, 31): ["Ann", "Bob", "Cleo (37)"]})
+        self.assertEqual(self.calendar(three, year=2027, months=3)[1]["events"], 3)
+        self.assertIn("4 events on 2027-03-31, and only 3 fit into one day", self.calendar(three + "03-31,Dan\n", year=2027, months=3)[0])
+        self.assertEqual(self.calendar(three + "03-31,Dan\n", year=2027, months=2)[1]["events"], 0)    # a month that is not printed
+
     def test_photos_are_taken_in_the_order_of_their_numbers(self):
         import photo_calendar
         folder = tempfile.mkdtemp(dir=self.tmp)
