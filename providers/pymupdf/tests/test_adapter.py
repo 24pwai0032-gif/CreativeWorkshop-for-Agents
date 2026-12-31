@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -1903,6 +1904,38 @@ class ScanCleanupTests(AdapterTestCase):
 
 
 class SpreadTests(AdapterTestCase):
+    def test_bookmarks_title_attachments_and_xml_metadata_are_kept(self):
+        path = os.path.join(self.tmp, "annual.pdf")
+        with fitz.open() as book:
+            for _ in range(3):
+                book.new_page(width=800, height=600).insert_text((50, 50), "spread")
+            book.set_toc([[1, "One", 1], [2, "Three", 3]])
+            book.set_metadata({"title": "My Book"})
+            book.set_xml_metadata('<x:xmpmeta xmlns:x="adobe:ns:meta/">kept-marker</x:xmpmeta>')
+            book.embfile_add("notes", b"hi", filename="fallback.txt", ufilename="R\u00e9sum\u00e9.txt",
+                             desc="my notes")
+            book.save(path)
+
+        def split():
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.split-spreads@1", "settings": {},
+                "inputs": {"document": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            return reply["result"]["outputs"]["document"]["path"]
+
+        first = split()
+        time.sleep(1.1)             # dates made anew would differ
+        with open(first, "rb") as one, open(split(), "rb") as two:
+            self.assertEqual(one.read(), two.read())
+        with fitz.open(path) as source, fitz.open(first) as result:
+            self.assertEqual(result.get_toc(), [[1, "One", 1], [2, "Three", 5]])
+            self.assertEqual(result.metadata["title"], "My Book")
+            self.assertEqual(result.get_xml_metadata(), source.get_xml_metadata())
+            self.assertEqual(result.embfile_names(), source.embfile_names())
+            kept, given = result.embfile_info("notes"), source.embfile_info("notes")
+            del kept["length"], given["length"]         # the stored bytes may be compressed on saving
+            self.assertEqual(kept, given)
+            self.assertEqual(result.embfile_get("notes"), b"hi")
+
     def split(self, rotation=0, **settings):
         path = os.path.join(self.tmp, "book.pdf")
         with fitz.open() as book:
