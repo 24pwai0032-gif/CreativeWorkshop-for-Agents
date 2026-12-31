@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fading and trimming MP3 and AAC recordings that do not store their length work. Before, a fade-out could silence the last seconds or do nothing, and a trim near the end could be refused.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
