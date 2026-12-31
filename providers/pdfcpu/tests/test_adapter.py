@@ -611,6 +611,12 @@ class PdfcpuTests(unittest.TestCase):
         res = self.invoke("document.pdf.extract-pages@1", source, {"pages": "1 2"})
         self.assertIn("error", res)     # never read as page 12
 
+    def test_split_parts_are_not_named_after_a_stored_copy(self):
+        stored = shutil.copy(SAMPLE_PDF, os.path.join(self.tmp, "a1" * 32 + ".pdf"))
+        res = self.invoke("document.pdf.split@1", stored)
+        with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
+            self.assertEqual(archive.namelist(), ["page_1.pdf", "page_2.pdf", "manifest.json"])
+
     def test_split_pages_are_listed_in_page_order(self):
         for span, expected in ((1, [str(n) for n in range(1, 13)]), (5, ["1-5", "6-10", "11-12"])):
             res = self.invoke("document.pdf.split@1", self.pdf(12), {"span": span})
