@@ -732,22 +732,28 @@ def _relabel_merged_bookmarks(pdf, titles):
 def _keep_attachments(path, sources):
     """pdfcpu keeps one attachment for each name, so add the different files it left out."""
     with pikepdf.open(path, allow_overwriting_input=True) as pdf:
-        held = {(name, spec.get_file().read_bytes()) for name, spec in pdf.attachments.items()}
-        taken = {name for name, _ in held}
+        held = {(name, spec.filename, spec.get_file().read_bytes()) for name, spec in pdf.attachments.items()}
+        # A name-tree key can be an opaque identifier, unrelated to the filename.
+        taken = set(pdf.attachments) | {spec.filename for spec in pdf.attachments.values()}
         missing = False
         for source in sources:
             with pikepdf.open(source) as other:
                 for name, spec in other.attachments.items():
-                    data = spec.get_file().read_bytes()
-                    if (name, data) in held:
+                    original = spec.get_file()
+                    data = original.read_bytes()
+                    if (name, spec.filename, data) in held:
                         continue
-                    stem, extension = os.path.splitext(name)
-                    free, number = name, 2
+                    filename = spec.filename or name
+                    stem, extension = os.path.splitext(filename)
+                    free, number = filename, 2
                     while free in taken:
                         free, number = f"{stem} ({number}){extension}", number + 1
+                    params = original.obj.get("/Params", {})
                     pdf.attachments[free] = pikepdf.AttachedFileSpec(
-                        pdf, data, filename=free, description=spec.description, mime_type=spec.get_file().mime_type)
-                    held.add((name, data))
+                        pdf, data, filename=free, description=spec.description, mime_type=original.mime_type,
+                        relationship=spec.relationship, creation_date=str(params.get("/CreationDate", "")),
+                        mod_date=str(params.get("/ModDate", "")))
+                    held.add((name, spec.filename, data))
                     taken.add(free)
                     missing = True
         if missing:

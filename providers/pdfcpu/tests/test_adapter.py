@@ -651,6 +651,38 @@ class PdfcpuTests(unittest.TestCase):
             held = {name: spec.get_file().read_bytes() for name, spec in doc.attachments.items()}
         self.assertEqual(held, {"note.txt": b"first", "note (2).txt": b"second"})
 
+    def test_merge_keeps_the_attachment_filename_and_metadata_when_its_key_is_a_number(self):
+        paths = []
+        for number, data in enumerate((b"first", b"second")):
+            paths.append(os.path.join(self.tmp, f"invoice{number}.pdf"))
+            with pikepdf.open(SAMPLE_PDF) as pdf:
+                pdf.attachments["0001"] = pikepdf.AttachedFileSpec(
+                    pdf, data, filename="invoice.xml", mime_type="application/xml", description="Invoice",
+                    relationship=pikepdf.Name.Data, creation_date="D:20260503142500Z", mod_date="D:20260503142600Z")
+                pdf.save(paths[-1])
+        res = self.invoke("document.pdf.merge@1", paths[0], {"extra_pdfs": paths[1]})
+        with pikepdf.open(res["result"]["outputs"]["document"]["path"]) as pdf:
+            by_name = {spec.filename: spec for spec in pdf.attachments.values()}
+            self.assertEqual(set(by_name), {"invoice.xml", "invoice (2).xml"})
+            copy = by_name["invoice (2).xml"]
+            self.assertEqual(copy.relationship, pikepdf.Name.Data)
+            self.assertEqual(copy.description, "Invoice")
+            self.assertEqual(copy.get_file().mime_type, "application/xml")
+            self.assertEqual(copy.get_file().read_bytes(), b"second")
+            self.assertEqual(copy.get_file().creation_date, by_name["invoice.xml"].get_file().creation_date)
+            self.assertEqual(copy.get_file().mod_date, by_name["invoice.xml"].get_file().mod_date)
+
+    def test_merge_keeps_equal_files_with_distinct_names_under_the_same_key(self):
+        paths = []
+        for name in ("invoice.xml", "receipt.xml"):
+            paths.append(os.path.join(self.tmp, name + ".pdf"))
+            with pikepdf.open(SAMPLE_PDF) as pdf:
+                pdf.attachments["0001"] = pikepdf.AttachedFileSpec(pdf, b"same", filename=name)
+                pdf.save(paths[-1])
+        res = self.invoke("document.pdf.merge@1", paths[0], {"extra_pdfs": paths[1]})
+        with pikepdf.open(res["result"]["outputs"]["document"]["path"]) as pdf:
+            self.assertEqual({s.filename for s in pdf.attachments.values()}, {"invoice.xml", "receipt.xml"})
+
     def test_merge_uses_original_titles_when_paths_are_snapshots(self):
         settings = {"extra_pdfs": SAMPLE_PDF, "_bookmark_titles": ["Résumé", "Appendix A"]}
         res = self.invoke("document.pdf.merge@1", settings=settings)
