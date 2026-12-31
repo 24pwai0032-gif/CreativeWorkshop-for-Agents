@@ -615,7 +615,9 @@ class PdfcpuTests(unittest.TestCase):
         stored = shutil.copy(SAMPLE_PDF, os.path.join(self.tmp, "a1" * 32 + ".pdf"))
         res = self.invoke("document.pdf.split@1", stored)
         with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
-            self.assertEqual(archive.namelist(), ["page_1.pdf", "page_2.pdf", "manifest.json"])
+            names = ["page_1.pdf", "page_2.pdf"]
+            self.assertEqual(archive.namelist(), names + ["manifest.json"])
+            self.assertEqual(json.loads(archive.read("manifest.json"))["files"], names)
 
     def test_split_pages_are_listed_in_page_order(self):
         for span, expected in ((1, [str(n) for n in range(1, 13)]), (5, ["1-5", "6-10", "11-12"])):
@@ -702,6 +704,7 @@ class PdfcpuTests(unittest.TestCase):
         res = self.invoke("document.extract.images@1", stored)
         with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as archive:
             names = [name for name in archive.namelist() if name != "manifest.json"]
+            self.assertEqual(json.loads(archive.read("manifest.json"))["files"], names)
         self.assertEqual(len(names), 1)
         self.assertTrue(names[0].startswith("page_1_"), names)
 
