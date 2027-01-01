@@ -9,6 +9,7 @@
 - Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
 - Moving surround sound to the left or right keeps every speaker. It became stereo before, and could get so loud that it was cut off flat.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
+- Softening sharp s sounds leaves the peaks of 32-bit float recordings above full scale as they are. They were cut off flat before.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Cropping an SVG to its content no longer counts what a `<switch>` leaves out, such as the placeholder that Illustrator puts in the corner.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
