@@ -3513,6 +3513,54 @@ class FFmpegAdapterTests(unittest.TestCase):
                     [FFMPEG, "-v", "error", "-i", back["result"]["outputs"]["audio"]["path"], "-f", "f32le", "-"]))
                 self.assertAlmostEqual(max(again), max(before), delta=max(before) * 0.01)
 
+    def test_tempo_and_pitch_keep_very_short_sounds(self):
+        for samples in (44, 441, 882, 2205, 4400):
+            path = os.path.join(self.tmp, "click.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc=0.5*cos(2*PI*1000*t):s=44100:d=1,atrim=end_sample={samples}", path], check=True)
+            for cap, settings, length in (("audio.edit.tempo@1", {"factor": 0.25}, samples * 4),
+                                          ("audio.edit.tempo@1", {"factor": 4}, samples / 4),
+                                          ("audio.edit.pitch-shift@1", {"semitones": 12}, samples),
+                                          ("audio.edit.pitch-shift@1", {"semitones": -5}, samples)):
+                with self.subTest(samples=samples, cap=cap, **settings):
+                    out = self.invoke(cap, "audio", path, settings)["result"]["outputs"]["audio"]["path"]
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    self.assertAlmostEqual(len(sound), length, delta=1)
+                    self.assertGreater(max(sound), 0.3)
+
+    def test_tempo_and_pitch_keep_a_late_attack_in_short_sounds(self):
+        for rate, samples, late in ((44100, 882, 441), (44100, 882, 0), (44100, 4400, 3000), (16000, 1760, 1200), (48000, 24000, 16000)):
+            path = os.path.join(self.tmp, "late.wav")
+            with wave.open(path, "wb") as f:
+                f.setparams((1, 2, rate, 0, "NONE", ""))
+                f.writeframes(array.array("h", [0] * late + [round(16000 * math.cos(2 * math.pi * 1000 * i / rate))
+                                                             for i in range(samples - late)]).tobytes())
+            for cap, settings, factor in (("audio.edit.tempo@1", {"factor": 4}, 4), ("audio.edit.tempo@1", {"factor": 0.25}, 0.25),
+                                          ("audio.edit.pitch-shift@1", {"semitones": 12}, 1), ("audio.edit.pitch-shift@1", {"semitones": -5}, 1)):
+                with self.subTest(rate=rate, samples=samples, late=late, **settings):
+                    out = self.invoke(cap, "audio", path, settings)["result"]["outputs"]["audio"]["path"]
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    self.assertAlmostEqual(len(sound), samples / factor, delta=1)
+                    self.assertGreater(max(sound), 0.3)
+                    start = next(i for i, value in enumerate(sound) if abs(value) > 0.1)
+                    self.assertAlmostEqual(start / len(sound), late / samples, delta=0.12)
+
+    def test_tempo_and_pitch_give_the_right_length_up_to_ten_seconds(self):
+        for rate, samples in ((16000, 1760), (44100, 9000), (96000, 50000), (8000, 79000)):
+            path = os.path.join(self.tmp, "steady-tone.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"aevalsrc=0.5*cos(2*PI*1000*t):s={rate}:d=10,atrim=end_sample={samples}", path], check=True)
+            for cap, settings, factor in (("audio.edit.tempo@1", {"factor": 0.25}, 0.25), ("audio.edit.tempo@1", {"factor": 1.5}, 1.5),
+                                          ("audio.edit.pitch-shift@1", {"semitones": 12}, 1)):
+                with self.subTest(rate=rate, samples=samples, **settings):
+                    out = self.invoke(cap, "audio", path, settings)["result"]["outputs"]["audio"]["path"]
+                    sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                    self.assertAlmostEqual(len(sound), samples / factor, delta=1)
+                    self.assertGreater(max(sound[-len(sound) // 20:]), 0.3)         # the tone plays to the end
+                    turns = sum(a < 0 <= b for a, b in zip(sound, sound[1:])) * rate / len(sound)
+                    asked = 2000 if "semitones" in settings else 1000
+                    self.assertAlmostEqual(turns, asked, delta=0.05 * asked)
+
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)

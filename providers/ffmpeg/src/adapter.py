@@ -293,6 +293,23 @@ def _atempo_chain(factor):
     return ",".join(parts)
 
 
+def _stretch(inp, factor, before="", same_length=False):
+    """Play `factor` times as fast at the same pitch, after other filters that each end in a comma.
+
+    atempo works in windows of about 50 ms. It starts with one that it leaves as it is, and is some windows short at the
+    end. That does not matter in a long recording. A shorter one gets silence at its end that is cut off again, and smaller
+    windows when it has only a few: atempo takes them from the sample rate, so it is told a lower one.
+    """
+    chain, samples = before + _atempo_chain(factor), _short_samples(inp, 10)
+    if not samples:
+        return chain
+    rate = _probe(inp)["sample_rate"]
+    window = 2 ** int(math.log2(max(16, samples / 8 / max(1, factor) ** 0.5)))
+    if window * 24 < rate:
+        chain = f"{before}asetrate={window * 24},{_atempo_chain(factor)},asetrate={rate}"
+    return f"apad=pad_len={rate},{chain},atrim=end_sample={max(1, samples if same_length else round(samples / factor))}"
+
+
 def _audio_out(path, fmt="wav"):
     info = _probe(path)
     return {"path": path, "format": fmt, "props": {"duration": round(info["duration"], 3),
@@ -738,7 +755,7 @@ def audio_edit_pitch_shift(inp, s, out_dir):
     semi = float(s.get("semitones", 2))
     sr = _probe(inp)["sample_rate"] or 44100
     ratio = 2.0 ** (semi / 12.0)
-    af = f"asetrate={sr * ratio:.2f},aresample={sr},{_atempo_chain(1.0 / ratio)}"
+    af = _stretch(inp, 1.0 / ratio, f"asetrate={sr * ratio:.2f},aresample={sr},", same_length=True)
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
@@ -759,7 +776,8 @@ def audio_edit_remove_silence(inp, s, out_dir):
 
 
 def audio_edit_tempo(inp, s, out_dir):
-    return {"audio": _audio_filter(inp, _atempo_chain(float(s.get("factor", 1.25))), out_dir)}
+    factor = float(s.get("factor", 1.25))
+    return {"audio": _audio_filter(inp, _stretch(inp, factor), out_dir)}
 
 
 def _trim_times(inp, s):
