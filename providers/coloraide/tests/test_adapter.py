@@ -555,6 +555,15 @@ class Adapter(unittest.TestCase):
         self.assertEqual(len(tiles), 30)
         self.assertIn("Navy", [text.text for text in svg.iter("{http://www.w3.org/2000/svg}text")])
 
+    def test_contrast_grid_blends_see_through_text_with_each_background(self):
+        svg, report = self.grid(["#ffffff1a", "#000000"])
+        found = {(pair["text"], pair["background"]): pair for pair in report["pairs"]}
+        faint = found["#ffffff1a", "#000000"]
+        self.assertEqual((faint["ratio"], faint["use"]), (1.2, "none"))
+        self.assertEqual(found["#ffffff1a", "#ffffff"]["ratio"], 1.0)
+        tile = next(group for group in svg.iter("{http://www.w3.org/2000/svg}g") if group.get("id") == "pair-1-2")
+        self.assertEqual((tile[1].get("fill"), tile[0].get("fill")), ("#1a1a1a", "#000000"))
+
     def test_contrast_grid_samples_use_the_right_colours(self):
         svg, _ = self.grid(["#123456", "#fedcba"], add_black_and_white=False)
         legend = [node for node in svg if node.tag.endswith("text") and float(node.get("y")) > 288]
@@ -565,7 +574,7 @@ class Adapter(unittest.TestCase):
 
     def test_contrast_grid_with_doubles_see_through_and_too_many_colours(self):
         _, report = self.grid(["#fff", "#FFFFFF", "#000000", "#00000080"])
-        self.assertEqual([color["hex"] for color in report["colors"]], ["#ffffff", "#000000", "#7f7f7f"])
+        self.assertEqual([color["hex"] for color in report["colors"]], ["#ffffff", "#000000", "#00000080"])
         self.assertIn("2 to 40", self.grid(["#123456"], add_black_and_white=False)[0])
         self.assertIn("this palette has 41", self.grid([f"#0000{n:02x}" for n in range(1, 40)])[0])
         svg, _ = self.grid([{"hex": "#123456", "name": "A <very> long & unusual name for one colour"}])
