@@ -31,17 +31,29 @@ _MD = None
 csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
 
 
+_escape = _CustomMarkdownify.escape
+
+
+def _escape_table_text(self, text, parent_tags):
+    # Markdown removes a backslash before punctuation in prose, but not inside
+    # inline code. The converter calls escape only on ordinary text nodes.
+    text = _escape(self, text, parent_tags)
+    if "|" in text and ("td" in parent_tags or "th" in parent_tags):
+        text = re.sub(r"(?<!\\)(\\+)\|", lambda match: match[1] * 2 + "|", text)
+    return text
+
+
 def _escaping_pipes(cell):
     """A | inside a table cell would end the cell, and markdownify leaves it bare."""
     def convert(self, el, text, parent_tags):
-        # Nested tables are flattened into their outer cell. Escape its contents once,
-        # keeping any literal backslashes immediately before the pipe.
+        # A nested table is flattened into its outer cell. Escape its pipes only once.
         if "|" in text and el.find_parent(["td", "th"]) is None:
-            text = re.sub(r"(\\*)\|", lambda m: m[1] * 2 + r"\|", text)
+            text = text.replace("|", r"\|")
         return cell(self, el, text, parent_tags)
     return convert
 
 
+_CustomMarkdownify.escape = _escape_table_text
 _CustomMarkdownify.convert_td = _escaping_pipes(_CustomMarkdownify.convert_td)
 _CustomMarkdownify.convert_th = _escaping_pipes(_CustomMarkdownify.convert_th)
 

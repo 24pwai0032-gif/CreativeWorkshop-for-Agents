@@ -61,6 +61,17 @@ class TestMarkitdownAdapter(unittest.TestCase):
         self.assertIn(r"a\|b", text)
         self.assertIn(r"c\\\|d", text)
 
+    def test_a_backslash_before_a_pipe_in_code_is_literal(self):
+        path = os.path.join(self.tmp.name, "code.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(r"<table><tr><th>Command</th><th>Text</th></tr>"
+                    r"<tr><td><code>a\|b</code></td><td>c\|d</td></tr>"
+                    r"<tr><td><table><tr><td><code>e\|f</code></td></tr></table></td><td>g|h</td></tr></table>")
+        text = adapter._extract_markdown(path)
+        self.assertIn(r"| `a\\|b` | c\\\|d |", text)
+        self.assertIn(r"`e\\|f`", text)
+        self.assertIn(r"| g\|h |", text)
+
     def test_exports_only_the_selected_sheet(self):
         for sheet, included, excluded in [("", "Banner", "Private"), ("Other", "Private", "Banner"),
                                           ("Other ", "Public", "Private")]:
