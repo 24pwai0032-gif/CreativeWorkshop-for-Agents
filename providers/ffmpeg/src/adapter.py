@@ -293,17 +293,17 @@ def _atempo_chain(factor):
     return ",".join(parts)
 
 
-def _stretch(inp, factor, before="", same_length=False):
+def _stretch(inp, info, factor, before="", same_length=False):
     """Play `factor` times as fast at the same pitch, after other filters that each end in a comma.
 
     atempo works in windows of about 50 ms. It starts with one that it leaves as it is, and is some windows short at the
     end. That does not matter in a long recording. A shorter one gets silence at its end that is cut off again, and smaller
     windows when it has only a few: atempo takes them from the sample rate, so it is told a lower one.
     """
-    chain, samples = before + _atempo_chain(factor), _short_samples(inp, 10)
+    chain, samples = before + _atempo_chain(factor), _short_samples(inp, info, 10)
     if not samples:
         return chain
-    rate = _probe(inp)["sample_rate"]
+    rate = info["sample_rate"]
     window = 2 ** int(math.log2(max(16, samples / 8 / max(1, factor) ** 0.5)))
     if window * 24 < rate:
         chain = f"{before}asetrate={window * 24},{_atempo_chain(factor)},asetrate={rate}"
@@ -343,12 +343,11 @@ def _audio_filter(inp, af, out_dir, name="audio", *, codec=None):
     return _audio_out(out, "wav")
 
 
-def _short_samples(inp, limit):
+def _short_samples(inp, info, limit):
     """How many samples a sound of less than `limit` seconds has, or 0 when it is longer."""
-    info = _probe(inp)
     if info["duration"] > limit:
         return 0
-    samples = len(subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", inp, "-map", "0:a:0", "-t", str(limit + 0.01),
+    samples = len(subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", inp, "-vn", "-t", str(limit + 0.01),
                                            "-ac", "1", "-f", "u8", "-"], stderr=subprocess.PIPE))
     return samples if samples < limit * info["sample_rate"] else 0
 
@@ -753,10 +752,11 @@ def audio_edit_fade(inp, s, out_dir):
 
 def audio_edit_pitch_shift(inp, s, out_dir):
     semi = float(s.get("semitones", 2))
-    sr = _probe(inp)["sample_rate"] or 44100
+    info = _probe(inp, select_audio=True)
+    sr = info["sample_rate"] or 44100
     ratio = 2.0 ** (semi / 12.0)
-    af = _stretch(inp, 1.0 / ratio, f"asetrate={sr * ratio:.2f},aresample={sr},", same_length=True)
-    return {"audio": _audio_filter(inp, af, out_dir)}
+    af = _stretch(inp, info, 1.0 / ratio, f"asetrate={sr * ratio:.2f},aresample={sr},", same_length=True)
+    return {"audio": _audio_filter(inp, af, out_dir, codec=info["wav_codec"])}
 
 
 def audio_edit_remove_silence(inp, s, out_dir):
@@ -777,7 +777,8 @@ def audio_edit_remove_silence(inp, s, out_dir):
 
 def audio_edit_tempo(inp, s, out_dir):
     factor = float(s.get("factor", 1.25))
-    return {"audio": _audio_filter(inp, _stretch(inp, factor), out_dir)}
+    info = _probe(inp, select_audio=True)
+    return {"audio": _audio_filter(inp, _stretch(inp, info, factor), out_dir, codec=info["wav_codec"])}
 
 
 def _trim_times(inp, s):
@@ -957,16 +958,18 @@ def audio_master_normalize(inp, s, out_dir):
     tp = float(s.get("true_peak_db", -1.5))
     lra = float(s.get("lra", 11.0))
     # loudnorm resamples to 192 kHz internally, so put the input rate back.
-    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={_probe(inp)['sample_rate']}"
-    samples = _short_samples(inp, 0.4)
+    info = _probe(inp, select_audio=True)
+    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={info['sample_rate']}"
+    samples = _short_samples(inp, info, 0.4)
     if samples:
         # Loudness is measured over 0.4 seconds. Repeat a shorter sound for a second, only to measure it, and turn the
         # sound itself up or down. Its highest peak is measured without repeats, which can add a jump where they meet.
         level = _loudnorm(inp, f"aloop=loop=-1:size={samples},atrim=duration=1,")["input_i"]
         peak = _loudnorm(inp, "apad=pad_dur=1,")["input_tp"]
-        gain = min(target - float(level), tp - float(peak))
-        af = f"volume={gain if math.isfinite(gain) else 0:.4f}dB:precision=double"
-    return {"audio": _audio_filter(inp, af, out_dir)}
+        # Below the loudness gate there is no measured level. Raising the noise floor to the peak limit is audible.
+        gain = min(target - float(level), tp - float(peak)) if math.isfinite(float(level)) else 0
+        af = f"volume={gain:.4f}dB:precision=double"
+    return {"audio": _audio_filter(inp, af, out_dir, codec=info["wav_codec"])}
 
 
 def _pan_surround(layout, pan):
@@ -3215,19 +3218,25 @@ def _cut_parts(inp, seconds, codec, quality, stage, fmt):
     """Cut a recording into files of so many seconds. FFmpeg's own splitter cuts only between frames, and when it cuts
     straight to MP3 or FLAC, parts can start with a gap or have no length. Decode once, then cut at the exact samples."""
     whole = os.path.join(stage, "whole.wav")
-    _run(["-i", inp, "-vn", "-map_metadata", "-1", "-c:a", _probe(inp)["wav_codec"], "-rf64", "auto", whole])
+    wav = _probe(inp, select_audio=True)["wav_codec"]
+    if fmt == "wav":
+        codec = wav
+    _run(["-i", inp, "-vn", "-map_metadata", "-1", "-c:a", wav, "-rf64", "auto", whole])
     with open(whole, "rb") as file:
         sound = bleeps.Wav(file, None)
-    rate, total = sound.rate, (os.path.getsize(whole) - sound.start) // sound.block
+    rate, total = sound.rate, sound.frames
     cuts = [0]
     while cuts[-1] < total:
         cuts.append(min(total, round(len(cuts) * seconds * rate)))
     parts = list(enumerate(zip(cuts, cuts[1:])))
     for at in range(0, len(parts), 50):  # many parts a run, within the command line limit of Windows
         batch = parts[at:at + 50]
+        # Read the tags from the original once per batch. The temporary WAV cannot represent all of them.
         _run([arg for _, (start, _) in batch for arg in ("-ss", f"{start / rate:.6f}", "-i", "whole.wav")] +
+             ["-i", os.path.abspath(inp)] +
              [arg for i, (number, (start, end)) in enumerate(batch) for arg in (
-                 "-map", str(i), "-af", f"atrim=end_sample={end - start}", "-c:a", codec, *quality, f"part_{number:04d}.{fmt}")],
+                 "-map", str(i), "-map_metadata", str(len(batch)), "-map_chapters", "-1",
+                 "-af", f"atrim=end_sample={end - start}", "-c:a", codec, *quality, f"part_{number:04d}.{fmt}")],
              cwd=stage)
     os.remove(whole)
 

@@ -1427,6 +1427,22 @@ class FFmpegAdapterTests(unittest.TestCase):
                                                     "-af", f"pan=mono|c0=c{count-1}", "-f", "u8", "-"])
                     self.assertGreater(max(rear) - min(rear), 30)
 
+    def test_split_keeps_the_recording_title_and_artist(self):
+        song = os.path.join(self.tmp, "tagged.mp3")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1",
+                        "-metadata", "title=Afternoon", "-metadata", "artist=River", song], check=True)
+        for fmt in ("mp3", "flac", "wav"):
+            result = self.invoke("audio.edit.split@1", "audio", song, {"format": fmt, "segment_seconds": 0.5})
+            with zipfile.ZipFile(result["result"]["outputs"]["archive"]["path"]) as zf:
+                parts = [name for name in zf.namelist() if name.endswith("." + fmt)]
+                self.assertEqual(len(parts), 2)
+                for name in parts:
+                    with self.subTest(part=name):
+                        path = zf.extract(name, path=self.tmp)
+                        tags = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "ffmetadata", "-"])
+                        self.assertIn(b"title=afternoon", tags.lower())
+                        self.assertIn(b"artist=river", tags.lower())
+
     def test_split_flac_parts_start_at_zero_and_know_their_length(self):
         tone = os.path.join(self.tmp, "to-split.wav")
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=r=44100:d=14", "-c:a", "pcm_s24le", tone], check=True)
@@ -3560,6 +3576,34 @@ class FFmpegAdapterTests(unittest.TestCase):
                     turns = sum(a < 0 <= b for a, b in zip(sound, sound[1:])) * rate / len(sound)
                     asked = 2000 if "semitones" in settings else 1000
                     self.assertAlmostEqual(turns, asked, delta=0.05 * asked)
+
+    def test_normalize_does_not_amplify_unmeasurably_quiet_noise(self):
+        noise = os.path.join(self.tmp, "quiet.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "aevalsrc=sin(2*PI*1000*t)/32768:s=44100:d=0.2", noise], check=True)
+        result = self.invoke("audio.master.normalize@1", "audio", noise)
+        path = result["result"]["outputs"]["audio"]["path"]
+        made = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "s16le", "-"])
+        original = subprocess.check_output([FFMPEG, "-v", "error", "-i", noise, "-f", "s16le", "-"])
+        self.assertEqual(len(made), 8820 * 2)
+        self.assertTrue(any(original))
+        self.assertTrue(made == original, "a signal below the loudness gate must not be raised to peak level")
+
+    def test_short_edits_follow_the_selected_track(self):
+        source = os.path.join(self.tmp, "two.mka")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=r=16000:d=0.1",
+                        "-f", "lavfi", "-i", "sine=r=48000:d=0.2", "-map", "0:a", "-map", "1:a",
+                        "-disposition:a:0", "0", "-disposition:a:1", "default",
+                        "-c:a:0", "pcm_s16le", "-c:a:1", "pcm_s24le", source], check=True)
+        for cap, params, count in (("audio.edit.tempo", {"factor": 2}, 4800),
+                                   ("audio.edit.pitch-shift", {"semitones": 3}, 9600),
+                                   ("audio.master.normalize", {}, 9600)):
+            with self.subTest(capability=cap):
+                result = self.invoke(cap + "@1", "audio", source, params)
+                output = result["result"]["outputs"]["audio"]["path"]
+                self.assertIn(b"pcm_s24le", subprocess.run([FFMPEG, "-i", output], capture_output=True).stderr)
+                samples = subprocess.check_output([FFMPEG, "-v", "error", "-i", output, "-ar", "48000", "-f", "s16le", "-"])
+                self.assertEqual(len(samples), count * 2)
 
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
