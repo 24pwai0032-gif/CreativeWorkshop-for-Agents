@@ -114,6 +114,28 @@ class ShatterTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="{piece} #1 ")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
+    def test_mirrored_texture_tiles_fold_in_both_directions(self):
+        import bpy
+        import shatter
+
+        mesh = bpy.data.meshes.new("triangle")
+        self.addCleanup(bpy.data.meshes.remove, mesh)
+        mesh.from_pydata([(0, 0, 0), (0, 1, 0), (1, 1, 0)], [], [(0, 1, 2)])
+        layer = mesh.uv_layers.new()
+        material = bpy.data.materials.new("sample")
+        self.addCleanup(bpy.data.materials.remove, material)
+        material.use_nodes = True
+        texture = material.node_tree.nodes.new("ShaderNodeTexImage")
+        for mode, uv, expected in (("MIRROR", (1.25, -0.25), (0.75, 0.25)),
+                                   ("MIRROR", (-2.5, 2.75), (0.5, 0.75)),
+                                   ("MIRROR", (1, -2), (1, 0)),
+                                   ("REPEAT", (1.25, -0.25), (0.25, 0.75)),
+                                   ("EXTEND", (1.25, -0.25), (1, 0))):
+            texture.extension = mode
+            for corner in layer.data:
+                corner.uv = uv
+            np.testing.assert_allclose(shatter._places(texture, mesh, [0]), [expected])
+
     def obj(self, *parts, name="model.obj", colours=None):
         """A model where no two triangles share a corner, each part in its own colour if there are any."""
         path = os.path.join(self.tmp, name)

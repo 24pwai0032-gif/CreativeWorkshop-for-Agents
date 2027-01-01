@@ -769,6 +769,8 @@ def _places(node, broken, here):
         turn = mathutils.Euler(move["Rotation"].default_value).to_matrix()
         places = places * move["Scale"].default_value[:2] @ np.array(turn)[:2, :2].T + move["Location"].default_value[:2]
     places = np.nan_to_num(places)
+    if node.extension == "MIRROR":
+        return 1 - np.abs(places % 2 - 1)
     return places % 1 if node.extension == "REPEAT" else places.clip(0, 1)
 
 
