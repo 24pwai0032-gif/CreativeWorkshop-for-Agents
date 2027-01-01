@@ -7,9 +7,9 @@ import os
 import unicodedata
 import zipfile
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from image_inputs import _open, _sized_font, _text_font, _to_8bit
+from image_inputs import _open, _text_font, _to_8bit
 
 
 _BRAND_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
@@ -110,12 +110,12 @@ def _brand_clean_text(text):
     cleaned = " ".join(unicodedata.normalize("NFC", str(text)).split())
     if len(cleaned) > 4096:
         raise ValueError("Shorten this text to 4096 characters or fewer")
-    _text_font(16, cleaned)
+    _text_font(16, cleaned)     # refuses what no font here can draw
     return cleaned
 
 
 def _brand_font(size):
-    return _sized_font(max(8, int(round(size))))
+    return ImageFont.load_default(size=max(8, int(round(size))))
 
 
 def _brand_wrap(text, font, max_width):
@@ -139,8 +139,9 @@ def _brand_fit_text(text, max_width, max_lines, start_size, min_size=14):
     clean = _brand_clean_text(text)
     if not clean:
         return (_brand_font(start_size), [])
+    font = _text_font(start_size, clean)
     for size in range(start_size, min_size - 1, -2):
-        font = _brand_font(size)
+        font = font.font_variant(size=size)
         lines = _brand_wrap(clean, font, max_width)
         if len(lines) <= max_lines and all(font.getlength(ln) <= max_width + 2 for ln in lines):
             return (font, lines)

@@ -1,24 +1,14 @@
-"""Image loading, bit depth and text-font checks shared by the Pillow tools."""
+"""Image loading, bit depth and built-in font checks shared by the Pillow tools."""
 import math
 import os
 import sys
+import unicodedata
 from array import array
 from contextlib import contextmanager
 
 from PIL import ExifTags, Image, ImageFont
 
-# The font for drawn text, shipped with the provider (see machine.yaml). It covers
-# Latin letters with accents, currency signs and common punctuation, which the
-# built-in font lacks. The built-in font stands in only if the file is not present.
-_FONT_FILE = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "Poppins-Medium.ttf")
-
-
-def _sized_font(size):
-    """The text font at this size, or the built-in font when the file is not present."""
-    try:
-        return ImageFont.truetype(_FONT_FILE, size)
-    except OSError:
-        return ImageFont.load_default(size=size)
+NOTO_SANS = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "NotoSans.ttf")
 
 
 def _resolution(image):
@@ -146,17 +136,24 @@ def _to_8bit(image):
     return image
 
 
-def _text_font(size, text):
-    """The text font at this size, once it is known to draw the whole text: it shows a crossed box for what it lacks."""
-    font = _sized_font(size)
-
+def _missing(font, text):
+    """The characters that this font lacks. Pillow draws a crossed box for them."""
     def drawn(char):
         mask = font.getmask(char)
         return mask.size, bytes(mask)
 
     box = drawn("\uffff")
-    missing = "".join(c for c in dict.fromkeys(text) if c != "\n" and drawn(c) == box)
-    if missing:
-        raise ValueError(f"the font cannot draw these characters: {missing[:20]!r}. "
-                         "Use letters, digits, punctuation and common symbols")
+    return [c for c in dict.fromkeys(text) if c != "\n" and drawn(c) == box]
+
+
+def _text_font(size, text):
+    """Pillow's own font, or Noto Sans for text with a letter that it lacks, such as an accent."""
+    font = ImageFont.load_default(size=size)
+    if _missing(font, text):
+        font = ImageFont.truetype(NOTO_SANS, size)
+        # It has Hindi letters too, but Pillow cannot join them here.
+        missing = _missing(font, text) + [c for c in dict.fromkeys(text) if "DEVANAGARI" in unicodedata.name(c, "")]
+        if missing:
+            raise ValueError(f"the built-in fonts cannot draw these characters: {''.join(missing)[:20]!r}. "
+                             "Use Latin, Greek or Cyrillic letters, digits and basic punctuation")
     return font
