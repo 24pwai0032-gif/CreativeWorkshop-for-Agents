@@ -17,6 +17,7 @@ import papersheets  # noqa: E402
 import hollow  # noqa: E402
 import relief  # noqa: E402
 import slices  # noqa: E402
+import voxelize  # noqa: E402
 
 PROVIDER = "trimesh"
 
@@ -239,8 +240,6 @@ def mesh_repair(inp, s, out_dir):
 def mesh_transform(inp, s, out_dir):
     fmt = s.get("format", "glb")
     mesh = _load_mesh(inp)
-    if s.get("center", True):
-        mesh.apply_translation(-mesh.bounding_box.centroid)
     scale = float(s.get("scale", 1.0))
     if scale != 1.0:
         mesh.apply_scale(scale)
@@ -249,6 +248,8 @@ def mesh_transform(inp, s, out_dir):
         if deg != 0:
             mat = trimesh.transformations.rotation_matrix(math.radians(deg), vec)
             mesh.apply_transform(mat)
+    if s.get("center", True):
+        mesh.apply_translation(-mesh.bounding_box.centroid)
     if s.get("floor", False):
         min_y = float(mesh.bounds[0][1])
         mesh.apply_translation([0.0, -min_y, 0.0])
@@ -606,6 +607,14 @@ def image_convert_relief(inp, s, out_dir):
     return made
 
 
+def mesh_voxelize(inp, s, out_dir):
+    mesh = _load_mesh(inp)
+    result, props = voxelize.voxelize_mesh(mesh, s)
+    made = _export_mesh(result, out_dir, str(s.get("format", "glb")))
+    made["mesh"]["props"].update(props)
+    return made
+
+
 def mesh_split_parts(inp, s, out_dir):
     mesh = _load_mesh(inp)
     out = os.path.join(out_dir, "parts.zip")
@@ -633,6 +642,7 @@ HANDLERS = {
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.split-parts": mesh_split_parts,
     "3d.mesh.transform": mesh_transform,
+    "3d.mesh.voxelize": mesh_voxelize,
     "image.convert.relief": image_convert_relief,
 }
 
