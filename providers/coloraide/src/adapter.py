@@ -679,23 +679,23 @@ def _grade(ratio):
 
 def accessibility_contrast_grid(params):
     """Every colour as text on every other one, as a table to look at and as data."""
-    names, colors, originals = [], [], []
+    names, colors = [], []
     for color, item in _load_palette(params["inputs"]["palette"]["path"]):
-        alpha = color.alpha(nans=False)
+        alpha = round(color.alpha(nans=False) * 255)
         code = _hex(_rgb8(_to_srgb(color)))
-        if alpha < 1:
-            code += f"{round(alpha * 255):02x}"
+        if alpha < 255:
+            code += f"{alpha:02x}"
         if code not in colors:              # the same colour twice would only repeat a row
             colors.append(code)
-            originals.append(color)
             names.append(str((item or {}).get("name") or "").strip())
     for code in ("#ffffff", "#000000") if params["settings"].get("add_black_and_white", True) else ():
         if code not in colors:
             colors.append(code)
-            originals.append(Color(code))
             names.append({"#ffffff": "White", "#000000": "Black"}[code])
     if not 2 <= len(colors) <= 40:
         raise ValueError(f"a grid needs 2 to 40 different colours, and this palette has {len(colors)}")
+    # Use the same eight-bit values for deduplication, blending and the report.
+    originals = [Color(code) for code in colors]
     # A see-through colour has no contrast of its own: as a background it is shown on the page's white,
     # and as text it is blended with whichever background it sits on.
     values = [Color.layer([color, "white"]) if color.alpha(nans=False) < 1 else color for color in originals]

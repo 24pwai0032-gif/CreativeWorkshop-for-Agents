@@ -564,6 +564,18 @@ class Adapter(unittest.TestCase):
         tile = next(group for group in svg.iter("{http://www.w3.org/2000/svg}g") if group.get("id") == "pair-1-2")
         self.assertEqual((tile[1].get("fill"), tile[0].get("fill")), ("#1a1a1a", "#000000"))
 
+    def test_contrast_verdict_does_not_depend_on_which_duplicate_came_first(self):
+        # Both swatches round to the same eight-bit alpha. Using the original
+        # fraction for blending would put the two scores on opposite sides of 4.5.
+        fractional = {"hex": "#000000", "alpha": 136.5 / 255}
+        for palette in ([fractional, "#00000088"], ["#00000088", fractional]):
+            with self.subTest(palette=palette):
+                _, report = self.grid(palette + [{"hex": "#000000", "alpha": 0.999}, "#000000"])
+                pair = next(p for p in report["pairs"]
+                            if p["text"] == "#00000088" and p["background"] == "#ffffff")
+                self.assertEqual((pair["ratio"], pair["use"]), (4.47, "large-text"))
+                self.assertEqual([color["hex"] for color in report["colors"]], ["#00000088", "#000000", "#ffffff"])
+
     def test_contrast_grid_grades_the_rounded_colours_drawn_in_the_tile(self):
         svg, report = self.grid(["#444444ba", "#777777"])
         pairs = {(pair["text"], pair["background"]): pair for pair in report["pairs"]}
