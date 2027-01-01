@@ -5,6 +5,7 @@
 import array
 import cmath
 import filecmp
+import io
 import json
 import math
 import os
@@ -292,6 +293,36 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(path[0][1], 150, delta=1)
 
 
+class LongRecording(io.RawIOBase):
+    """A 48 kHz stereo 24-bit WAV of any length that takes no room: silence, then the samples in `tail`.
+
+    Its header is what FFmpeg leaves when a file grows beyond 4 GiB, where the real size does not fit.
+    """
+    head = (b"RIFF\xff\xff\xff\xffWAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 48000, 288000, 6, 24)
+            + b"data\xff\xff\xff\xff")
+
+    def __init__(self, frames, tail=b"", missing=0):
+        self.size, self.tail, self.at = len(self.head) + frames * 6, tail, 0
+        self.end = self.size - missing
+
+    def seek(self, offset, whence=0):
+        self.at = offset + (0, self.at, self.size)[whence]
+        return self.at
+
+    def tell(self):
+        return self.at
+
+    def read(self, count=-1):
+        first, last = self.at, max(self.at, min(self.end, self.at + count))
+        data = bytearray(last - first)
+        for at, part in ((0, self.head), (self.size - len(self.tail), self.tail)):
+            low, high = max(first, at), min(last, at + len(part))
+            if low < high:
+                data[low - first:high - first] = part[low - at:high - at]
+        self.at = last
+        return bytes(data)
+
+
 class FFmpegAdapterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -392,6 +423,66 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertAlmostEqual(adapter._probe(path)["duration"], take["end"] - take["start"], delta=0.011)
                     first, last = (round(take[at] * 44100) * 8 * count for at in ("start", "end"))
                     self.assertEqual(read(path), samples[first:last])
+
+    FIVE_HOURS = 5 * 3600 * 48000
+
+    def split_long(self, gaps, **options):
+        """Split a five-hour recording that is not on the disk. Returns the folder and the result."""
+        folder, real = tempfile.mkdtemp(dir=self.tmp), open
+
+        def pretend(path, *args, **kwargs):
+            return LongRecording(self.FIVE_HOURS, **options) if str(path).endswith("recording.wav") else real(path, *args, **kwargs)
+
+        def silences(_source, _settings, work):
+            path = os.path.join(work, "silences.json")
+            with real(path, "w", encoding="utf-8") as f:
+                json.dump({"silences": [{"start": a, "end": b} for a, b in gaps]}, f)
+            return {"silences": {"path": path}}
+
+        with patch.object(adapter, "_run"), patch.object(adapter, "_probe", return_value={"wav_codec": "pcm_s24le"}), \
+                patch.object(adapter, "audio_analyze_silence", silences), patch.object(adapter, "open", pretend, create=True):
+            try:
+                return folder, adapter.audio_edit_split_pauses("long.wav", {"padding": 0}, folder)["archive"]["path"]
+            except Exception as exc:
+                return folder, exc
+
+    def test_wav_reader_knows_the_length_beyond_4_gib(self):
+        wav = adapter.bleeps.Wav(LongRecording(self.FIVE_HOURS, tail=b"abcdef"), "pcm_s24le")
+        self.assertEqual(wav.frames, self.FIVE_HOURS)
+        self.assertEqual(wav.span(17999, 18000), (self.FIVE_HOURS - 48000, self.FIVE_HOURS))
+        self.assertEqual(wav.read(self.FIVE_HOURS - 1, 1), b"abcdef")
+        with self.assertRaisesRegex(ValueError, "ended"):
+            wav.read(self.FIVE_HOURS - 1, 2)
+        # The size in the header counts everything after its first 8 bytes and is at most 0xFFFFFFFF.
+        most = (0xFFFFFFFF - 36) // 6
+        self.assertEqual(struct.unpack_from("<I", wav.header(most), 4)[0], 36 + most * 6)
+        self.assertFalse(wav.fits(most + 1))
+        with self.assertRaisesRegex(ValueError, "4 GB"):
+            wav.header(most + 1)
+
+    def test_split_pauses_keeps_the_end_of_a_recording_beyond_4_gib(self):
+        tail = bytes(range(1, 241)) * 1200          # the last second
+        _, made = self.split_long([(1, 17999)], tail=tail)
+        with zipfile.ZipFile(made) as z:
+            self.assertEqual([(t["start"], t["end"]) for t in json.loads(z.read("manifest.json"))["takes"]], [(0, 1), (17999, 18000)])
+            data = z.read("take-0002.wav")
+        with wave.open(io.BytesIO(data)) as take:
+            self.assertEqual(take.getnframes(), 48000)
+            self.assertEqual(take.readframes(48000), tail)
+
+    def test_split_pauses_refuses_a_take_beyond_4_gib_before_writing(self):
+        with patch.object(adapter.bleeps.Wav, "read", side_effect=AssertionError("a take was written")):
+            folder, error = self.split_long([(1, 2)])
+        self.assertIsInstance(error, adapter.Stop)
+        self.assertEqual(error.code, "audio.take-too-long")
+        self.assertRegex(str(error), "from 0:00:02 to 5:00:00 .* 4 GB")
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_split_pauses_stops_when_the_recording_is_cut_short(self):
+        folder, error = self.split_long([(1, 17999)], missing=600)
+        self.assertIsInstance(error, ValueError)
+        self.assertRegex(str(error), "ended")
+        self.assertEqual(os.listdir(folder), [])
 
     def test_split_pauses_no_long_gap_or_overlapping_handles(self):
         for settings, count in [({}, 1), ({"min_duration": 0.3, "padding": 2}, 2)]:

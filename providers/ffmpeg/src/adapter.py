@@ -3095,21 +3095,28 @@ def audio_edit_split_pauses(inp, s, out_dir):
         with open(source, "rb") as file:
             audio = bleeps.Wav(file, codec)
             rate, total = audio.rate, audio.frames
-            first = 0
+            first, parts = 0, []
             for gap in gaps + [{"start": total / rate, "end": total / rate}]:
                 start = min(total, max(first, round(gap["start"] * rate)))
                 end = min(total, max(start, round(gap["end"] * rate)))
                 pad = min(round(padding * rate), (end - start) // 2)
                 if start > first:
-                    stop = start + pad
-                    name = f"take-{len(takes) + 1:04d}.wav"
-                    with open(os.path.join(stage, name), "wb") as clip:
-                        clip.write(audio.header(stop - first))
-                        for at in range(first, stop, 65536):
-                            clip.write(audio.read(at, min(65536, stop - at)))
-                        clip.write(bytes((stop - first) * audio.block % 2))
-                    takes.append({"file": name, "start": first / rate, "end": stop / rate})
+                    parts.append((first, start + pad))
                 first = end if end == total else end - pad
+            for first, stop in parts:
+                if not audio.fits(stop - first):
+                    begin, finish = (f"{int(at // 3600)}:{int(at // 60 % 60):02d}:{int(at % 60):02d}" for at in (first / rate, stop / rate))
+                    raise Stop("audio.take-too-long", f"the take from {begin} to {finish} is too long for a WAV file, which holds 4 GB at most",
+                               "split at more pauses with a lower min_duration or a higher threshold_db, or cut the recording "
+                               "into shorter ones with audio.edit.trim first")
+            for first, stop in parts:
+                name = f"take-{len(takes) + 1:04d}.wav"
+                with open(os.path.join(stage, name), "wb") as clip:
+                    clip.write(audio.header(stop - first))
+                    for at in range(first, stop, 65536):
+                        clip.write(audio.read(at, min(65536, stop - at)))
+                    clip.write(bytes((stop - first) * audio.block % 2))
+                takes.append({"file": name, "start": first / rate, "end": stop / rate})
         if not takes:
             raise ValueError("no takes found, try a lower silence threshold")
         _pack_zip(stage, out, {"takes": takes})
