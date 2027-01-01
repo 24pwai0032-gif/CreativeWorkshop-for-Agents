@@ -2141,8 +2141,9 @@ def pdf_remove_blank_pages(inp, s, out_dir):
             raise ValueError("needs a PDF with at least one page")
         empty = []
         for page in doc:
-            # A note or a form field is content, also when nothing is drawn yet.
-            if next(page.annots() or (), None) or next(page.widgets() or (), None):
+            # Include notes, widgets and links even when the viewer cannot
+            # resolve their action (for example, a named Print command).
+            if page.annot_xrefs():
                 continue
             if _ink(page) <= least if least else _untouched(page):
                 empty.append(page.number)
