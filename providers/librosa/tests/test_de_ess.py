@@ -79,6 +79,17 @@ class DeEssTests(unittest.TestCase):
         self.assertEqual(props["sounds_softened"], 0)
         np.testing.assert_allclose(made, loud, atol=1e-6)
 
+    def test_peaks_stay_float_after_softening_a_stereo_voice(self):
+        loud = (self.voice + hiss(self.level)) * (1.8 / np.abs(self.voice).max())
+        source = np.column_stack((loud, loud / 2))
+        made, props = self.soften(source)
+        self.assertEqual(props["sounds_softened"], len(HISSES))
+        path = os.path.join(self.folder, "softened.wav")
+        self.assertEqual(soundfile.info(path).subtype, "FLOAT")
+        np.testing.assert_allclose(made[:RATE // 2], source[:RATE // 2], atol=1e-6)
+        self.soften(self.voice / np.abs(self.voice).max())
+        self.assertEqual(soundfile.info(path).subtype, "PCM_24")
+
     def test_float_output_does_not_record_the_time_of_export(self):
         loud = self.voice * (1.5 / np.abs(self.voice).max())
 

@@ -167,11 +167,19 @@ def _fullest_wav(infos):
     return "pcm_f64le" if {"pcm_s32le", "pcm_f32le"} <= codecs else max(codecs, key=WAV_CODECS.index)
 
 
-def _probe(path, *, exclude_cover_art=False):
+def _probe(path, *, exclude_cover_art=False, select_audio=False):
     """Extract duration, resolution, sample rate, and stream presence via `ffmpeg -i`."""
-    proc = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True,
+    # The default audio stream can be a later track with a different depth, rate and speaker layout.
+    selection = ["-vn", "-frames:a", "1", "-f", "null", "-"] if select_audio else []
+    proc = subprocess.run([FFMPEG, "-hide_banner", "-i", path, *selection], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     text = proc.stderr or ""
+    stream = r"\d+:\d+"
+    if select_audio:
+        text, _, mapping = text.partition("\nStream mapping:")
+        chosen = re.search(r"Stream #(\d+:\d+) -> #0:0", mapping)
+        if chosen:
+            stream = chosen[1]
     if exclude_cover_art:
         text = "\n".join(line for line in text.splitlines() if "(attached pic)" not in line)
     info = {"duration": 0.0, "width": 0, "height": 0, "sample_rate": 44100, "has_video": False, "has_audio": False,
@@ -211,7 +219,7 @@ def _probe(path, *, exclude_cover_art=False):
         if turned and round(abs(float(turned.group(1)))) % 180 == 90:     # a phone held upright
             info["width"], info["height"] = info["height"], info["width"]
             info["pixel_aspect"] = 1 / info["pixel_aspect"]
-    am = re.search(r"Stream #\d+:\d+[^:]*: Audio:.*?,\s*(\d+)\s*Hz", text)
+    am = re.search(rf"Stream #{stream}[^:\n]*: Audio:.*?,\s*(\d+)\s*Hz", text)
     if am:
         info["has_audio"] = True
         info["sample_rate"] = int(am.group(1))
@@ -312,9 +320,9 @@ def _video_out(path, fmt="mp4"):
                                                    "has_audio": info["has_audio"], "format": fmt}}
 
 
-def _audio_filter(inp, af, out_dir, name="audio"):
+def _audio_filter(inp, af, out_dir, name="audio", *, codec=None):
     out = os.path.join(out_dir, f"{name}.wav")
-    _run(["-i", inp, "-vn", "-af", af, "-c:a", _probe(inp)["wav_codec"], out])
+    _run(["-i", inp, "-vn", "-af", af, "-c:a", codec or _probe(inp)["wav_codec"], out])
     return _audio_out(out, "wav")
 
 
@@ -773,11 +781,17 @@ def audio_effects_distort(inp, s, out_dir):
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
+def _limit_peaks(codec):
+    """A floating-point WAV can store values above full scale without clipping."""
+    return "" if codec.startswith("pcm_f") else ",alimiter=limit=1:level=0:latency=1"
+
+
 def _repeats(inp, af, out_dir):
     """Lay copies of a sound over itself without cutting off the peaks. aecho does that above full scale even in
     floating point, so it works on a quiet copy. Whole numbers cannot store more than full scale either."""
-    limit = "" if _probe(inp)["wav_codec"].startswith("pcm_f") else ",alimiter=limit=1:level=0:latency=1"
-    return _audio_filter(inp, f"volume={1 / 64}:precision=double,{af},volume=64:precision=double{limit}", out_dir)
+    codec = _probe(inp, select_audio=True)["wav_codec"]
+    return _audio_filter(inp, f"volume={1 / 64}:precision=double,{af},volume=64:precision=double{_limit_peaks(codec)}",
+                         out_dir, codec=codec)
 
 
 def audio_effects_echo(inp, s, out_dir):
@@ -841,12 +855,8 @@ def _ogg_rate(inp, codec):
     """The bundled Vorbis encoder accepts rates through 50 kHz. Resample only higher rates."""
     if codec != "libvorbis":
         return []
-    # FFmpeg may choose a later track. Decode one frame with the same stream selection.
-    probe = subprocess.run([FFMPEG, "-hide_banner", "-i", inp, "-vn", "-frames:a", "1", "-f", "null", "-"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace")
-    output = probe.stderr.partition("\nOutput #0, null,")[2]
-    rate = re.search(r"Stream #0:0[^:]*: Audio:.*?,\s*(\d+) Hz", output)
-    return ["-ar", "48000"] if rate and int(rate[1]) > 50000 else []
+    rate = _probe(inp, select_audio=True)["sample_rate"]
+    return ["-ar", "48000"] if rate > 50000 else []
 
 
 def _encode_lossy(args, codec, bitrate, out, after=()):
@@ -938,14 +948,14 @@ def audio_mix_volume(inp, s, out_dir):
     gain = float(s.get("gain_db", 3.0))
     pan = float(s.get("pan", 0.0))
     parts = [f"volume={gain}dB:precision=double"]
+    info = _probe(inp, select_audio=True)
     if pan != 0.0:
-        info = _probe(inp)
         if info["channels"] == 1:
             # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides start as loud as it is.
             parts.append("pan=stereo|c0=c0|c1=c0")
         # stereotools would mix surround sound down to stereo
         parts.append(_pan_surround(info["channel_layout"], pan) if info["channels"] > 2 else f"stereotools=balance_out={pan:.3f}")
-    return {"audio": _audio_filter(inp, ",".join(parts), out_dir)}
+    return {"audio": _audio_filter(inp, ",".join(parts), out_dir, codec=info["wav_codec"])}
 
 
 def audio_restore_declick(inp, s, out_dir):
@@ -4808,7 +4818,7 @@ def audio_mix_tracks(inp, s, out_dir):
         labels.append(f"[a{idx}]")
     wav = _fullest_wav(infos)
     # Loud tracks add up to more than whole numbers can store, and the peaks would be cut off flat. Floats can store it.
-    limit = "" if wav.startswith("pcm_f") else ",alimiter=limit=1:level=0:latency=1"
+    limit = _limit_peaks(wav)
     filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0{limit}[aout]")
     out = os.path.join(out_dir, "mixed.wav")
     args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", wav, out]

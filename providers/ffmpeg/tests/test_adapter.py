@@ -3358,6 +3358,19 @@ class FFmpegAdapterTests(unittest.TestCase):
                     for side, level in enumerate(expected):
                         self.assertAlmostEqual(max(map(abs, samples[side::2])), level, delta=0.002)
 
+    def test_panning_follows_the_selected_track_layout_and_depth(self):
+        path = os.path.join(self.tmp, "two-tracks.mka")
+        for first, chosen in ((6, 2), (2, 6), (2, 8)):
+            with self.subTest(first=first, chosen=chosen):
+                subprocess.run([
+                    FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=r=44100:f=220:d=0.25",
+                    "-f", "lavfi", "-i", "sine=r=48000:f=880:d=0.25", "-map", "0:a", "-map", "1:a",
+                    "-c:a:0", "pcm_s16le", "-c:a:1", "pcm_s24le", "-ac:a:0", str(first), "-ac:a:1", str(chosen),
+                    "-disposition:a:0", "0", "-disposition:a:1", "default", path], check=True)
+                reply = self.invoke("audio.mix.volume@1", "audio", path, {"pan": 0.25, "gain_db": 0})
+                info = adapter._probe(reply["result"]["outputs"]["audio"]["path"])
+                self.assertEqual((info["channels"], info["sample_rate"], info["wav_codec"]), (chosen, 48000, "pcm_s24le"))
+
     def test_panning_surround_sound_keeps_every_speaker(self):
         for layout, left, right in (("5.1", (0, 4), (1, 5)), ("5.1(side)", (0, 4), (1, 5)), ("quad", (0, 2), (1, 3)),
                                     ("7.1", (0, 4, 6), (1, 5, 7)), ("3.0", (0,), (1,))):
@@ -3508,6 +3521,15 @@ class FFmpegAdapterTests(unittest.TestCase):
         text = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True).stderr
         samples = array.array("d", subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "f64le", "-"]))
         return re.search(r"Audio: (\w+)", text).group(1), samples
+
+    def test_echo_keeps_the_expected_gain_on_a_quiet_impulse(self):
+        path = self.recording("impulse.wav", "if(eq(n\\,0)\\,0.25\\,0)", "pcm_f32le")
+        reply = self.invoke("audio.effects.echo@1", "audio", path, {"delay_ms": 100, "decay": 0.5})
+        output = reply["result"]["outputs"]["audio"]["path"]
+        _, sound = self.stored(output)
+        rate = adapter._probe(output)["sample_rate"]
+        self.assertAlmostEqual(sound[0], 0.25 * 0.8 * 0.88, places=6)
+        self.assertAlmostEqual(sound[rate // 10], 0.25 * 0.5 * 0.88, places=6)
 
     def test_echo_reverb_and_chorus_do_not_cut_off_the_peaks_of_loud_music(self):
         chord = "0.33*(sin(2*PI*220*t)+sin(2*PI*277*t)+sin(2*PI*330*t))"
