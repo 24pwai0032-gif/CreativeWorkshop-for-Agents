@@ -326,6 +326,16 @@ def _audio_filter(inp, af, out_dir, name="audio", *, codec=None):
     return _audio_out(out, "wav")
 
 
+def _short_samples(inp, limit):
+    """How many samples a sound of less than `limit` seconds has, or 0 when it is longer."""
+    info = _probe(inp)
+    if info["duration"] > limit:
+        return 0
+    samples = len(subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", inp, "-map", "0:a:0", "-t", str(limit + 0.01),
+                                           "-ac", "1", "-f", "u8", "-"], stderr=subprocess.PIPE))
+    return samples if samples < limit * info["sample_rate"] else 0
+
+
 # Opus knows only these layouts. The 5.1 that films use, with side speakers, becomes the 5.1 with back speakers.
 OPUS_SOUND = ["-af", "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1", "-c:a", "libopus"]
 
@@ -481,10 +491,15 @@ def _measured(value):
     return number if math.isfinite(number) else None
 
 
-def audio_analyze_loudness(inp, s, out_dir):
-    stderr = _run(["-i", inp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
+def _loudnorm(inp, before=""):
+    """What the loudness filter measures, after other filters that each end in a comma."""
+    stderr = _run(["-i", inp, "-vn", "-af", f"{before}loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.DOTALL)
-    parsed = json.loads(match.group(0)) if match else {}
+    return json.loads(match.group(0)) if match else {}
+
+
+def audio_analyze_loudness(inp, s, out_dir):
+    parsed = _loudnorm(inp)
     data = {
         "integrated_lufs": _measured(parsed.get("input_i")),
         "true_peak_dbtp": _measured(parsed.get("input_tp")),
@@ -925,6 +940,14 @@ def audio_master_normalize(inp, s, out_dir):
     lra = float(s.get("lra", 11.0))
     # loudnorm resamples to 192 kHz internally, so put the input rate back.
     af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={_probe(inp)['sample_rate']}"
+    samples = _short_samples(inp, 0.4)
+    if samples:
+        # Loudness is measured over 0.4 seconds. Repeat a shorter sound for a second, only to measure it, and turn the
+        # sound itself up or down. Its highest peak is measured without repeats, which can add a jump where they meet.
+        level = _loudnorm(inp, f"aloop=loop=-1:size={samples},atrim=duration=1,")["input_i"]
+        peak = _loudnorm(inp, "apad=pad_dur=1,")["input_tp"]
+        gain = min(target - float(level), tp - float(peak))
+        af = f"volume={gain if math.isfinite(gain) else 0:.4f}dB:precision=double"
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 

@@ -12,6 +12,7 @@
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - Softening sharp s sounds leaves the peaks of 32-bit float recordings above full scale as they are. They were cut off flat before.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
+- Sounds shorter than 0.4 seconds, such as a notification, get the loudness that was asked for. They became far too loud before.
 - Cropping an SVG to its content no longer counts what a `<switch>` leaves out, such as the placeholder that Illustrator puts in the corner.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
 - Splitting a recording at its pauses keeps 24-bit, 32-bit and floating-point sound. Every take became 16-bit before.
