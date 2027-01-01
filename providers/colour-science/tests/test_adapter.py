@@ -343,6 +343,14 @@ class ColourScienceTests(unittest.TestCase):
             with self.subTest(view=view):
                 self.assertEqual(seen, colors)
 
+    def test_colour_blindness_preserves_a_png_transparency_key(self):
+        for mode, key, neighbour in (("RGB", (98, 101, 211), (99, 101, 211)), ("L", 98, 99), ("I;16", 32896, 32897)):
+            with self.subTest(mode=mode):
+                picture = Image.new(mode, (2, 1), key)
+                picture.putpixel((1, 0), neighbour)
+                result = self.grade(picture, {"amount": 0}, capability="image.filter.simulate-cvd", transparency=key)
+                self.assertEqual(result.convert("RGBA").getchannel("A").tobytes(), bytes([0, 255]))
+
     def test_colour_blindness_keeps_transparency_and_print_size(self):
         photo = Image.new("RGBA", (8, 8), (220, 40, 40, 90))
         result = self.grade(photo, {}, capability="image.filter.simulate-cvd", dpi=(300, 300))

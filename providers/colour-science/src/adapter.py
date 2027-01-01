@@ -208,19 +208,24 @@ def _recolour(inp, out, change):
     with Image.open(inp) as im:
         if _several_frames(im):
             raise ValueError("This operation requires a single-frame image to avoid losing pages, frames or views")
+        # The decoder reduces RGB16 to eight bits. Adjacent colours can then match the same key.
+        if (im.format == "PNG" and im.mode == "RGB" and "transparency" in im.info
+                and any(tile.args == "RGB;16B" for tile in im.tile)):
+            raise ValueError("a 16-bit RGB transparency key can hide other colours. Export the original as RGBA first")
         im.load()
         dpi = im.info.get("dpi")
         ImageOps.exif_transpose(im, in_place=True)
         if im.mode in ("I", "F"):
             im = _from_32bit(im)
+        if im.mode.startswith("I;16") and "transparency" in im.info:
+            alpha = Image.fromarray(np.where(np.asarray(im) == im.info["transparency"], 0, 255).astype("uint8"))
+        else:
+            alpha = im.convert("RGBA").getchannel("A") if im.has_transparency_data else None
         if im.mode.startswith("I;16"):  # Pillow's convert() clips 16-bit grays to white
             im = im.convert("I").point(lambda value: (value + 128) / 257).convert("L")
-        has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
-        rgba = im.convert("RGBA") if has_alpha else None
         result = _in_blocks(_to_srgb(im), change)
-        if has_alpha:
-            result = result.convert("RGBA")
-            result.putalpha(rgba.getchannel("A"))
+        if alpha is not None:
+            result.putalpha(alpha)
     result.save(out, "PNG", dpi=dpi)
     return {"path": out, "format": "png", "props": {"width": result.width, "height": result.height, "format": "png"}}
 
