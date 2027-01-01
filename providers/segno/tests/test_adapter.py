@@ -559,7 +559,9 @@ class BrandedTests(unittest.TestCase):
             self.assertIn("could not be read back", self.refusal())
 
     def test_text_of_every_kind(self):
-        for text in ("Caf\u00e9 \u0633\u0644\u0627\u0645 \U0001f600", "WIFI:T:WPA;S:Caf\u00e9;P:pass word;;", "BEGIN:VCARD\nFN:Ada\nEND:VCARD", "12345"):
+        # Western letters, Japanese and all others are each written into a code in a way of their own.
+        for text in ("\u00a35 off", "caf\u00e9", "\u6771\u4eac", "\u0645\u0631\u062d\u0628\u0627",
+                     "Caf\u00e9 \u0633\u0644\u0627\u0645 \U0001f600", "WIFI:T:WPA;S:Caf\u00e9;P:pass word;;", "BEGIN:VCARD\nFN:Ada\nEND:VCARD", "12345"):
             with self.subTest(text=text):
                 self.assertEqual(self.read(self.look(self.make(text))), [text])
         self.assertIn("(2000 characters). Shorten it", self.refusal("a" * 2000))
