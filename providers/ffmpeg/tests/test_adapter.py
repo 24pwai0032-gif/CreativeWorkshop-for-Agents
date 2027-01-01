@@ -1428,7 +1428,12 @@ class FFmpegAdapterTests(unittest.TestCase):
                     self.assertGreater(max(rear) - min(rear), 30)
 
     def test_split_keeps_the_recording_title_and_artist(self):
-        song = os.path.join(self.tmp, "tagged.mp3")
+        for extension in ("mp3", "ogg", "opus"):
+            with self.subTest(source=extension):
+                self._check_split_tags(extension)
+
+    def _check_split_tags(self, extension):
+        song = os.path.join(self.tmp, "tagged." + extension)
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1",
                         "-metadata", "title=Afternoon", "-metadata", "artist=River", song], check=True)
         for fmt in ("mp3", "flac", "wav"):
@@ -3597,7 +3602,9 @@ class FFmpegAdapterTests(unittest.TestCase):
                         "-c:a:0", "pcm_s16le", "-c:a:1", "pcm_s24le", source], check=True)
         for cap, params, count in (("audio.edit.tempo", {"factor": 2}, 4800),
                                    ("audio.edit.pitch-shift", {"semitones": 3}, 9600),
-                                   ("audio.master.normalize", {}, 9600)):
+                                   ("audio.master.normalize", {}, 9600),
+                                   ("audio.restore.declick", {}, 9600),
+                                   ("audio.effects.distort", {}, 9600)):
             with self.subTest(capability=cap):
                 result = self.invoke(cap + "@1", "audio", source, params)
                 output = result["result"]["outputs"]["audio"]["path"]

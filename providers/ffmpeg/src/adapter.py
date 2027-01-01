@@ -222,6 +222,9 @@ def _probe(path, *, exclude_cover_art=False, select_audio=False):
     am = re.search(rf"Stream #{stream}[^:\n]*: Audio:.*?,\s*(\d+)\s*Hz", text)
     if am:
         info["has_audio"] = True
+        # Vorbis comments in Ogg belong to the selected stream, not the container.
+        if select_audio and re.search(r"^Input #0, ogg,", text, re.MULTILINE):
+            info["comment_stream"] = int(re.match(r"Stream #0:(\d+)", am[0])[1])
         info["sample_rate"] = int(am.group(1))
         line = text[am.start():].split("\n", 1)[0]
         info["audio_codec"] = re.search(r"Audio:\s*(\w+)", line).group(1)
@@ -339,7 +342,7 @@ def _video_out(path, fmt="mp4"):
 
 def _audio_filter(inp, af, out_dir, name="audio", *, codec=None):
     out = os.path.join(out_dir, f"{name}.wav")
-    _run(["-i", inp, "-vn", "-af", af, "-c:a", codec or _probe(inp)["wav_codec"], out])
+    _run(["-i", inp, "-vn", "-af", af, "-c:a", codec or _probe(inp, select_audio=True)["wav_codec"], out])
     return _audio_out(out, "wav")
 
 
@@ -3218,7 +3221,9 @@ def _cut_parts(inp, seconds, codec, quality, stage, fmt):
     """Cut a recording into files of so many seconds. FFmpeg's own splitter cuts only between frames, and when it cuts
     straight to MP3 or FLAC, parts can start with a gap or have no length. Decode once, then cut at the exact samples."""
     whole = os.path.join(stage, "whole.wav")
-    wav = _probe(inp, select_audio=True)["wav_codec"]
+    info = _probe(inp, select_audio=True)
+    wav = info["wav_codec"]
+    tags = f":s:{info['comment_stream']}" if "comment_stream" in info else ""
     if fmt == "wav":
         codec = wav
     _run(["-i", inp, "-vn", "-map_metadata", "-1", "-c:a", wav, "-rf64", "auto", whole])
@@ -3235,7 +3240,7 @@ def _cut_parts(inp, seconds, codec, quality, stage, fmt):
         _run([arg for _, (start, _) in batch for arg in ("-ss", f"{start / rate:.6f}", "-i", "whole.wav")] +
              ["-i", os.path.abspath(inp)] +
              [arg for i, (number, (start, end)) in enumerate(batch) for arg in (
-                 "-map", str(i), "-map_metadata", str(len(batch)), "-map_chapters", "-1",
+                 "-map", str(i), "-map_metadata", str(len(batch)) + tags, "-map_chapters", "-1",
                  "-af", f"atrim=end_sample={end - start}", "-c:a", codec, *quality, f"part_{number:04d}.{fmt}")],
              cwd=stage)
     os.remove(whole)
