@@ -822,6 +822,13 @@ def scan_cleanup(inp, s, out_dir):
     return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
+def _keep_description(source, made):
+    """Give a new layout of a document the title, author, subject and keywords of the original."""
+    told = {key: source.metadata[key] for key in ("title", "author", "subject", "keywords") if source.metadata.get(key)}
+    if told:
+        made.set_metadata(told)
+
+
 def pdf_booklet(inp, s, out_dir):
     paper = s.get("paper", "a4")
     binding = s.get("binding", "left")
@@ -868,6 +875,7 @@ def pdf_booklet(inp, s, out_dir):
                     if rotation:
                         page.set_rotation(0)
                     side.show_pdf_page(slot, source, index, rotate=-rotation)
+        _keep_description(source, booklet)
         booklet.save(out, deflate=True, no_new_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
@@ -952,6 +960,7 @@ def pdf_mini_zine(inp, s, out_dir):
             sheet.show_pdf_page(slot, source, index, rotate=(180 * upside_down - angle) % 360)
         if guides:
             _zine_guides(sheet, width, height)
+        _keep_description(source, zine)
         zine.save(out, deflate=True, no_new_id=True)
         blanks = 8 - len(source)
     return {"document": {"path": out, "format": "pdf",
@@ -1039,6 +1048,7 @@ def pdf_impose(inp, s, out_dir):
                 sheet.show_pdf_page(placed, source, index, rotate=-angle)
 
         _copy_imposed_links(output, page_links, placements)
+        _keep_description(source, output)
         output.save(out, deflate=True, no_new_id=True)
         count = len(output)
     return {"document": {"path": out, "format": "pdf",

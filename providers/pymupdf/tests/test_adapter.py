@@ -786,6 +786,20 @@ class PyMuPdfTests(AdapterTestCase):
                 halves = (fitz.Rect(x, 0, x + 421, 595) for x in (0, 421))
                 self.assertEqual(tuple(page.get_text(clip=r).strip() for r in halves), pair)
 
+    def test_print_layouts_keep_the_title_and_author(self):
+        source = os.path.join(self.tmp, "titled.pdf")
+        with fitz.open() as doc:
+            doc.new_page().insert_text((50, 50), "Hello")
+            doc.set_metadata({"title": "Annual report", "author": "Sara", "subject": "Sales", "keywords": "a, b"})
+            doc.save(source)
+        for layout in ("booklet", "impose", "mini-zine"):
+            reply = self.call({"method": "invoke", "params": {
+                "capability": f"document.pdf.{layout}@1", "settings": {},
+                "inputs": {"document": {"path": source, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            with fitz.open(reply["result"]["outputs"]["document"]["path"]) as made:
+                told = [made.metadata[key] for key in ("title", "author", "subject", "keywords")]
+            self.assertEqual(told, ["Annual report", "Sara", "Sales", "a, b"], layout)
+
     def test_booklet_produces_identical_pdf_bytes(self):
         source = self.numbered_pdf(4)
         replies = self.call(*(self.booklet_request(source, tempfile.mkdtemp(dir=self.tmp)) for _ in range(2)))
