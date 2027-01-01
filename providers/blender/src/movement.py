@@ -33,7 +33,9 @@ def plan(path, settings, out, most):
     count = max(1, round((settings["seconds"] or length - start) * fps))
     if count > most:
         raise glb.Unreadable(f"{count} frames are too many for one film", "animation.too-long", f"choose fewer seconds or a lower fps; {most} frames fit")
-    rounds, times = np.divmod(start + np.arange(count) / fps, length)
+    times = start + np.arange(count) / fps
+    rounds = np.floor((times + EARLY) / length)         # an end that the file rounded up is the start of the next round
+    times = (times - rounds * length).clip(0)
     model.write_at(out, chosen, times)
     others = [other for number, other in enumerate(names) if number not in chosen]
     return Film(times, rounds, [f"only the animation {names[0]!r} was filmed; this model also holds {', '.join(others)}"] if others and not name else [])

@@ -233,6 +233,21 @@ class AnimationTests(unittest.TestCase):
         np.testing.assert_array_equal(frames[0], frames[8])
         self.assertTrue((frames[0] != frames[1]).any())
 
+    def test_it_starts_again_right_on_time(self):
+        """A file holds its times with few digits. 0.1 becomes a little more there and 0.7 a little less."""
+        for length, fps in ((0.1, 30.0), (0.7, 30.0), (1 / 3, 60.0), (2.0, 24.0)):
+            with self.subTest(length):
+                own, path = round(length * fps), os.path.join(self.tmp, "moments.glb")
+                film = movement.plan(self.slide(seconds=length).save(self.tmp), {**SETTINGS, "fps": fps, "seconds": 200 / fps}, path, 200)
+                self.assertEqual(film.rounds.tolist(), (np.arange(200) // own).tolist())
+                np.testing.assert_allclose(film.times, np.arange(200) % own / fps, atol=1e-5)
+                model = glb.Model(path)
+                sampler, = model.json["animations"][0]["samplers"]
+                np.testing.assert_allclose(model.values(sampler["output"])[:, 0], np.arange(200) % own / own * 8, atol=1e-3)
+        places = self.places(self.film(self.slide(seconds=0.1), fps=30.0, seconds=0.4)[0])
+        self.assertEqual(places.tolist(), places[:3].tolist() * 4)
+        self.assertGreater(places[2, 0], places[0, 0] + 10)
+
     def test_what_is_too_much_or_too_late_is_refused(self):
         self.assertIn("2 seconds", self.refuse(self.slide(), "animation.too-short", start=2.0))
         self.assertIn(str(adapter.MOST_FRAMES), self.refuse(self.slide(), "animation.too-long", seconds=600.0, fps=60.0))
