@@ -2002,22 +2002,29 @@ def _comb_lines(inp):
 
     None for nowhere, [] for the recording as a whole, else the stretches as (start, end) in seconds.
     """
-    windows = {}                        # one small count for each second, however long the video is
+    # Look at a full second every half second so a short stretch can cross a boundary.
+    step = COMB_WINDOW / 2
+    windows = {}
     for at, kind in _frame_kinds(inp):
         if kind in ("tff", "bff", "progressive"):
-            windows.setdefault(int(at // COMB_WINDOW), [0, 0])[kind == "progressive"] += 1
+            windows.setdefault(int(at // step), [0, 0])[kind == "progressive"] += 1
     spans = []
-    for n, (yes, no) in sorted(windows.items()):
+    starts = {n - n % 2 for n in windows}
+    starts.update(n for n in windows if n % 2 and n + 1 in windows)
+    for n in sorted(starts):
+        yes, no = windows.get(n, (0, 0))
+        more, clean = windows.get(n + 1, (0, 0))
+        yes, no = yes + more, no + clean
         if yes < COMB_FRAMES or yes <= no:
             continue
-        start, end = max(0.0, n * COMB_WINDOW - COMB_PAD), (n + 1) * COMB_WINDOW + COMB_PAD
+        start, end = max(0.0, n * step - COMB_PAD), n * step + COMB_WINDOW + COMB_PAD
         if spans and start <= spans[-1][1]:
             start = spans.pop()[0]
         spans.append((start, end))
     if not spans:       # too short for a window to fill: judge the recording as a whole
         woven, whole = (sum(count[side] for count in windows.values()) for side in (0, 1))
         return [] if woven > whole else None
-    everywhere = len(spans) == 1 and spans[0][0] == 0 and spans[0][1] >= (max(windows) + 1) * COMB_WINDOW
+    everywhere = len(spans) == 1 and spans[0][0] == 0 and spans[0][1] >= (max(windows) + 1) * step
     return [] if everywhere else spans
 
 

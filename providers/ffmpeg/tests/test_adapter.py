@@ -6107,6 +6107,22 @@ class CleanUpTests(VideoFixture):
         with self.assertRaisesRegex(adapter.Stop, "turned off"):
             self.clean(whole, noise=0)
 
+    def test_a_short_woven_section_can_cross_a_second_boundary(self):
+        from unittest.mock import patch
+
+        for length in (12, 18):
+            for first in range(25, 50):
+                with self.subTest(length=length, first=first):
+                    frames = [(i / 25, "tff" if first <= i < first + length else "progressive")
+                              for i in range(100)]
+                    with patch.object(adapter, "_frame_kinds", return_value=frames):
+                        spans = adapter._comb_lines("clip")
+                    if length == 12:
+                        self.assertIsNone(spans)
+                    else:
+                        self.assertIsNotNone(spans)
+                        self.assertTrue(any(a <= first / 25 and b >= (first + length) / 25 for a, b in spans))
+
     def test_comb_lines_that_start_late_are_removed_only_where_they_are(self):
         def moving(seconds, rate):
             return (f"color=0x303030:s=160x120:d={seconds}:r={rate}[b];color=0xe0e0e0:s=30x60:d={seconds}:r={rate}[w];"
