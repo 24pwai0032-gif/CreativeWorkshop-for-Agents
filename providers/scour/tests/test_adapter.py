@@ -1032,6 +1032,15 @@ class TestScourAdapter(unittest.TestCase):
             else:
                 self.assertLessEqual(x + width, right + 10, "nothing is drawn to the right of the end")
 
+    def test_crop_respects_direction_on_a_positioned_span(self):
+        for attr in ('direction="rtl"', 'style="direction:rtl"'):
+            with self.subTest(attr=attr):
+                svg = ('<svg xmlns="http://www.w3.org/2000/svg" font-size="20"><text>'
+                       f'<tspan x="100" y="50" {attr}>\u0633\u0644\u0627\u0645</tspan></text></svg>')
+                x, _, width, _ = map(float, adapter._crop_svg(svg, 0)[1].split())
+                self.assertLessEqual(x, 72)
+                self.assertGreaterEqual(x + width, 100)
+
     def test_crop_reads_the_size_of_text_wherever_it_is_set(self):
         for body in ('<text x="5" y="50" font-size="48">Wide</text>', '<g font-size="48"><text x="5" y="50">Wide</text></g>',
                      '<text x="5" y="50" style="font: bold 48px/1.2 Arial">Wide</text>',
