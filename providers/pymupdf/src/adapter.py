@@ -685,6 +685,38 @@ def _insert_pages(result, source, start=0, stop=None):
             result.xref_set_key(link["xref"], "A/D", f"[{target.xref} 0 R{tail}]")
 
 
+def _clear_split_claims(doc):
+    """Redrawn pages do not inherit the source's tags or output intents."""
+    from xml.dom import minidom
+    from xml.parsers.expat import ExpatError
+
+    namespaces = ("http://www.aiim.org/pdfa/ns/id/", "http://www.aiim.org/pdfua/ns/id/")
+    xref = doc.xref_xml_metadata()
+    if not xref:
+        return
+    xml = doc.xref_stream(xref)
+    # A UTF-16 packet also has zero bytes between the letters of its namespace.
+    if not xml or b"www.aiim.org/" not in xml.replace(b"\0", b""):
+        return
+    try:
+        tree = minidom.parseString(xml)
+    except (ExpatError, LookupError, ValueError):
+        return  # leave unrecognised metadata as supplied
+    with tree:
+        changed = False
+        for node in tree.getElementsByTagName("*"):
+            if node.namespaceURI in namespaces:
+                node.parentNode.removeChild(node)
+                changed = True
+            else:
+                for attr in list(node.attributes.values()):
+                    if attr.namespaceURI in namespaces:
+                        node.removeAttributeNode(attr)
+                        changed = True
+        if changed:
+            doc.set_xml_metadata(tree.toxml())
+
+
 def _copy_files_and_xmp(source, target):
     """Copy the attached files and the XML metadata as they are stored, with their dates and both of their names."""
     from pymupdf import mupdf
@@ -758,9 +790,15 @@ def pdf_split_spreads(inp, s, out_dir):
                     target.show_pdf_page(target.rect, source, index, clip=side * unrotate, rotate=-rotation)
         # The pages are drawn anew, so what belongs to the whole document has to be carried over.
         result.set_metadata(source.metadata)
-        result.set_toc([[level, title, starts[number - 1] + 1 if number > 0 else -1]
-                        for level, title, number in source.get_toc()])
+        bookmarks = []
+        for level, title, number, dest in source.get_toc(simple=False):
+            if dest.get("kind") == fitz.LINK_URI:
+                bookmarks.append([level, title, -1, dest])
+            else:
+                bookmarks.append([level, title, starts[number - 1] + 1 if number > 0 else -1])
+        result.set_toc(bookmarks)
         _copy_files_and_xmp(source, result)
+        _clear_split_claims(result)
         result.save(path, garbage=3, deflate=True, no_new_id=True)
         props = {"pages": len(result), "format": "pdf", "bytes": os.path.getsize(path)}
     return {"document": {"path": path, "format": "pdf", "props": props}}

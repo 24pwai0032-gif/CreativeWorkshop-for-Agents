@@ -1936,6 +1936,32 @@ class SpreadTests(AdapterTestCase):
             self.assertEqual(kept, given)
             self.assertEqual(result.embfile_get("notes"), b"hi")
 
+    def test_split_preserves_web_bookmarks_but_not_conformance_claims(self):
+        path = os.path.join(self.tmp, "book.pdf")
+        url = "https://example.org/index"
+        with fitz.open() as book:
+            for _ in range(3):
+                book.new_page(width=800, height=400)
+            book.set_toc([[1, "Third", 3], [1, "Index", -1, {"kind": fitz.LINK_URI, "uri": url}]])
+            book.set_xml_metadata(
+                '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" '
+                'xmlns:dc="http://purl.org/dc/elements/1.1/" a:part="3" a:conformance="B">'
+                '<u:part>1</u:part><dc:title>My book</dc:title></rdf:Description></rdf:RDF></x:xmpmeta>')
+            book.save(path)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-spreads@1", "settings": {"keep_cover": True, "right_to_left": True},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as result:
+            xml = result.get_xml_metadata()
+            self.assertIn("<dc:title>My book</dc:title>", xml)
+            self.assertNotIn("a:part", xml)
+            self.assertNotIn("a:conformance", xml)
+            self.assertNotIn("u:part", xml)
+            first, site = result.get_toc(simple=False)
+            self.assertEqual(first[:3], [1, "Third", 4])
+            self.assertEqual(site[3].get("uri"), url)
+
     def split(self, rotation=0, **settings):
         path = os.path.join(self.tmp, "book.pdf")
         with fitz.open() as book:
