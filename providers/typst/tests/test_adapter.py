@@ -274,6 +274,20 @@ class CalendarTests(unittest.TestCase):
         self.assertIn("does not exist", self.calendar("2027-02-29,x", year=2027)[0])
         self.assertIn("earlier start", self.calendar(year=9998, months=36)[0])
 
+    def test_a_busy_day_counts_its_extra_events_instead_of_dropping_them(self):
+        import photo_calendar as p
+        self.assertEqual(p._day_notes(["a", "b", "c"]), ["a", "b", "c"])          # three fit as they are
+        self.assertEqual(p._day_notes(["a", "b", "c", "d"]), ["a", "b", "+2\u2026"])
+        self.assertEqual(p._day_notes(["a", "b", "c", "d", "e", "f"]), ["a", "b", "+4\u2026"])
+        written = []
+        with mock.patch.object(p.typst, "compile", lambda path: written.append(open(path, encoding="utf-8").read()) or b"%PDF"):
+            made = p.write(self.photos, "2027-01-10,Alpha\n2027-01-10,Beta\n2027-01-10,Gamma\n2027-01-10,Delta\n",
+                           {"year": 2027, "months": 1}, self.tmp, "")
+        self.assertIn('"+2\u2026"', written[-1])                 # the day shows a count of what it cannot list
+        self.assertIn('"Alpha"', written[-1])
+        self.assertNotIn('"Gamma"', written[-1])                 # folded into the count, not printed
+        self.assertEqual(made["document"]["props"]["events"], 4)  # all four are still counted in the summary
+
     def test_photos_are_taken_in_the_order_of_their_numbers(self):
         import photo_calendar
         folder = tempfile.mkdtemp(dir=self.tmp)

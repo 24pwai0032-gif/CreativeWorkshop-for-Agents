@@ -88,6 +88,14 @@ def _quoted(text):
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
+def _day_notes(notes):
+    """The events of a day that fit its cell, at most three lines. A day with more keeps the first two and a
+    count of the rest, so none is dropped without a word."""
+    if len(notes) <= 3:
+        return notes
+    return notes[:2] + [f"+{len(notes) - 2}\u2026"]
+
+
 def write(photos, events, s, out_dir, undated):
     language = str(s.get("language", "en"))
     names, days, begins = WORDS[language]
@@ -143,8 +151,8 @@ def write(photos, events, s, out_dir, undated):
                         cells.append("[]")
                         continue
                     colour = f"rgb({_quoted(accent)})" if day.weekday() == 6 else "luma(20)"
-                    notes = marked.get((day.year, day.month, day.day), [])
-                    lines = "".join(f"#linebreak()#text(size: {6.5 * base:.2f}pt, fill: rgb({_quoted(accent)}), {_quoted(note)})" for note in notes[:3])
+                    notes = _day_notes(marked.get((day.year, day.month, day.day), []))
+                    lines = "".join(f"#linebreak()#text(size: {6.5 * base:.2f}pt, fill: rgb({_quoted(accent)}), {_quoted(note)})" for note in notes)
                     cells.append(f"box(width: 100%, height: 100%, clip: true, inset: (top: 0.8mm, x: 0.6mm), align(center + top)[#text(size: {15 * base:.2f}pt, fill: {colour}, {_quoted(day.day)}){lines}])")
             columns = "(7mm, " + "1fr, " * 7 + ")" if weeks else "(" + "1fr, " * 7 + ")"
             table = (f"block(width: {rest[0]:.2f}mm, height: {rest[1]:.2f}mm)[#text(size: {22 * base:.2f}pt, weight: \"bold\", {_quoted(names[m - 1] + ' ' + str(y))})\n"
