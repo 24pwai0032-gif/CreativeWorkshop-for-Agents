@@ -138,6 +138,13 @@ class SpandrelTests(unittest.TestCase):
             self.assertNotEqual(upscaled.getexif().get(0x0112), 6)
         self.assertEqual(self.upscale(webp, scale=2)["result"]["outputs"]["image"]["format"], "webp")
 
+    def test_keeps_the_print_resolution(self):
+        photo = Image.open(TEXT).convert("RGB").crop((0, 0, 20, 10))
+        for name in ("photo.jpg", "photo.png", "photo.tif"):
+            path = self.save(name, photo, dpi=(300, 300))
+            with Image.open(self.upscale(path, scale=2)["result"]["outputs"]["image"]["path"]) as upscaled:
+                self.assertEqual([round(float(n)) for n in upscaled.info["dpi"]], [300, 300], name)
+
     def test_the_same_picture_gives_the_same_file(self):
         path = self.save("photo.png", Image.open(TEXT).convert("RGB").crop((40, 20, 72, 44)))
         files = []

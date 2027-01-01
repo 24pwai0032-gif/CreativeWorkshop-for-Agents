@@ -139,6 +139,17 @@ def _several_frames(image):
         image.seek(0)
 
 
+def _print_size(image):
+    """The pixels per inch of the picture as it is shown, or None when the file does not say."""
+    try:
+        across, down = (float(n) for n in image.info["dpi"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
+        return None
+    return (down, across) if image.getexif().get(0x0112, 1) in (5, 6, 7, 8) else (across, down)
+
+
 def upscale(params):
     settings = params.get("settings") or {}
     scale = int(settings.get("scale", 4))
@@ -157,6 +168,7 @@ def upscale(params):
             raise Refusal(f"{width}x{height} upscaled {scale} times would be {size[0]}x{size[1]}, larger than the "
                           f"{MAX_SIDE} pixels a side and {MAX_PIXELS // 1_000_000} megapixels this utility makes",
                           "use a smaller scale, or crop the picture first")
+        dpi = _print_size(image)        # asked before loading, which can drop the camera orientation of a TIFF
         image.load()
         kind = "JPEG" if image.format == "MPO" else image.format
         icc = image.info.get("icc_profile")
@@ -179,6 +191,8 @@ def upscale(params):
     extra = {"quality": 95, "subsampling": 0} if kind == "JPEG" else {"lossless": True} if kind == "WEBP" else {}
     if icc:
         extra["icc_profile"] = icc
+    if dpi:
+        extra["dpi"] = dpi
     if exif and kind in ("JPEG", "PNG", "WEBP", "TIFF"):
         extra["exif"] = exif
     out = os.path.join(params["output_dir"], f"upscaled.{SAVE[kind]}")

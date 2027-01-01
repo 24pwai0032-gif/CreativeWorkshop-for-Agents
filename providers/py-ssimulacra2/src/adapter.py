@@ -35,6 +35,17 @@ def _eight_bit(image):
     return Image.fromarray(np.rint(np.clip(levels / white, 0, 1) * 255).astype(np.uint8))
 
 
+def _print_size(image):
+    """The pixels per inch of the picture as it is shown, or None when the file does not say."""
+    try:
+        across, down = (float(n) for n in image.info["dpi"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
+        return None
+    return (down, across) if image.getexif().get(0x0112, 1) in (5, 6, 7, 8) else (across, down)
+
+
 def _load(path):
     """The picture upright, in RGB or RGBA, with its colour profile."""
     with Image.open(path) as im:
@@ -42,7 +53,9 @@ def _load(path):
             raise Unsupported("this picture moves; compressing it would keep only one frame")
         icc = im.info.get("icc_profile")
         alpha = im.has_transparency_data
+        dpi = _print_size(im)
         im = ImageOps.exif_transpose(im)
+        im.info["dpi"] = dpi        # upright, and carried along by the conversions below
         if im.mode == "CMYK":
             if icc:     # the profile describes ink, which screens and web formats do not have
                 im = ImageCms.profileToProfile(im, io.BytesIO(icc), ImageCms.createProfile("sRGB"), outputMode="RGB")
@@ -62,6 +75,8 @@ def _encode(im, icc, fmt, quality):
     elif fmt == "webp":
         im.save(out, "WEBP", quality=quality, method=6, use_sharp_yuv=True, **extra)
     else:
+        if im.info.get("dpi"):
+            extra["dpi"] = im.info["dpi"]
         im.save(out, "JPEG", quality=quality, optimize=True, progressive=True,
                 subsampling=0 if quality >= 90 else 2, **extra)
     return out.getvalue()

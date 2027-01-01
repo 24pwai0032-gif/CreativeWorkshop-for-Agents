@@ -54,6 +54,11 @@ class VisuallyLosslessTests(unittest.TestCase):
                 with Image.open(out["path"]) as im:
                     self.assertEqual((im.format, im.size), (kind, (240, 160)))
 
+    def test_a_jpeg_keeps_the_print_resolution(self):
+        path = self.save(self.photo, "print.png", dpi=(300, 300))
+        with Image.open(self.image(path, format="jpeg", match=80)["path"]) as im:
+            self.assertEqual([round(float(n)) for n in im.info["dpi"]], [300, 300])
+
     def test_deep_gray_pictures_keep_their_shades(self):
         gray = self.photo.convert("L")
         whole = np.asarray(gray).astype(np.uint16) * 257
