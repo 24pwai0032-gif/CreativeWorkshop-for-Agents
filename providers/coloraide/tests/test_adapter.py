@@ -564,6 +564,16 @@ class Adapter(unittest.TestCase):
         tile = next(group for group in svg.iter("{http://www.w3.org/2000/svg}g") if group.get("id") == "pair-1-2")
         self.assertEqual((tile[1].get("fill"), tile[0].get("fill")), ("#1a1a1a", "#000000"))
 
+    def test_contrast_grid_grades_the_rounded_colours_drawn_in_the_tile(self):
+        svg, report = self.grid(["#444444ba", "#777777"])
+        pairs = {(pair["text"], pair["background"]): pair for pair in report["pairs"]}
+        # The blend on white is just above 4.5 before it is painted as #777777.
+        for code in ("#444444ba", "#777777"):
+            pair = pairs[code, "#ffffff"]
+            self.assertEqual((pair["ratio"], pair["use"]), (4.47, "large-text"))
+        tile = next(group for group in svg.iter("{http://www.w3.org/2000/svg}g") if group.get("id") == "pair-1-3")
+        self.assertEqual((tile[1].get("fill"), tile[0].get("fill")), ("#777777", "#ffffff"))
+
     def test_contrast_grid_samples_use_the_right_colours(self):
         svg, _ = self.grid(["#123456", "#fedcba"], add_black_and_white=False)
         legend = [node for node in svg if node.tag.endswith("text") and float(node.get("y")) > 288]
