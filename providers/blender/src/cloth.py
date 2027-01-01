@@ -10,6 +10,8 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter
 
 import products
 
+LONG = "long"       # how long each edge of the fabric was when it was cut
+
 
 def along(corners, spacing):
     """Places at even distances along a line through these corners, without the last one."""
@@ -60,9 +62,14 @@ def cut(mesh, outline, y, spacing, areas=()):
     return [verts[where[number]] for number in range(len(outline))]
 
 
-def drape(mesh, seams, body, frames, sewn=25, held=(), mass=0.12, stiff=25, bend=0.1, air=0):
-    """Sew these pairs of corners together around a body and let the fabric fall. Returns the finished shape, without the body."""
+def drape(mesh, seams, body, frames, sewn=25, held=(), mass=0.12, stiff=25, bend=0.1, air=0, keep=False):
+    """Sew these pairs of corners together around a body and let the fabric fall. Returns the finished shape, without the body, and
+    if asked with the size in which it was cut."""
     scene = bpy.context.scene
+    if keep:
+        long = mesh.edges.layers.float.new(LONG)
+        for edge in mesh.edges:
+            edge[long] = edge.calc_length()
     for pair in seams:
         mesh.edges.new(pair)
     mesh.verts.index_update()
@@ -111,7 +118,28 @@ def drape(mesh, seams, body, frames, sewn=25, held=(), mass=0.12, stiff=25, bend
         for corner, (way, move) in zip(mesh.verts, moves):
             corner.co += way * move.dot(way) * 0.5
     bmesh.ops.delete(mesh, geom=[edge for edge in mesh.edges if not edge.link_faces], context="EDGES")
+    if keep:
+        _regain(mesh)
     return mesh
+
+
+def _regain(mesh):
+    """Give the fabric the size again in which it was cut. The fall squeezes it, and on each computer in other places, but cotton folds
+    instead, and a print on it keeps its shape."""
+    long, count = mesh.edges.layers.float[LONG], len(mesh.verts)
+    mesh.verts.index_update()
+    edges = [edge for edge in mesh.edges if edge[long] > 0]
+    first, second = np.array([[corner.index for corner in edge.verts] for edge in edges]).T
+    lengths, places = np.array([edge[long] for edge in edges]), np.array([corner.co for corner in mesh.verts])
+    shared = np.bincount(np.r_[first, second], minlength=count).clip(1)[:, None]
+    for _ in range(600):        # each edge pulls or pushes both its ends
+        ways = places[second] - places[first]
+        away = np.linalg.norm(ways, axis=1)
+        ways *= ((away - lengths) / away.clip(1e-9) / 2)[:, None]
+        places += 1.6 / shared * np.stack([np.bincount(first, way, count) - np.bincount(second, way, count) for way in ways.T], 1)
+    for corner, place in zip(mesh.verts, places):
+        corner.co = place
+    mesh.edges.layers.float.remove(long)
 
 
 def figure(name, balls):

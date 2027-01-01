@@ -189,7 +189,24 @@ class MockupTests(unittest.TestCase):
                     typical = np.median(steps, 0)
                     across, high = np.multiply(typical, ((right - left) / picture.width, (bottom - top) / picture.height))
                     self.assertAlmostEqual(across / high / (size[0] / size[1]), 1, delta=0.02)
-                    self.assertGreater((np.abs(steps / typical - 1).max(1) < 0.1).mean(), 0.94 if product == "shirt" else 0.999)
+                    self.assertGreater((np.abs(steps / typical - 1).max(1) < 0.1).mean(), 0.96 if product == "shirt" else 0.999)
+
+    def test_a_print_keeps_its_shape_however_the_shirt_falls(self):
+        import cloth        # needs Blender
+        cut = cloth.cut
+        for seed in (1, 2):                 # on another computer the smallest differences add up to other folds
+            hair = np.random.default_rng(seed)
+
+            def nudged(mesh, *rest):
+                rim = cut(mesh, *rest)
+                for corner in mesh.verts:
+                    corner.co.y += hair.normal(0, 1e-6)
+                return rim
+
+            with self.subTest(seed=seed), mock.patch.object(cloth, "cut", nudged):
+                _, _, steps = self.model(quarters(200, 500), product="shirt", color="#ffffff")
+                self.assertLess(np.abs(np.median(steps, 0) / (0.19, 0.38) - 1).max(), 0.015)
+                self.assertGreater((np.abs(steps / (0.19, 0.38) - 1).max(1) < 0.1).mean(), 0.96)
 
     def test_a_tote_is_made_of_natural_cotton(self):
         for design, settings, colour in ((logo(), {}, (241, 235, 222)), (logo(), {"color": "#ffffff"}, (255, 255, 255)),
@@ -273,7 +290,8 @@ class MockupTests(unittest.TestCase):
 
     def test_a_design_that_nearly_fits_is_shown_to_its_edge(self):
         """Such as a screenshot of another phone. Each has a red line along its edge."""
-        for product, size, line in (("phone", (1080, 2400), 20), ("laptop", (3024, 1964), 20), ("can", (1520, 1000), 20), ("mug", (1000, 1040), 20)):
+        for product, size, line in (("phone", (1080, 2400), 20), ("laptop", (3024, 1964), 20), ("monitor", (1920, 1120), 10),
+                                    ("can", (1520, 1000), 20), ("mug", (1000, 1040), 20)):
             design = Image.new("RGB", size, (20, 22, 30))
             draw = ImageDraw.Draw(design)
             draw.rectangle((0, 0, size[0] - 1, size[1] - 1), outline=RED, width=line)
@@ -336,8 +354,12 @@ class MockupTests(unittest.TestCase):
                 spots = where(picture, RED)
                 beside = [np.flip(np.maximum.accumulate(np.flip(spots, way), axis), way) for axis in (0, 1) for way in ((), (axis,))]
                 between = [beside[0] & beside[1], beside[2] & beside[3]]        # the design is above and below, and left and right
+                inside = np.logical_and.reduce(between)
+                if product in SEWN:         # also at its edge, but the edge itself bends with the fabric by a spot or two
+                    whole = np.logical_or.reduce(between)
+                    inside |= np.logical_and.reduce([np.roll(whole, step, axis) for axis in (0, 1) for step in (-2, 2)])
                 with self.subTest(product):
-                    self.assertLessEqual(((np.logical_or if product in SEWN else np.logical_and).reduce(between) & ~spots).sum(), 3)
+                    self.assertLessEqual((inside & ~spots).sum(), 3)
 
     def test_every_view_shows_its_side_of_the_product(self):
         design, sides = self.save(Image.new("RGB", (300, 300), RED)), {}
@@ -383,11 +405,11 @@ class MockupTests(unittest.TestCase):
 
     def test_the_same_design_gives_the_same_files(self):
         design, files = self.save(quarters(300, 200)), []
-        for product in ("card", "tote", "card", "tote"):
+        for product in ("card", "phone", "tote") * 2:
             self.fallen.clear()
             made, _ = self.make(design, product=product, shadow=True, width=48, height=48)
             files.append([open(made[port]["path"], "rb").read() for port in ("image", "model")])
-        self.assertEqual(files[:2], files[2:])
+        self.assertEqual(files[:3], files[3:])
         self.assertNotEqual(files[0], files[1])
 
     def test_designs_of_all_kinds_look_as_they_do_elsewhere(self):

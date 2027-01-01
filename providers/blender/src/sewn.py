@@ -44,7 +44,7 @@ def _shirt(artwork):
         cuff = (abs(x) - 0.334) / 0.090          # the end of the sleeve stays open, and so does the hem
         if (x, z) in behind and (z > 0 or abs(x) > 0.253) and not (0.02 < cuff < 0.98 and abs(z - 0.432 - 0.142 * cuff) < 0.001):
             seams.append((corner, behind[x, z]))
-    mesh = cloth.drape(mesh, seams, _body(), 60)
+    mesh = cloth.drape(mesh, seams, _body(), 60, keep=True)
     band = cloth.part(mesh, 2)
     stitches = [[(-0.254, z), (0.254, z)] for z in (0.019, 0.025)]
     for way in (-1, 1):
