@@ -4800,9 +4800,12 @@ def audio_mix_tracks(inp, s, out_dir):
             chain.append(f"adelay={delay_ms}:all=1")
         filters.append(f"[{idx}:a]{','.join(chain)}[a{idx}]")
         labels.append(f"[a{idx}]")
-    filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0[aout]")
+    wav = _fullest_wav(infos)
+    # Loud tracks add up to more than whole numbers can store, and the peaks would be cut off flat. Floats can store it.
+    limit = "" if wav.startswith("pcm_f") else ",alimiter=limit=1:level=0:latency=1"
+    filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0{limit}[aout]")
     out = os.path.join(out_dir, "mixed.wav")
-    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", _fullest_wav(infos), out]
+    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", wav, out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 

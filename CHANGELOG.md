@@ -18,6 +18,7 @@
 - Adding a title, author, copyright or description to a sound file keeps its other tags. A WAV or AIFF went on showing the old author in many programs, and its album, date and other tags were no longer read. In FLAC, Ogg and Opus files, accented letters from an older program were lost.
 - Compressing, converting, trimming, resizing and other changes to the picture of a video keep all its sound tracks and subtitles. Tools that leave one out now say so.
 - `document.convert.markup` keeps every column of CSV files that use semicolons or tabs, as Excel saves them in many countries. It used to drop part of the table.
+- Mixing loud tracks no longer cuts their peaks off flat, which crackles. Mixes that fit are the same as before.
 - Setup works from PowerShell 7 on Windows.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.
 
