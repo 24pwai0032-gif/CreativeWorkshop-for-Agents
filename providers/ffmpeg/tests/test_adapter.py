@@ -3684,6 +3684,35 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertEqual(props["sample_rate"], 16000)
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
 
+    def test_ogg_from_high_sample_rate_audio(self):
+        for rate in (48000, 50000, 50001, 88200, 96000, 192000):
+            sound, film = os.path.join(self.tmp, "studio.wav"), os.path.join(self.tmp, "studio.mov")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=440:r={rate}:d=1", "-f", "lavfi", "-i",
+                            "color=s=64x64:d=1", "-map", "0", sound, "-map", "0", "-map", "1", "-c:a", "pcm_s16le", film], check=True)
+            for cap, port, path in (("audio.format.convert@1", "audio", sound), ("video.audio.extract@1", "video", film)):
+                with self.subTest(rate=rate, cap=cap):
+                    res = self.invoke(cap, port, path, {"format": "ogg"})
+                    self.assertIn("result", res, res)
+                    props = res["result"]["outputs"]["audio"]["props"]
+                    self.assertEqual(props["sample_rate"], rate if rate <= 50000 else 48000)
+                    self.assertAlmostEqual(props["duration"], 1, delta=0.05)
+
+    def test_ogg_uses_the_rate_of_the_selected_track(self):
+        film = os.path.join(self.tmp, "two-tracks.mkv")
+        for first, selected, expected in ((44100, 96000, 48000), (96000, 44100, 44100)):
+            with self.subTest(selected=selected):
+                subprocess.run([
+                    FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x64:d=1",
+                    "-f", "lavfi", "-i", f"sine=440:r={first}:d=1", "-f", "lavfi", "-i", f"sine=880:r={selected}:d=1",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-disposition:a:0", "0",
+                    "-disposition:a:1", "default", "-c:a", "pcm_s16le", film], check=True)
+                res = self.invoke("video.audio.extract@1", "video", film, {"format": "ogg"})
+                self.assertIn("result", res, res)
+                audio = res["result"]["outputs"]["audio"]
+                self.assertEqual(audio["props"]["sample_rate"], expected)
+                samples = self.video_samples(audio["path"])
+                self.assertGreater(self.level(samples, 880, 0.1, 0.8), self.level(samples, 440, 0.1, 0.8) + 20)
+
     def test_denoise_keeps_the_sound_in_time(self):
         for rate in (8000, 44100, 48000):
             with self.subTest(rate=rate):

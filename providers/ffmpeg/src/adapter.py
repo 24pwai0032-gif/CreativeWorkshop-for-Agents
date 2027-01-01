@@ -832,6 +832,18 @@ def _audio_codec(fmt, inp):
     return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
+def _ogg_rate(inp, codec):
+    """The bundled Vorbis encoder accepts rates through 50 kHz. Resample only higher rates."""
+    if codec != "libvorbis":
+        return []
+    # FFmpeg may choose a later track. Decode one frame with the same stream selection.
+    probe = subprocess.run([FFMPEG, "-hide_banner", "-i", inp, "-vn", "-frames:a", "1", "-f", "null", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    output = probe.stderr.partition("\nOutput #0, null,")[2]
+    rate = re.search(r"Stream #0:0[^:]*: Audio:.*?,\s*(\d+) Hz", output)
+    return ["-ar", "48000"] if rate and int(rate[1]) > 50000 else []
+
+
 def _encode_lossy(args, codec, bitrate, out, after=()):
     try:
         _run(args + ["-b:a", bitrate, out, *after])
@@ -847,7 +859,7 @@ def audio_format_convert(inp, s, out_dir):
     bitrate = str(s.get("bitrate", "192k"))
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec])
+    args = ["-i", inp, "-vn"] + (OPUS_SOUND if codec == "libopus" else ["-c:a", codec]) + _ogg_rate(inp, codec)
     if lossy:
         _encode_lossy(args, codec, bitrate, out)
     else:
@@ -1266,7 +1278,7 @@ def video_audio_extract(inp, s, out_dir):
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
     # Sound that starts after the picture keeps the silence before it, so that captions made from it fit the video.
-    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec]
+    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec] + _ogg_rate(inp, codec)
     if lossy:
         _encode_lossy(args, codec, "192k", out, _picture_in_play())
     else:
