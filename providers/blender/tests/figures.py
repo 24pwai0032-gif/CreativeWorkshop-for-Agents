@@ -17,6 +17,7 @@ SIDE = {"thigh": ("hips", (0.1, 0.92, 0)), "shin": ("thigh", (0.1, 0.5, 0)), "fo
         "hand": ("forearm", (0.72, 1.44, 0))}
 FINGERS = {"index 1": ("hand", (0.8, 1.44, 0.02)), "index 2": ("index 1", (0.84, 1.44, 0.02)), "index 3": ("index 2", (0.87, 1.44, 0.02)),
            "thumb 1": ("hand", (0.75, 1.43, 0.04)), "thumb 2": ("thumb 1", (0.78, 1.42, 0.07)), "thumb 3": ("thumb 2", (0.8, 1.42, 0.09))}
+PALM = {"index 0": ("hand", (0.74, 1.44, 0.01)), "index 1": ("index 0", FINGERS["index 1"][1])}         # some hands have a bone inside the palm
 # The box around each part, from its beginning.
 BOXES = {"hips": ((-0.14, -0.08, -0.09), (0.14, 0.12, 0.09)), "spine": ((-0.12, 0, -0.08), (0.12, 0.17, 0.08)), "chest": ((-0.16, 0, -0.1), (0.16, 0.25, 0.1)),
          "neck": ((-0.04, 0, -0.04), (0.04, 0.1, 0.04)), "head": ((-0.09, 0, -0.1), (0.09, 0.24, 0.12)), "thigh": ((-0.07, -0.42, -0.07), (0.07, 0, 0.07)),
@@ -26,15 +27,17 @@ BOXES = {"hips": ((-0.14, -0.08, -0.09), (0.14, 0.12, 0.09)), "spine": ((-0.12, 
 
 
 def bones(fingers=False, legs=1.0, hips=1.0, feet=1.0, arms_down=0):
-    """Each bone as (part, side), with the one that holds it and where it begins. The numbers change the build of the figure."""
+    """Each bone as (part, side), with the one that holds it and where it begins. The numbers change the build of the figure, and fingers can be
+    "palm" for a hand with a bone inside the palm."""
     found = {(part, None): ((above, None) if above else None, np.array(place, float)) for part, (above, place) in MIDDLE.items()}
+    more = {**PALM, **FINGERS, **PALM} if fingers == "palm" else FINGERS if fingers else {}
     for side, sign in SIDES.items():
-        for part, (above, place) in {**SIDE, **(FINGERS if fingers else {})}.items():
+        for part, (above, place) in {**SIDE, **more}.items():
             place = np.array(place, float)
-            if "arm" in part or part == "hand" or part in FINGERS:      # an A-pose lets the arms hang a little
+            if "arm" in part or part == "hand" or part in FINGERS or part in PALM:      # an A-pose lets the arms hang a little
                 shoulder = np.array(SIDE["upper arm"][1], float)
                 place = shoulder + (place - shoulder) @ turned("z", -arms_down).T
-            holder = (above, side) if above in SIDE or above in FINGERS else (above, None)
+            holder = (above, side) if above in SIDE or above in FINGERS or above in PALM else (above, None)
             found[part, side] = holder, place * (sign, 1, 1)
     up = (legs - 1) * (0.92 - 0.09)
     for (part, side), (_, place) in found.items():
@@ -58,7 +61,7 @@ def turned(axis, degrees):
 # --- the figure ---------------------------------------------------------------------------------------------------------------------------------
 
 MIXAMO = {"hips": "Hips", "spine": "Spine", "chest": "Spine2", "neck": "Neck", "head": "Head", "thigh": "UpLeg", "shin": "Leg", "foot": "Foot",
-          "toes": "ToeBase", "collar": "Shoulder", "upper arm": "Arm", "forearm": "ForeArm", "hand": "Hand",
+          "toes": "ToeBase", "collar": "Shoulder", "upper arm": "Arm", "forearm": "ForeArm", "hand": "Hand", "index 0": "InHandIndex",
           **{f"index {n}": f"HandIndex{n}" for n in (1, 2, 3)}, **{f"thumb {n}": f"HandThumb{n}" for n in (1, 2, 3)}}
 
 
@@ -141,7 +144,7 @@ def figure(path, name=mixamo, turns=None, unit=1.0, lying=False, split=(), place
         box = corners(low, high)
         if bone[0] in ("thigh", "shin"):
             box[:, 1] *= build.get("legs", 1)
-        if bone[0] in ("collar", "upper arm", "forearm", "hand", *FINGERS):
+        if bone[0] in ("collar", "upper arm", "forearm", "hand", *FINGERS, *PALM):
             box = box @ (turned("z", -build.get("arms_down", 0)) if bone[0] != "collar" else np.eye(3)).T * (SIDES[bone[1]], 1, 1)
         order.append((FACES + 8 * len(points)).ravel())
         points.append(box + parts[bone[:2]][1] + place)

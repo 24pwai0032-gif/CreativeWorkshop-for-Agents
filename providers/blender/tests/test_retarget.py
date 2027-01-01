@@ -20,7 +20,7 @@ import adapter  # noqa: E402
 import figures  # noqa: E402
 import person  # noqa: E402
 import retarget  # noqa: E402
-from figures import MIXAMO, bones, bvh, figure, jump, turn_of, turned, walk  # noqa: E402
+from figures import bones, bvh, figure, jump, turn_of, turned, walk  # noqa: E402
 
 LIMBS = (("thigh", "shin"), ("shin", "foot"), ("upper arm", "forearm"), ("forearm", "hand"))
 SETTINGS = {"animation": "", "start": 0, "seconds": 0, "travel": True, "fps": 30, "name": ""}
@@ -347,6 +347,39 @@ class RetargetTests(unittest.TestCase):
         self.move(self.file("hands.glb"), self.walking)
         self.assertIn("fingers", self.props["warnings"][0])
 
+    def test_bone_inside_the_palm(self):
+        names = {"mixamo": figures.mixamo,
+                 "unreal": lambda part, side: {"index 0": "index_metacarpal"}.get(part, part.replace(" ", "_0")) + (f"_{side[0]}" if side else "")}
+        turns, hips, stands = walk(1.5)
+        for side, sign in figures.SIDES.items():
+            for number, bend in enumerate((5, 30, 60, 90)):
+                turns[f"index {number}", side] = turns["hand", side] @ turned("z", np.full(91, -bend * sign))
+        for name, call in names.items():
+            for one, other in (("palm", "palm"), ("palm", True), (True, "palm")):       # the character and the recorded person
+                with self.subTest(name, character=one, recording=other):
+                    figure(self.file("hands.glb"), call, fingers=one)
+                    bvh(self.file("hands.bvh"), (turns, hips, stands), lambda part, side: call(part, side).split(":")[-1], fingers=other)
+                    played = self.move(self.file("hands.glb"), self.file("hands.bvh"))
+                    self.assertNotIn("warnings", self.props)
+                    for number in (1, 2):
+                        way = recorded((turns, hips, stands), f"index {number}", f"index {number + 1}", fingers=other)
+                        self.assertLess(apart(played.limb(f"index {number}", f"index {number + 1}", call), way), 1)
+                    for side, sign in figures.SIDES.items():        # the last one shows no direction, but it turns
+                        last = played.places[:, played.number(call("index 3", side)), :3, 0] * sign
+                        self.assertLess(apart(last, turns["index 3", side][::2, :, 0] * sign), 1)
+
+    def test_fingers_told_by_names(self):
+        for names, expected in (("LeftInHandIndex LeftHandIndex1 LeftHandIndex2 LeftHandIndex3", [1, 2, 3]),
+                                ("index_metacarpal_l index_01_l index_02_l index_03_l", [1, 2, 3]),
+                                ("LeftHandIndex1 LeftHandIndex2 LeftHandIndex3 LeftHandIndex4", [0, 1, 2]),
+                                ("SkinHandIndex1_L SkinHandIndex2_L SkinHandIndex3_L", [0, 1, 2]), ("LeftInHandIndex", [0]),
+                                ("leftThumbMetacarpal leftThumbProximal leftThumbDistal", [0, 1, 2]),
+                                ("thumb_metacarpal_l thumb_01_l thumb_02_l thumb_03_l", [1, 2, 3])):
+            names = names.split()
+            tree = person.Tree(["LeftHand", *names], range(-1, len(names)), np.zeros((len(names) + 1, 3)))
+            chain, = person._fingers(tree, 0).values()
+            self.assertEqual([bone - 1 for bone in chain], expected, names)
+
     def test_two_people_in_one_file(self):
         file = figure(None, place=(-1, 0, 0))
         figure(self.file("two.glb"), place=(1, 0, 0), legs=0.7, start=file)
@@ -630,7 +663,6 @@ class RetargetTests(unittest.TestCase):
                                "lThighBend": ("left", "thigh", False), "J_Bip_C_Head": (None, "head", False), "HeadTop_End": (None, "head", True),
                                "Armature|shin.R.001": ("right", "shin", False), "Spine2": (None, None, False)}.items():
             self.assertEqual(person._words(name), expected, name)
-        self.assertEqual(len(MIXAMO), 19)
 
 
 if __name__ == "__main__":

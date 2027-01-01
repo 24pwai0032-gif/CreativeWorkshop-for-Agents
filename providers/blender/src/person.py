@@ -17,6 +17,7 @@ WORDS = (("thumb", "thumb"), ("index", "index"), ("middle", "middle"), ("mid", "
          ("forearm", "forearm"), ("lowerarm", "forearm"), ("lowarm", "forearm"), ("elbow", "forearm"),
          ("upperarm", "upper arm"), ("uparm", "upper arm"), ("shldr", "upper arm"), ("hand", "hand"), ("wrist", "hand"),
          ("collar", "collar"), ("clavicle", "collar"), ("head", "head"), ("neck", "neck"))
+PALM = re.compile(r"(?i:carpal|palm)|In[ _]?Hand|(?<![A-Za-z])in[ _]?hand")       # a bone inside the palm, before the first joint of a finger
 CERTAIN = ("shin", "thigh", "forearm", "upper arm")         # a bone of these that is cut in two keeps its name
 
 
@@ -184,15 +185,15 @@ def _fingers(tree, hand):
     """Up to three bones for each finger, the first next to the palm."""
     found = {}
     for finger in FINGERS:
-        first = _next(tree, hand, finger)
-        while first is not None and "in" in re.findall(r"[A-Z]?[a-z]+", tree.names[first].replace("In", "In ")) and _next(tree, first, finger) is not None:
-            first = _next(tree, first, finger)      # a bone inside the palm
-        chain = []
-        while first is not None and len(chain) < 3:
-            chain.append(first)
-            first = _next(tree, first, finger)
+        chain, bone = [], _next(tree, hand, finger)
+        while bone is not None:
+            chain.append(bone)
+            bone = _next(tree, bone, finger)
+        joints = [bone for bone in chain if not PALM.search(tree.names[bone])]
+        if len(joints) >= (3 if finger == "thumb" else 1):      # the bone that a thumb has in the palm can be its first joint
+            chain = joints
         if chain:
-            found[finger] = chain
+            found[finger] = chain[:3]
     return found
 
 
