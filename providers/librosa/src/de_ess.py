@@ -72,7 +72,12 @@ def soften(path, settings, out_dir):
 
     out = os.path.join(out_dir, "softened.wav")
     # Only floating point holds the peaks above full scale of a 32-bit float recorder. 24 bits would cut them off flat.
-    soundfile.write(out, sound, rate, subtype="FLOAT" if np.abs(sound).max() > 1 else "PCM_24")
+    if np.abs(sound).max() > 1:
+        # libsndfile puts the current time in the PEAK chunk of float WAV files.
+        from scipy.io import wavfile
+        wavfile.write(out, rate, sound)
+    else:
+        soundfile.write(out, sound, rate, subtype="PCM_24")
     return {"audio": {"path": out, "format": "wav", "props": {
         "duration": round(len(sound) / rate, 3), "sample_rate": rate, "channels": sound.shape[1],
         "sounds_softened": int(count), "most_reduction_db": round(float(cut.max()), 1)}}}

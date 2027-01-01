@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 import numpy as np
@@ -77,6 +78,18 @@ class DeEssTests(unittest.TestCase):
         made, props = self.soften(loud)
         self.assertEqual(props["sounds_softened"], 0)
         np.testing.assert_allclose(made, loud, atol=1e-6)
+
+    def test_float_output_does_not_record_the_time_of_export(self):
+        loud = self.voice * (1.5 / np.abs(self.voice).max())
+
+        def export():
+            self.soften(loud)
+            with open(os.path.join(self.folder, "softened.wav"), "rb") as f:
+                return f.read()
+
+        first = export()
+        time.sleep(1.1)
+        self.assertTrue(first == export(), "two exports of the same samples must be identical")
 
     def test_leaves_a_soft_s_alone(self):
         sound = self.voice + hiss(self.level - 15)
