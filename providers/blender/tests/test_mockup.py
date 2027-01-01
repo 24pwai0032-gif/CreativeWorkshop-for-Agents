@@ -271,6 +271,27 @@ class MockupTests(unittest.TestCase):
         self.assertAlmostEqual(share((300, 300), "poster", size=0.4)[1], 0.4, delta=0.01)
         self.assertEqual(share((300, 300), "poster", size=0.4, fit="fill")[1:], (1, 1))
 
+    def test_a_design_that_nearly_fits_is_shown_to_its_edge(self):
+        """Such as a screenshot of another phone. Each has a red line along its edge."""
+        for product, size, line in (("phone", (1080, 2400), 20), ("laptop", (3024, 1964), 20), ("can", (1520, 1000), 20), ("mug", (1000, 1040), 20)):
+            design = Image.new("RGB", size, (20, 22, 30))
+            draw = ImageDraw.Draw(design)
+            draw.rectangle((0, 0, size[0] - 1, size[1] - 1), outline=RED, width=line)
+            draw.ellipse((size[0] // 4, size[1] // 4, size[0] * 3 // 4, size[1] * 3 // 4), fill=GREEN)
+            with self.subTest(product=product, size=size):
+                _, picture, _ = self.model(design, product=product, color="#0000ff")
+                left, top, right, bottom = Image.fromarray(where(picture, RED)).getbbox()
+                self.assertAlmostEqual((right - left) / (bottom - top) / (size[0] / size[1]), 1, delta=0.01)
+                shown = np.asarray(picture.convert("RGB").crop((left, top, right, bottom)).resize((size[0] // 4, size[1] // 4), Image.Resampling.BOX), int)
+                for edge in (shown[1], shown[-2], shown[:, 1], shown[:, -2]):       # the whole line on each side, and nothing from around it
+                    self.assertLess(np.abs(edge - RED).max(), 40)
+                draw.rectangle((0, size[1] // 2, size[0], size[1]), fill=GREEN)         # without a colour of its own, the rest goes on like the edge
+                _, picture, _ = self.model(design, product=product)
+                pixels = np.asarray(picture.convert("RGB"), int)
+                for side in (pixels[:, 0], pixels[:, -1]):
+                    self.assertLess(np.abs(side[:int(len(side) * 0.48)] - RED).max(), 40)
+                    self.assertLess(np.abs(side[int(len(side) * 0.52):] - GREEN).max(), 40)
+
     def test_a_logo_keeps_its_distance_and_its_empty_edge_does_not_count(self):
         for product, usual in (("mug", 0.7), ("phone", 0.7), ("box", 0.7)):
             for room in (0, 300):
