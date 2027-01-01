@@ -3194,6 +3194,18 @@ class FFmpegAdapterTests(unittest.TestCase):
                         gain = 1 - max(0, pan) if speaker in left else 1 + min(0, pan) if speaker in right else 1
                         self.assertAlmostEqual(max(sound[speaker::count]), 0.8 * gain, delta=0.002)
 
+    def test_panning_keeps_both_low_frequency_channels(self):
+        # WAV speaker masks cannot describe these layouts. Test the filter directly.
+        for layout, channels, second in (("7.2.3", 12, 11), ("22.2", 24, 18)):
+            with self.subTest(layout=layout):
+                tones = "|".join(["0.5"] * channels)
+                raw = subprocess.check_output([
+                    FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"aevalsrc={tones}:s=48000:d=0.1:c={layout}",
+                    "-af", adapter._pan_surround(layout, 0.5), "-f", "f32le", "-"])
+                samples = array.array("f", raw)
+                self.assertEqual(len(samples), channels * 4800)
+                self.assertEqual((samples[0], samples[1], samples[3], samples[second]), (0.25, 0.5, 0.5, 0.5))
+
     def test_panning_unnamed_speakers_says_what_to_do(self):
         path = os.path.join(self.tmp, "unnamed.wav")
         with wave.open(path, "wb") as f:

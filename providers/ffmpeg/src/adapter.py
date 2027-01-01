@@ -906,11 +906,15 @@ def _pan_surround(layout, pan):
     layouts = subprocess.run([FFMPEG, "-hide_banner", "-layouts"], capture_output=True, text=True).stdout
     names = re.search(rf"^{re.escape(layout or '')}\s+(\w+(?:\+\w+)+)\s*$", layouts, re.MULTILINE)
     if not names:
-        raise Stop("audio.unnamed-speakers", "this recording does not say which channels are left and right",
+        raise Stop("audio.unnamed-speakers", "the left and right speakers could not be identified for this channel layout",
                    "make it stereo with audio.format.channels first, or leave pan at 0")
     gains = {"L": 1 - max(0.0, pan), "R": 1 + min(0.0, pan)}
     # FL, BL and SL are on the left. So is FLC, left of the center.
-    return f"pan={layout}|" + "|".join(f"{name}={gains.get(name.rstrip('C')[-1:], 1):.3f}*{name}" for name in names[1].split("+"))
+    # The pan filter reads LFE2 as LFE. Address the speakers by index
+    # in the order given by FFmpeg, using their names only for the gains.
+    speakers = names[1].split("+")
+    return f"pan={layout}|" + "|".join(
+        f"c{i}={gains.get(name.rstrip('C')[-1:], 1):.3f}*c{i}" for i, name in enumerate(speakers))
 
 
 def audio_mix_volume(inp, s, out_dir):
