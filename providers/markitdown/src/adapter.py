@@ -15,6 +15,7 @@ import openpyxl
 from markitdown import MarkItDown, StreamInfo
 from markitdown._exceptions import ResourceLimitExceeded
 from markitdown.converter_utils._pdf import open_pdf
+from markitdown.converters._markdownify import _CustomMarkdownify
 from markitdown.converters._pdf_converter import _extract_form_content_from_words, _merge_partial_numbering_lines
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.formula.translate import Translator, TranslatorError
@@ -28,6 +29,17 @@ from pdfminer.utils import decode_text
 
 _MD = None
 csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
+
+
+def _escaping_pipes(cell):
+    """A | inside a table cell would end the cell, and markdownify leaves it bare."""
+    def convert(self, el, text, parent_tags):
+        return cell(self, el, text.replace("|", "\\|"), parent_tags)
+    return convert
+
+
+_CustomMarkdownify.convert_td = _escaping_pipes(_CustomMarkdownify.convert_td)
+_CustomMarkdownify.convert_th = _escaping_pipes(_CustomMarkdownify.convert_th)
 
 
 def _converter():
