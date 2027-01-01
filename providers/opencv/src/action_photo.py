@@ -127,7 +127,7 @@ def make(path, settings, out_dir):
         result = cv2.resize(np.ascontiguousarray(result), (wide, result.shape[0]), interpolation=cv2.INTER_CUBIC)
         height, width = result.shape[:2]
     out = os.path.join(out_dir, "action-photo.png")
-    ok, data = cv2.imencode(".png", result.round().astype(np.uint8))
+    ok, data = cv2.imencode(".png", result.clip(0, 255).round().astype(np.uint8))
     if not ok:
         raise OSError("the picture could not be written")
     data.tofile(out)                                       # imwrite fails on non-Latin Windows paths
