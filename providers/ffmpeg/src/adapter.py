@@ -3121,36 +3121,38 @@ def audio_edit_split_pauses(inp, s, out_dir):
                         "props": {"format": "zip", "count": len(takes), "bytes": os.path.getsize(out)}}}
 
 
+def _cut_parts(inp, seconds, codec, quality, stage, fmt):
+    """Cut a recording into files of so many seconds. FFmpeg's own splitter cuts only between frames, and when it cuts
+    straight to MP3 or FLAC, parts can start with a gap or have no length. Decode once, then cut at the exact samples."""
+    whole = os.path.join(stage, "whole.wav")
+    _run(["-i", inp, "-vn", "-map_metadata", "-1", "-c:a", _probe(inp)["wav_codec"], "-rf64", "auto", whole])
+    with open(whole, "rb") as file:
+        sound = bleeps.Wav(file, None)
+    rate, total = sound.rate, (os.path.getsize(whole) - sound.start) // sound.block
+    cuts = [0]
+    while cuts[-1] < total:
+        cuts.append(min(total, round(len(cuts) * seconds * rate)))
+    parts = list(enumerate(zip(cuts, cuts[1:])))
+    for at in range(0, len(parts), 50):  # many parts a run, within the command line limit of Windows
+        batch = parts[at:at + 50]
+        _run([arg for _, (start, _) in batch for arg in ("-ss", f"{start / rate:.6f}", "-i", "whole.wav")] +
+             [arg for i, (number, (start, end)) in enumerate(batch) for arg in (
+                 "-map", str(i), "-af", f"atrim=end_sample={end - start}", "-c:a", codec, *quality, f"part_{number:04d}.{fmt}")],
+             cwd=stage)
+    os.remove(whole)
+
+
 def audio_edit_split(inp, s, out_dir):
     seg = max(0.25, float(s.get("segment_seconds", 1.0)))
     fmt = str(s.get("format", "wav")).lower()
     codec, lossy = _audio_codec(fmt, inp)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
-        pattern = _numbered(stage, f"part_%04d.{fmt}")
-        # FFmpeg cuts only between frames. Choose a frame size that fits the length of a part.
-        length = round(seg * _probe(inp)["sample_rate"])
-        frame = max((size for size in range(256, 1025) if length % size == 0), default=256)
-        args = ["-i", inp, "-vn", "-af", f"asetnsamples={frame}:p=0", "-f", "segment", "-segment_time", f"{seg:.3f}", "-c:a", codec]
-        if fmt in ("flac", "mp3"):
-            # Cut straight to FLAC, every part keeps its place in the recording and has no length. Cut straight to MP3,
-            # the parts start with a gap, and what the encoder held back can become a last part without sound.
-            # Cut to WAV first.
-            args[-1] = _probe(inp)["wav_codec"]
-            _run(args + [_numbered(stage, "part_%04d.wav")])
-            waves = sorted(name for name in os.listdir(stage) if name.endswith(".wav"))
-            quality = ["-b:a", "192k"] if lossy else []
-            for at in range(0, len(waves), 50):  # many files a run, within the command line limit of Windows
-                batch = waves[at:at + 50]
-                _run([arg for name in batch for arg in ("-i", name)] +
-                     [arg for n, name in enumerate(batch) for arg in ("-map", str(n), "-c:a", codec, *quality, name[:-3] + fmt)],
-                     cwd=stage)
-            for name in waves:
-                os.remove(os.path.join(stage, name))
-        elif lossy:
-            _encode_lossy(args, codec, "192k", pattern)
+        if fmt in ("wav", "flac", "mp3"):
+            _cut_parts(inp, seg, codec, ["-b:a", "192k"] if lossy else [], stage, fmt)
         else:
-            _run(args + [pattern])
+            _encode_lossy(["-i", inp, "-vn", "-f", "segment", "-segment_time", f"{seg:.3f}", "-c:a", codec], codec, "192k",
+                          _numbered(stage, f"part_%04d.{fmt}"))
         out = os.path.join(out_dir, "audio-parts.zip")
         files = _pack_zip(stage, out, {"segment_seconds": seg, "format": fmt})
     finally:

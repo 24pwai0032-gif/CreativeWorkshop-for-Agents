@@ -1286,6 +1286,29 @@ class FFmpegAdapterTests(unittest.TestCase):
                         self.assertAlmostEqual(len(sound) / rate, seconds, delta=0.001)
                         self.assertGreater(max(sound[:rate // 200]), 0.3)       # the tone plays from the first 5 ms on
 
+    def test_split_cuts_at_the_asked_times_also_between_samples(self):
+        # 0.333 s is 14685.3 samples at 44.1 kHz: no cut may miss its time by more than half a sample, and nothing may add up.
+        for rate, seconds, count in ((44100, 0.333, 4), (44100, 1.005, 4), (22050, 0.25, 60), (44100, 0.333, 2.4)):
+            tone, total = os.path.join(self.tmp, "steady.wav"), round(rate * seconds * count)
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc=0.5*sin(2*PI*440*t):s={rate}:d=60,"
+                            f"atrim=end_sample={total}", tone], check=True)
+            samples = lambda path: array.array("h", subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "s16le", "-"]))
+            for fmt in ("wav", "flac", "mp3"):
+                with self.subTest(rate=rate, seconds=seconds, count=count, fmt=fmt):
+                    res = self.invoke("audio.edit.split@1", "audio", tone, {"format": fmt, "segment_seconds": seconds})
+                    parts = tempfile.mkdtemp(dir=self.tmp)
+                    with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as zf:
+                        zf.extractall(parts)
+                    made = [samples(os.path.join(parts, name)) for name in sorted(os.listdir(parts)) if name.endswith(fmt)]
+                    self.assertEqual(len(made), math.ceil(count))
+                    at = 0
+                    for number, part in enumerate(made[:-1], 1):
+                        at += len(part)
+                        self.assertLessEqual(abs(at - number * seconds * rate), 0.5 + 1e-6)
+                    self.assertEqual(at + len(made[-1]), total)
+                    if fmt != "mp3":
+                        self.assertEqual(sum(made, array.array("h")), samples(tone))
+
     def test_split_low_rate_audio_to_ogg(self):
         speech = os.path.join(self.tmp, "speech.wav")
         subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "sine=r=22050:d=2", speech], check=True, capture_output=True)
