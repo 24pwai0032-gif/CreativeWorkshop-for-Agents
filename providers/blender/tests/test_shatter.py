@@ -288,7 +288,12 @@ class ShatterTests(unittest.TestCase):
                 early = np.linalg.norm(movie.middles(0.7) - start, axis=1) > 0.02
                 self.assertTrue(early.any() and not early.all())
                 self.assertGreater(start[early, axis].min(), start[~early, axis].mean())
-                self.assertTrue((np.linalg.norm(movie.middles(3) - start, axis=1) > 0.02).all())
+                gone = np.linalg.norm(movie.middles(3) - start, axis=1) > 0.02
+                if style == "crumble":      # the lowest pieces lie on the ground already and can stay there
+                    self.assertTrue(gone[start[:, 1] > 1].all())
+                    self.assertLess(movie.middles(3)[:, 1].mean(), start[:, 1].mean() / 2)
+                else:
+                    self.assertTrue(gone.all())
         self.assertGreater(movie.middles(3)[:, 0].mean(), start[:, 0].mean() + 1)
 
     def test_the_wind_carries_a_thin_model_as_far_as_a_solid_one(self):
