@@ -44,6 +44,14 @@ class TestMarkitdownAdapter(unittest.TestCase):
             "output_dir": self.tmp.name,
         })["outputs"]["document"]["path"]
 
+    def test_a_pipe_inside_a_table_cell_does_not_start_a_new_column(self):
+        path = os.path.join(self.tmp.name, "pipes.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("<table><tr><th>a|b</th><th>c</th></tr><tr><td>1 | 2</td><td>3</td></tr></table>")
+        text = adapter._extract_markdown(path)
+        self.assertIn("| a\\|b | c |", text)
+        self.assertIn("| 1 \\| 2 | 3 |", text)
+
     def test_exports_only_the_selected_sheet(self):
         for sheet, included, excluded in [("", "Banner", "Private"), ("Other", "Private", "Banner"),
                                           ("Other ", "Public", "Private")]:
