@@ -7,6 +7,7 @@
 - Fading and trimming MP3 and AAC recordings that do not store their length work. Before, a fade-out could silence the last seconds or do nothing, and a trim near the end could be refused.
 - OGG conversion and extraction keep sample rates through 50 kHz. Higher rates such as 96 kHz now convert at 48 kHz.
 - Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
+- Moving surround sound to the left or right keeps every speaker. It became stereo before, and could get so loud that it was cut off flat.
 - `document.convert.html-to-pdf` refuses PDF, Word, RTF and Markdown files and says what to do. It used to print their file code or markup as the text of a new PDF.
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Cropping an SVG to its content no longer counts what a `<switch>` leaves out, such as the placeholder that Illustrator puts in the corner.

@@ -913,15 +913,33 @@ def audio_master_normalize(inp, s, out_dir):
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
+def _pan_surround(layout, pan):
+    """Turn down the speakers on one side. The ones in the middle and every channel stay."""
+    layouts = subprocess.run([FFMPEG, "-hide_banner", "-layouts"], capture_output=True, text=True).stdout
+    names = re.search(rf"^{re.escape(layout or '')}\s+(\w+(?:\+\w+)+)\s*$", layouts, re.MULTILINE)
+    if not names:
+        raise Stop("audio.unnamed-speakers", "the left and right speakers could not be identified for this channel layout",
+                   "make it stereo with audio.format.channels first, or leave pan at 0")
+    gains = {"L": 1 - max(0.0, pan), "R": 1 + min(0.0, pan)}
+    # FL, BL and SL are on the left. So is FLC, left of the center.
+    # The pan filter reads LFE2 as LFE. Address the speakers by index
+    # in the order given by FFmpeg, using their names only for the gains.
+    speakers = names[1].split("+")
+    return f"pan={layout}|" + "|".join(
+        f"c{i}={gains.get(name.rstrip('C')[-1:], 1):.3f}*c{i}" for i, name in enumerate(speakers))
+
+
 def audio_mix_volume(inp, s, out_dir):
     gain = float(s.get("gain_db", 3.0))
     pan = float(s.get("pan", 0.0))
     parts = [f"volume={gain}dB:precision=double"]
     if pan != 0.0:
-        if _probe(inp)["channels"] == 1:
+        info = _probe(inp)
+        if info["channels"] == 1:
             # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides start as loud as it is.
             parts.append("pan=stereo|c0=c0|c1=c0")
-        parts.append(f"stereotools=balance_out={pan:.3f}")
+        # stereotools would mix surround sound down to stereo
+        parts.append(_pan_surround(info["channel_layout"], pan) if info["channels"] > 2 else f"stereotools=balance_out={pan:.3f}")
     return {"audio": _audio_filter(inp, ",".join(parts), out_dir)}
 
 
