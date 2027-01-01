@@ -4,6 +4,7 @@
 
 - Optimizing an SVG keeps the shapes of a drawing that is far from zero, such as a map or an icon on a moved Inkscape layer. They were shifted or lost before.
 - Joining or mixing a mono clip with a stereo one keeps the mono clip as loud as it was. It became 3 dB quieter before, in recordings and in videos.
+- Splitting a recording into MP3 parts gives parts without a gap at the start, and no broken last file. WAV, FLAC and MP3 parts are cut at the exact sample, where they could be up to a tenth of a second off.
 - Fading and trimming MP3 and AAC recordings that do not store their length work. Before, a fade-out could silence the last seconds or do nothing, and a trim near the end could be refused.
 - OGG conversion and extraction keep sample rates through 50 kHz. Higher rates such as 96 kHz now convert at 48 kHz.
 - Moving a mono recording to the left or right keeps it as loud as it was. The whole recording became 3 dB quieter before, even for the smallest move.
