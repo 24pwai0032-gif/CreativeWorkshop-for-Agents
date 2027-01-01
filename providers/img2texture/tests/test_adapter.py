@@ -64,7 +64,7 @@ class Img2TextureTests(unittest.TestCase):
 
     def test_animations_and_pages_are_refused_before_writing(self):
         frames = [Image.new("RGB", (40, 30), c) for c in ("red", "blue", "green")]
-        for ext in ("gif", "webp", "png", "tiff"):
+        for ext in ("gif", "webp", "png", "tiff", "mpo"):
             with self.subTest(ext=ext):
                 path = os.path.join(self.tmp, f"moving.{ext}")
                 frames[0].save(path, save_all=True, append_images=frames[1:], duration=100)

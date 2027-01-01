@@ -61,11 +61,13 @@ class Adapter(unittest.TestCase):
 
     def test_print_sheets_and_icon_sets_do_not_drop_frames_or_pages(self):
         frames = [Image.new("RGB", (160, 120), c) for c in ("red", "green", "blue")]
-        for name in ("moving.gif", "pages.tif"):
+        for name in ("moving.gif", "moving.webp", "moving.png", "pages.tif", "stereo.mpo"):
             path = os.path.join(self.dir, name)
             frames[0].save(path, save_all=True, append_images=frames[1:])
             for capability in ("image.composite.print-sheet@1", "image.web.icon-set@1"):
+                before = set(os.listdir(self.dir))
                 error = self.invoke(capability, {}, path)["error"]["data"]
+                self.assertEqual(set(os.listdir(self.dir)), before)
                 self.assertIn("single-frame", error["message"], (name, capability))
 
     def test_an_animated_png_stays_a_png_when_its_colours_are_adjusted(self):

@@ -95,7 +95,7 @@ class ColourScienceTests(unittest.TestCase):
 
     def test_apply_lut_refuses_animations_and_pages_before_writing(self):
         frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue", "green")]
-        for ext in ("gif", "webp", "png", "tiff"):
+        for ext in ("gif", "webp", "png", "tiff", "mpo"):
             with self.subTest(ext=ext):
                 photo = os.path.join(self.tmp, f"moving.{ext}")
                 frames[0].save(photo, save_all=True, append_images=frames[1:], duration=100)
