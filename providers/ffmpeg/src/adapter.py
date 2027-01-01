@@ -833,8 +833,15 @@ def _audio_codec(fmt, inp):
 
 
 def _ogg_rate(inp, codec):
-    """OGG has no bitrates for more than 48 kHz, so such a recording becomes 48 kHz, as it does in an MP3."""
-    return ["-ar", "48000"] if codec == "libvorbis" and _probe(inp)["sample_rate"] > 48000 else []
+    """The bundled Vorbis encoder accepts rates through 50 kHz. Resample only higher rates."""
+    if codec != "libvorbis":
+        return []
+    # FFmpeg may choose a later track. Decode one frame with the same stream selection.
+    probe = subprocess.run([FFMPEG, "-hide_banner", "-i", inp, "-vn", "-frames:a", "1", "-f", "null", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    output = probe.stderr.partition("\nOutput #0, null,")[2]
+    rate = re.search(r"Stream #0:0[^:]*: Audio:.*?,\s*(\d+) Hz", output)
+    return ["-ar", "48000"] if rate and int(rate[1]) > 50000 else []
 
 
 def _encode_lossy(args, codec, bitrate, out, after=()):
