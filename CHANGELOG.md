@@ -13,6 +13,7 @@
 - The scikit-image utilities work when the CreativeWorkshop folder has square brackets in its path. Before, none of them could read a picture.
 - Cropping an SVG to its content no longer counts what a `<switch>` leaves out, such as the placeholder that Illustrator puts in the corner.
 - Splitting, reversing and extracting frames work when a folder in the path has a `%` in its name.
+- Splitting a recording at its pauses keeps 24-bit, 32-bit and floating-point sound. Every take became 16-bit before.
 - Titles behind people keep the exact colours of full-range video. Blues became slightly weaker before.
 - Adding a title, author, copyright or description to a sound file keeps its other tags. A WAV or AIFF went on showing the old author in many programs, and its album, date and other tags were no longer read. In FLAC, Ogg and Opus files, accented letters from an older program were lost.
 - Compressing, converting, trimming, resizing and other changes to the picture of a video keep all its sound tracks and subtitles. Tools that leave one out now say so.
