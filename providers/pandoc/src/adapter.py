@@ -38,7 +38,7 @@ CHARSET = re.compile(rb"""(?:<meta[^>]+charset|^\s*<\?xml[^>]+encoding)\s*=\s*["
 # Browsers read these names as the larger Windows encoding, or know them where Python does not.
 CHARSETS = {"ascii": "cp1252", "iso8859-1": "cp1252", "iso8859-9": "cp1254", "shift_jis": "cp932", "gb2312": "gb18030",
             "gbk": "gb18030", "euc_kr": "cp949", "windows-31j": "cp932", "windows-874": "cp874", "windows-949": "cp949",
-            "iso-8859-8-i": "iso8859-8"}
+            "iso-8859-8-i": "iso8859-8", "big5": "cp950", "tis-620": "cp874", "iso8859-11": "cp874"}
 
 
 def _bin():
@@ -85,6 +85,10 @@ def _as_utf8(inp, folder):
         data = f.read()
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         text = data.decode("utf-16", "replace")
+    elif (b"\x1b" in data and data.isascii() and inp.lower().endswith((".html", ".htm"))
+          and _named_encoding(data) == "iso2022_jp"):
+        # Japanese escape sequences are also valid ASCII. A UTF-8 check alone would leave them in the document.
+        text = data.decode("iso2022_jp", "replace")
     else:
         try:
             data.decode("utf-8")

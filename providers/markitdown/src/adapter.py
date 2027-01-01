@@ -34,7 +34,11 @@ csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
 def _escaping_pipes(cell):
     """A | inside a table cell would end the cell, and markdownify leaves it bare."""
     def convert(self, el, text, parent_tags):
-        return cell(self, el, text.replace("|", "\\|"), parent_tags)
+        # Nested tables are flattened into their outer cell. Escape its contents once,
+        # keeping any literal backslashes immediately before the pipe.
+        if "|" in text and el.find_parent(["td", "th"]) is None:
+            text = re.sub(r"(\\*)\|", lambda m: m[1] * 2 + r"\|", text)
+        return cell(self, el, text, parent_tags)
     return convert
 
 

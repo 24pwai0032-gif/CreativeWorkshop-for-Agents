@@ -52,6 +52,15 @@ class TestMarkitdownAdapter(unittest.TestCase):
         self.assertIn("| a\\|b | c |", text)
         self.assertIn("| 1 \\| 2 | 3 |", text)
 
+    def test_a_pipe_in_a_nested_table_is_escaped_only_once(self):
+        path = os.path.join(self.tmp.name, "nested.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(r"<table><tr><th>A</th><th>B</th></tr><tr><td><table><tr><td>a|b</td></tr></table>"
+                    r"</td><td>c\|d</td></tr></table>")
+        text = adapter._extract_markdown(path)
+        self.assertIn(r"a\|b", text)
+        self.assertIn(r"c\\\|d", text)
+
     def test_exports_only_the_selected_sheet(self):
         for sheet, included, excluded in [("", "Banner", "Private"), ("Other", "Private", "Banner"),
                                           ("Other ", "Public", "Private")]:

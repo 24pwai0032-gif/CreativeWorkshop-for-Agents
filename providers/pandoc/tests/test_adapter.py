@@ -73,6 +73,7 @@ class PandocTests(unittest.TestCase):
         source = os.path.join(self.tmp, "page.html")
         with open(source, "w", encoding="utf-8") as f:
             f.write('<html><head><meta name="viewport" content="width=device-width"><meta name="generator" content="x">'
+                    '<meta name="Generator" content="Word"><meta name="VIEWPORT" content="scale=1">'
                     '<meta name="author" content="Sara"><title>My page</title></head><body><p>Text</p></body></html>')
         made = self.call({"method": "invoke", "params": {
             "capability": "document.convert.markup@1", "settings": {"format": "md"},
@@ -82,8 +83,8 @@ class PandocTests(unittest.TestCase):
             text = f.read()
         self.assertIn("title: My page", text)
         self.assertIn("author: Sara", text)
-        self.assertNotIn("viewport", text)
-        self.assertNotIn("generator", text)
+        self.assertNotIn("viewport", text.lower())
+        self.assertNotIn("generator", text.lower())
 
     def test_html_uses_the_title_of_the_document(self):
         for front, title in (("---\ntitle: Annual report\n---\n\n", "Annual report"), ("", "Document")):
@@ -426,6 +427,9 @@ class PandocTests(unittest.TestCase):
             ("windows-874", "cp874", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35"),
             ("Shift_JIS", "cp932", "\u65e5\u672c\u8a9e \u2460"),
             ("x-sjis", "cp932", "\u65e5\u672c\u8a9e"),
+            ("Big5", "cp950", "\u5b8f\u7881"),
+            ("ISO-2022-JP", "iso2022_jp", "\u65e5\u672c\u8a9e"),
+            ("tis-620", "cp874", "\u201c\u0e44\u0e17\u0e22\u201d"),
             ("gb2312", "gbk", "\u4e2d\u6587 \u9555"),
             ("euc-kr", "cp949", "\ud55c\uad6d\uc5b4 \ub620"),
             ("iso-8859-1", "cp1252", "\u201ccaf\u00e9\u201d \u20ac5"),
