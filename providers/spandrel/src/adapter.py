@@ -155,7 +155,8 @@ def upscale(params):
     scale = int(settings.get("scale", 4))
     if scale not in (2, 3, 4):
         raise ValueError("Choose an upscale factor of 2, 3 or 4")
-    with Image.open(params["inputs"]["image"]["path"]) as image:
+    # Reading via a stream avoids a second rotation of memory-mapped 16-bit TIFFs.
+    with open(params["inputs"]["image"]["path"], "rb") as stream, Image.open(stream) as image:
         if _several_frames(image):
             if image.format == "MPO":
                 raise Refusal("this file holds several views, such as the two of a stereo photo, and only one can be upscaled",

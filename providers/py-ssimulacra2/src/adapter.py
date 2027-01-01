@@ -48,22 +48,24 @@ def _print_size(image):
 
 def _load(path):
     """The picture upright, in RGB or RGBA, with its colour profile."""
-    with Image.open(path) as im:
+    # Reading via a stream avoids a second rotation of memory-mapped 16-bit TIFFs.
+    with open(path, "rb") as stream, Image.open(stream) as im:
         if getattr(im, "n_frames", 1) > 1 and im.format != "TIFF":
             raise Unsupported("this picture moves; compressing it would keep only one frame")
         icc = im.info.get("icc_profile")
         alpha = im.has_transparency_data
         dpi = _print_size(im)
         im = ImageOps.exif_transpose(im)
-        im.info["dpi"] = dpi        # upright, and carried along by the conversions below
         if im.mode == "CMYK":
             if icc:     # the profile describes ink, which screens and web formats do not have
                 im = ImageCms.profileToProfile(im, io.BytesIO(icc), ImageCms.createProfile("sRGB"), outputMode="RGB")
-            return im.convert("RGB"), None
+            icc = None
         if im.mode.startswith(("I", "F")):
             im = _eight_bit(im)
         gray = im.mode in ("1", "L", "LA")
         im = im.convert("RGBA" if alpha else "RGB")
+        # Converting high bit depths makes a new image without the original metadata.
+        im.info["dpi"] = dpi
         return im, None if gray else icc
 
 

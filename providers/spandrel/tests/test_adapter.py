@@ -138,6 +138,15 @@ class SpandrelTests(unittest.TestCase):
             self.assertNotEqual(upscaled.getexif().get(0x0112), 6)
         self.assertEqual(self.upscale(webp, scale=2)["result"]["outputs"]["image"]["format"], "webp")
 
+    def test_rotated_uncompressed_gray_tiff_keeps_its_print_shape(self):
+        gray = Image.fromarray(np.tile(np.linspace(0, 65535, 20), (12, 1)).astype(np.uint16))
+        exif = Image.Exif()
+        exif[274] = 6
+        path = self.save("gray.tif", gray, exif=exif, dpi=(300, 150))
+        with Image.open(self.upscale(path, scale=2)["result"]["outputs"]["image"]["path"]) as im:
+            self.assertEqual(im.size, (24, 40))
+            self.assertEqual([round(float(n)) for n in im.info["dpi"]], [150, 300])
+
     def test_keeps_the_print_resolution(self):
         photo = Image.open(TEXT).convert("RGB").crop((0, 0, 20, 10))
         for name in ("photo.jpg", "photo.png", "photo.tif"):
