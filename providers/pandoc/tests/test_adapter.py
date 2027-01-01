@@ -69,6 +69,22 @@ class PandocTests(unittest.TestCase):
                     self.assertEqual(convert(source, os.path.join(home, "out"), os.path.join(home, "src", "adapter.py")),
                                      convert(SAMPLE_MD, os.path.join(self.tmp, "out"), ADAPTER))
 
+    def test_markdown_of_a_web_page_leaves_out_browser_settings(self):
+        source = os.path.join(self.tmp, "page.html")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write('<html><head><meta name="viewport" content="width=device-width"><meta name="generator" content="x">'
+                    '<meta name="author" content="Sara"><title>My page</title></head><body><p>Text</p></body></html>')
+        made = self.call({"method": "invoke", "params": {
+            "capability": "document.convert.markup@1", "settings": {"format": "md"},
+            "inputs": {"document": {"path": source, "format": "html"}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        with open(made["path"], encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("title: My page", text)
+        self.assertIn("author: Sara", text)
+        self.assertNotIn("viewport", text)
+        self.assertNotIn("generator", text)
+
     def test_html_uses_the_title_of_the_document(self):
         for front, title in (("---\ntitle: Annual report\n---\n\n", "Annual report"), ("", "Document")):
             source = os.path.join(self.tmp, "report.md")
