@@ -298,6 +298,10 @@ def convert_markup(inp, s, out_dir):
             for name in ("markdown.lua", "direction.lua"):
                 shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), os.path.join(tmp, name))
                 args.append(f"--lua-filter={name}")
+        if fmt == "md" and source.lower().endswith((".html", ".htm")):
+            shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "page_meta.lua"),
+                            os.path.join(tmp, "page_meta.lua"))
+            args.append("--lua-filter=page_meta.lua")
         unpack = fmt in ("html", "md", "rst", "tex") and source.lower().endswith(PACKED)
         if unpack:
             # Only replace paths generated for this conversion, never literal paths in the author's text.
