@@ -101,7 +101,7 @@ class ChartRaceTests(unittest.TestCase):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         path = os.path.join(folder, "table.csv")
-        with open(path, "w", encoding=encoding) as f:
+        with open(path, "w", encoding=encoding, newline="") as f:
             f.write(text)
         return path
 
@@ -117,6 +117,15 @@ class ChartRaceTests(unittest.TestCase):
                 names, _, rows = chart_race.read_table(self.table(text))
                 self.assertEqual(names, expected)
                 self.assertEqual(rows, [[1, 2], [3, 4]])
+
+    def test_multiline_headings_render_as_one_line(self):
+        for line_break in ("\r\n", "\r", "\n"):
+            with self.subTest(line_break=line_break):
+                text = f'Year,"North{line_break}East",West\r\n2024,1,2\r\n2025,3,4\r\n'
+                table = chart_race.read_table(self.table(text))
+                drawing, _ = chart_race.script(*table, width=640, height=360, fps=10)
+                self.assertIn("North East\n", drawing)
+                self.assertNotIn("\r", drawing)
 
     def test_unquoted_punctuation_that_does_not_recur_in_the_rows(self):
         for sep, label in [(";", "North, East, West, South"), (",", "A;B;C;D"), ("\t", "A,B,C,D")]:

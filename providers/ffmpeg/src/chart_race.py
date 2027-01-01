@@ -132,7 +132,8 @@ def ass_color(value):
 
 def _clean(text):
     """Words from the table must not be read as ASS commands."""
-    return str(text).replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", " ")
+    words = str(text).replace("\\", "/").replace("{", "(").replace("}", ")")
+    return words.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
 def _clock(seconds):
