@@ -5,6 +5,7 @@ measured from one common pose: standing straight, arms out to the sides. Then th
 are, at the size of the character. So a foot that stands still in the recording does not slide."""
 import os
 import re
+import sys
 import tempfile
 
 import numpy as np
@@ -363,11 +364,15 @@ def read(path, wanted, bpy, start=0, seconds=0):
     with tempfile.TemporaryDirectory() as work:
         if kind == ".bvh":
             path = _check_bvh(path, work)
+        said = None
         try:
             readers[kind]()
         except Exception as exc:        # each of these readers fails in its own way
             said = [line for line in str(exc).splitlines() if line.strip() and not line.startswith("Location:")] or [type(exc).__name__]
-            raise Problem("movement.unreadable", f"this recording is damaged: {said[-1][:200]}", "download or export it again") from exc
+        if said:
+            # Python remembers the last error, and with it the file that Blender had open. Windows cannot delete an open file.
+            sys.last_exc = sys.last_value = sys.last_traceback = None
+            raise Problem("movement.unreadable", f"this recording is damaged: {said[-1][:200]}", "download or export it again")
     skeletons = [thing for thing in scene.objects if thing.type == "ARMATURE"]
     actions = [action for action in bpy.data.actions if _curves(action)]
     if not skeletons or not actions:
