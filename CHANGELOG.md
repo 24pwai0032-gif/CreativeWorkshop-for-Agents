@@ -16,6 +16,7 @@
 - `document.convert.markup` keeps every column of CSV files that use semicolons or tabs, as Excel saves them in many countries. It used to drop part of the table.
 - Setup works from PowerShell 7 on Windows.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.
+- Converting older web pages keeps their text when they name an encoding such as `windows-1251` or `Shift_JIS`. Russian, Japanese, Arabic and other text became unreadable before, without a warning.
 
 ## 0.2.0 (2026-12-29)
 

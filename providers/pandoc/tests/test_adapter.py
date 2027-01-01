@@ -393,6 +393,47 @@ class PandocTests(unittest.TestCase):
         self.assertNotIn("dir=", self.markdown_to(text))
         self.assertNotIn("<w:bidi", self.markdown_to(text, "docx"))
 
+    def page(self, head, text, encoding):
+        """The HTML that a page saved in an older encoding becomes."""
+        path = os.path.join(self.tmp, "page.html")
+        with open(path, "wb") as f:
+            f.write(f"{head}<p>{text}</p>".encode(encoding))
+        return self.text(path, "html")
+
+    def test_web_pages_are_read_in_the_encoding_they_name(self):
+        for name, encoding, text in (
+            ("windows-1251", "cp1251", "\u041f\u0440\u0438\u0432\u0435\u0442"),
+            ("KOI8-R", "koi8-r", "\u041f\u0440\u0438\u0432\u0435\u0442"),
+            ("iso-8859-2", "iso-8859-2", "\u0141\u00f3d\u017a"),
+            ("windows-1256", "cp1256", "\u0645\u0631\u062d\u0628\u0627"),
+            ("iso-8859-8-i", "iso-8859-8", "\u05e9\u05dc\u05d5\u05dd"),
+            ("windows-874", "cp874", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35"),
+            ("Shift_JIS", "cp932", "\u65e5\u672c\u8a9e \u2460"),
+            ("x-sjis", "cp932", "\u65e5\u672c\u8a9e"),
+            ("gb2312", "gbk", "\u4e2d\u6587 \u9555"),
+            ("euc-kr", "cp949", "\ud55c\uad6d\uc5b4 \ub620"),
+            ("iso-8859-1", "cp1252", "\u201ccaf\u00e9\u201d \u20ac5"),
+        ):
+            with self.subTest(name=name):
+                self.assertIn(f"<p>{text}</p>", self.page(f'<meta charset="{name}">', text, encoding))
+        for head in ("<META content='text/html; charset=windows-1251' http-equiv=Content-Type>",
+                     '<?xml version="1.0" encoding="windows-1251"?>\n'):
+            with self.subTest(head=head):
+                self.assertIn("<p>\u041f\u0440\u0438\u0432\u0435\u0442</p>", self.page(head, "\u041f\u0440\u0438\u0432\u0435\u0442", "cp1251"))
+
+    def test_a_wrong_or_missing_encoding_name_changes_nothing(self):
+        text = "\u201ccaf\u00e9\u201d \u20ac5"
+        for name in ("no-such-name", "utf-8", "utf-16", "utf-7", "idna", "hex", ""):
+            with self.subTest(name=name):
+                self.assertIn(f"<p>{text}</p>", self.page(f'<meta charset="{name}">', text, "cp1252"))
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.assertIn(f"<p>{text}</p>", self.page('<meta charset="windows-1251">', text, encoding))
+        note = os.path.join(self.tmp, "note.md")
+        with open(note, "wb") as f:
+            f.write(f'`<meta charset="windows-1251">` \n\n{text}'.encode("cp1252"))
+        self.assertIn(text, self.text(note, "html"))
+
     def test_accents_and_quotes_survive_older_text_files(self):
         text = "\u201ccaf\u00e9\u201d \u2013 \u20ac5"
         for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
