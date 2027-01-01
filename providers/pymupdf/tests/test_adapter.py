@@ -1962,6 +1962,27 @@ class SpreadTests(AdapterTestCase):
             self.assertEqual(first[:3], [1, "Third", 4])
             self.assertEqual(site[3].get("uri"), url)
 
+    def test_split_removes_print_claims_but_keeps_custom_press_metadata(self):
+        path = os.path.join(self.tmp, "print.pdf")
+        with fitz.open() as book:
+            sheet = book.new_page(width=800, height=400)
+            book.xref_set_key(sheet.xref, "TrimBox", "[5 5 795 395]")
+            book.xref_set_key(book.pdf_catalog(), "OutputIntents", "[<< /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39) >>]")
+            book.set_xml_metadata(
+                '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description xmlns:p="http://www.npes.org/pdfx/ns/id/" xmlns:custom="http://ns.adobe.com/pdfx/1.3/" '
+                'p:GTS_PDFXVersion="PDF/X-4" custom:Press="Station 2">'
+                '<custom:GTS_PDFXConformance>PDF/X-4</custom:GTS_PDFXConformance>'
+                '</rdf:Description></rdf:RDF></x:xmpmeta>')
+            book.save(path)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-spreads@1", "settings": {},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as result:
+            xml = result.get_xml_metadata()
+            self.assertIn('custom:Press="Station 2"', xml)
+            self.assertNotIn("GTS_PDFX", xml)
+
     def split(self, rotation=0, **settings):
         path = os.path.join(self.tmp, "book.pdf")
         with fitz.open() as book:

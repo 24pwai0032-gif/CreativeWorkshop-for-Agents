@@ -691,12 +691,22 @@ def _clear_split_claims(doc):
     from xml.parsers.expat import ExpatError
 
     namespaces = ("http://www.aiim.org/pdfa/ns/id/", "http://www.aiim.org/pdfua/ns/id/")
+    print_namespaces = ("http://www.npes.org/pdfx/ns/id/", "http://ns.adobe.com/pdfx/1.3/")
+
+    def is_claim(field):
+        # The Adobe PDF/X namespace also carries user-defined properties.
+        return field.namespaceURI in namespaces or (
+            field.namespaceURI in print_namespaces and field.localName in ("GTS_PDFXVersion", "GTS_PDFXConformance"))
+
     xref = doc.xref_xml_metadata()
     if not xref:
         return
     xml = doc.xref_stream(xref)
     # A UTF-16 packet also has zero bytes between the letters of its namespace.
-    if not xml or b"www.aiim.org/" not in xml.replace(b"\0", b""):
+    if not xml:
+        return
+    plain = xml.replace(b"\0", b"")
+    if not any(ns.encode() in plain for ns in namespaces + print_namespaces):
         return
     try:
         tree = minidom.parseString(xml)
@@ -705,12 +715,12 @@ def _clear_split_claims(doc):
     with tree:
         changed = False
         for node in tree.getElementsByTagName("*"):
-            if node.namespaceURI in namespaces:
+            if is_claim(node):
                 node.parentNode.removeChild(node)
                 changed = True
             else:
                 for attr in list(node.attributes.values()):
-                    if attr.namespaceURI in namespaces:
+                    if is_claim(attr):
                         node.removeAttributeNode(attr)
                         changed = True
         if changed:
