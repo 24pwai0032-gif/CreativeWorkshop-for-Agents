@@ -47,7 +47,7 @@ def read_table(path):
         raise ValueError("the table is not UTF-8 or UTF-16 text; save it as CSV UTF-8") from None
     # Only a quote at the start of a cell opens a quoted name. Keep inch marks
     # in names like 40" and ignore line breaks inside a quoted heading.
-    outside = re.sub(r'(^|[,;\t])"(?:[^"]|"")*"', r'\1x', text, flags=re.MULTILINE)
+    outside = re.sub(r'(^|[,;\t\r])"(?:[^"]|"")*"', r'\1x', text, flags=re.MULTILINE)
     records = (line for line in outside.splitlines() if line.strip())
     first = next(records, "")
     examples = [next(records, ""), next(records, "")]
@@ -57,7 +57,10 @@ def read_table(path):
         # plausible column count repeated in the first two rows of values.
         count = first.count(sep)
         matches = sum(row.count(sep) == count for row in examples) if count >= 2 else 0
-        return matches, count
+        # A decimal comma may occur as often as the semicolon separating
+        # columns. A semicolon is legal in the first label, never in a number.
+        numeric = (cell for row in examples for cell in row.split(sep)[1:])
+        return matches, count, all(";" not in cell for cell in numeric)
 
     delimiter = max(",;\t", key=score)
     lines = [line for line in csv.reader(text.splitlines(keepends=True), delimiter=delimiter) if any(c.strip() for c in line)]

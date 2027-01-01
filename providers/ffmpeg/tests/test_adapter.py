@@ -142,6 +142,20 @@ class ChartRaceTests(unittest.TestCase):
             self.assertEqual(names, [label, "Total"])
             self.assertEqual(rows, [[1, 2], [3, 4]])
 
+    def test_decimal_commas_can_tie_the_number_of_column_separators(self):
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                text = ending.join(["Time;Sales, North, 1;South", '"2026; Q1";1,5;2,5', "2027;3,5;4,5"])
+                names, periods, rows = chart_race.read_table(self.table(text))
+                self.assertEqual(names, ["Sales, North, 1", "South"])
+                self.assertEqual(periods, ["2026; Q1", "2027"])
+                self.assertEqual(rows, [[1.5, 2.5], [3.5, 4.5]])
+
+    def test_semicolons_in_the_first_column_do_not_change_a_comma_table(self):
+        text = "Time;Month;Day,A,B\n2026;2;6,1,2\n2027;3;5,3,4\n"
+        names, periods, rows = chart_race.read_table(self.table(text))
+        self.assertEqual((names, periods, rows), (["A", "B"], ["2026;2;6", "2027;3;5"], [[1, 2], [3, 4]]))
+
     def test_semicolon_tables_are_read(self):
         names, _, rows = chart_race.read_table(self.table("Year;A;B\n1;2;3\n2;4;5\n"))
         self.assertEqual((names, rows), (["A", "B"], [[2.0, 3.0], [4.0, 5.0]]))
