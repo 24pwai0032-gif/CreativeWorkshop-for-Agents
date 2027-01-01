@@ -39,8 +39,9 @@ A QR code on a cup, can or bottle needs a `size` of about 0.45. A larger one
 bends too far round the product to be read.
 
 **A full design** is shown whole. If the area has another shape, the rest takes
-the colour of the edge of your design. `--fit fill` covers the area and cuts
-what is too much.
+the colour of the edge of your design. A design that nearly fits, such as a
+screenshot of another phone, continues to the edge without a bar. `--fit fill`
+covers the area and cuts what is too much.
 
 **A wide design** can go all the way round a mug, cup, can or bottle:
 

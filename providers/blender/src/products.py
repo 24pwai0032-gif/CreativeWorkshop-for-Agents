@@ -11,7 +11,7 @@ from PIL import Image
 SIDES = 180                     # around a round product; two degrees each
 STEEL, DARK, GLASS = "#dcdee2", "#232227", "#050506"
 HEAVY = 3_000_000               # bytes for one picture in the 3D model
-CUT = 0.05                      # a design may lose this share of itself without being asked
+NEARLY = 0.95                   # a design that covers this share of an area nearly fits
 ROUND = ("mug", "cup", "can", "bottle")
 
 
@@ -19,7 +19,7 @@ class Artwork:
     """The picture to show, how it sits on its area, and the colour of the product around it."""
 
     def __init__(self, picture, product, colour, fit, size, folder):
-        self.fit, self.folder = fit, folder
+        self.fit, self.folder, self.continues = fit, folder, not colour
         self.bare = picture.mode == "RGBA" and np.mean(np.asarray(picture.getchannel("A")) < 250) > 0.02      # a logo without a background
         if self.bare and fit in ("auto", "whole"):
             picture = picture.crop(picture.getchannel("A").getbbox())
@@ -57,7 +57,7 @@ class Artwork:
 
     def goes_around(self, whole):
         """Whether the design goes all the way around a round product, whose side has these proportions."""
-        return self.fit == "around" or self.fit == "auto" and not self.asked and not self.logo and self.ratio >= whole * (1 - CUT)
+        return self.fit == "around" or self.fit == "auto" and not self.asked and not self.logo and self.ratio >= whole * NEARLY
 
     def lay_out(self, width, height):
         """The share of an area of this size that the design takes, as width and height. Above 1 it is cut."""
@@ -65,7 +65,7 @@ class Artwork:
         whole, fill = 1 / max(across, down), 1 / min(across, down)
         if self.fit == "around":
             return 1.0, down / across
-        if self.fit == "fill" or self.fit == "auto" and not self.asked and not self.logo and whole / fill >= 1 - CUT:
+        if self.fit == "fill":
             return across * fill, down * fill
         return across * whole * self.size, down * whole * self.size
 
@@ -84,8 +84,12 @@ class Artwork:
             box, size = (left, top, left + keep[0], top + keep[1]), (min(size[0], area[0]), min(size[1], area[1]))
         drawn = self.picture.resize(size, Image.Resampling.LANCZOS, box)
         sheet.paste(drawn, ((area[0] - size[0]) // 2, (area[1] - size[1]) // 2), drawn if drawn.mode == "RGBA" else None)
-        path = f"{self.folder}/{name}.png"
         sheet = sheet.convert("RGB")
+        if self.continues and not self.logo and not self.asked and NEARLY <= min(across, down) < 1:     # each line of the edge goes on, no bar shows
+            left, top = (area[0] - size[0]) // 2, (area[1] - size[1]) // 2
+            design = np.asarray(sheet.crop((left, top, left + size[0], top + size[1])))
+            sheet = Image.fromarray(np.pad(design, ((top, area[1] - size[1] - top), (left, area[0] - size[0] - left), (0, 0)), "edge"))
+        path = f"{self.folder}/{name}.png"
         sheet.save(path)
         if os.path.getsize(path) > HEAVY:           # photos are lighter as JPEG
             path = f"{self.folder}/{name}.jpg"
