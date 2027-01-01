@@ -3232,6 +3232,28 @@ class FFmpegAdapterTests(unittest.TestCase):
                     level = 10 * math.log10(sum(value * value for value in sound) / len(sound))
                     self.assertAlmostEqual(level, -16 if channels == 1 else -19, delta=0.5)
 
+    def test_normalize_does_not_bring_the_start_of_a_short_sound_to_its_end(self):
+        for length in (441, 4410, 17639, 17640):
+            with self.subTest(length=length):
+                path = os.path.join(self.tmp, "click.wav")
+                with wave.open(path, "wb") as f:
+                    f.setparams((1, 2, 44100, 0, "NONE", ""))
+                    f.writeframes(array.array("h", [29000] + [0] * (length - 1)).tobytes())
+                out = self.invoke("audio.master.normalize@1", "audio", path)["result"]["outputs"]["audio"]["path"]
+                sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+                self.assertEqual(len(sound), length)
+                self.assertGreater(sound[0], 0.5)
+                self.assertEqual(max(map(abs, sound[-32:])), 0)
+
+    def test_normalize_of_a_short_sound_keeps_to_the_peak_limit_and_leaves_silence_alone(self):
+        for source, peak in (("0.9*sin(2*PI*1000*t)*exp(-200*t)", 10 ** (-1.5 / 20)), ("0", 0)):
+            path = os.path.join(self.tmp, "short.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc={source}:s=44100:d=0.2", path], check=True)
+            out = self.invoke("audio.master.normalize@1", "audio", path, {"target_lufs": -5})["result"]["outputs"]["audio"]["path"]
+            sound = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-f", "f32le", "-"]))
+            self.assertEqual(len(sound), 8820)
+            self.assertAlmostEqual(max(map(abs, sound)), peak, delta=0.03)
+
     def test_extra_clips_may_have_commas_in_their_names(self):
         folder = os.path.join(self.tmp, "Rome, Italy")
         os.mkdir(folder)

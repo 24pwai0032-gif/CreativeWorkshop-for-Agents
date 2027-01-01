@@ -484,10 +484,15 @@ def _measured(value):
     return number if math.isfinite(number) else None
 
 
-def audio_analyze_loudness(inp, s, out_dir):
-    stderr = _run(["-i", inp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
+def _loudnorm(inp, before=""):
+    """What the loudness filter measures, after other filters that each end in a comma."""
+    stderr = _run(["-i", inp, "-vn", "-af", f"{before}loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.DOTALL)
-    parsed = json.loads(match.group(0)) if match else {}
+    return json.loads(match.group(0)) if match else {}
+
+
+def audio_analyze_loudness(inp, s, out_dir):
+    parsed = _loudnorm(inp)
     data = {
         "integrated_lufs": _measured(parsed.get("input_i")),
         "true_peak_dbtp": _measured(parsed.get("input_tp")),
@@ -906,13 +911,16 @@ def audio_master_normalize(inp, s, out_dir):
     target = float(s.get("target_lufs", -16.0))
     tp = float(s.get("true_peak_db", -1.5))
     lra = float(s.get("lra", 11.0))
-    rate = _probe(inp)["sample_rate"]
     # loudnorm resamples to 192 kHz internally, so put the input rate back.
-    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={rate}"
+    af = f"loudnorm=I={target}:TP={tp}:LRA={lra},aresample={_probe(inp)['sample_rate']}"
     samples = _short_samples(inp, 0.4)
     if samples:
-        # Loudness is measured over 0.4 seconds. Repeat a shorter sound for a second to measure it, and keep the first one.
-        af = f"aloop=loop=-1:size={samples},atrim=end_sample={rate},{af},atrim=end_sample={samples}"
+        # Loudness is measured over 0.4 seconds. Repeat a shorter sound for a second, only to measure it, and turn the
+        # sound itself up or down. Its highest peak is measured without repeats, which can add a jump where they meet.
+        level = _loudnorm(inp, f"aloop=loop=-1:size={samples},atrim=duration=1,")["input_i"]
+        peak = _loudnorm(inp, "apad=pad_dur=1,")["input_tp"]
+        gain = min(target - float(level), tp - float(peak))
+        af = f"volume={gain if math.isfinite(gain) else 0:.4f}dB:precision=double"
     return {"audio": _audio_filter(inp, af, out_dir)}
 
 
