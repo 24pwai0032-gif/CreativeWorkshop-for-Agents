@@ -1,6 +1,6 @@
 capability: design.compose.mockup
 version: 1.1.0
-summary: "Put a design, logo or screenshot on a product mockup: a realistic 3D T-shirt, tote bag, sports bag, mug, paper cup, can, bottle, packaging box, shopping bag, book, business card, phone, laptop, computer screen, framed poster or billboard."
+summary: "Put a design, logo or screenshot on a 3D product mockup: T-shirt, tote, sports or shopping bag, mug, paper cup, can, bottle, packaging, book, business card, phone, laptop, monitor, poster or billboard."
 inputs:
   image: { type: Image, primary: true, description: "the design; a logo with a see-through background shows the product around it" }
 outputs:

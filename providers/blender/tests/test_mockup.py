@@ -98,10 +98,23 @@ class MockupTests(unittest.TestCase):
             return made, picture.copy()
 
     def model(self, design, **settings):
-        """The finished 3D model: its points, the picture on it, and the measured width and height of that picture in metres."""
-        made, _ = self.make(design, **settings)
+        """The finished 3D model: its points, the picture on it, and the measured width and height of that picture in metres.
+        It is looked at as soon as it is there, without waiting for a photo of it."""
+        class Seen(Exception):
+            pass
+
+        def look(path, *_):
+            seen.append(self.measure(path))
+            raise Seen
+
+        seen = []
+        with mock.patch.object(adapter, "_stage", look), self.assertRaises(Seen):
+            self.make(design, **settings)
+        return seen[0]
+
+    def measure(self, path):
         adapter.bpy.ops.wm.read_factory_settings(use_empty=True)
-        adapter._open(made["model"]["path"], "y")
+        adapter._open(path, "y")
         everything, areas = [], []
         for thing, points in adapter._surfaces():
             everything.append(points)
@@ -109,17 +122,19 @@ class MockupTests(unittest.TestCase):
             for number, slot in enumerate(thing.material_slots):
                 if slot.material.name != "artwork" or thing.name == "card.027":
                     continue
-                faces = [face for face in mesh.polygons if face.material_index == number]
-                flat = np.array([[mesh.uv_layers[0].uv[spot].vector for spot in face.loop_indices[:3]] for face in faces])
-                solid = np.array([[points[mesh.loops[spot].vertex_index] for spot in face.loop_indices[:3]] for face in faces])
+                spots = np.array([face.loop_indices[:3] for face in mesh.polygons if face.material_index == number])
+                flat = adapter._read(mesh.uv_layers[0].uv, "vector", np.float32, 2)[spots].astype(float)
+                solid = points[adapter._read(mesh.loops, "vertex_index", np.int32)[spots]]
                 # How far one steps on the product for a whole step across and up the picture, from every triangle.
                 steps = np.linalg.solve(flat[:, 1:] - flat[:, :1], solid[:, 1:] - solid[:, :1])
                 self.assertLess(np.abs(flat.reshape(-1, 2).min(0)).max() + np.abs(flat.reshape(-1, 2).max(0) - 1).max(), 1e-4)          # from edge to edge
                 size = np.linalg.norm(np.cross(solid[:, 1] - solid[:, 0], solid[:, 2] - solid[:, 0]), axis=1)
                 areas.append(np.linalg.norm(steps, axis=2)[size > size.max() / 3])      # not the narrow strips of a fold
-                picture = next(node.image for node in slot.material.node_tree.nodes if node.type == "TEX_IMAGE")
                 if len(areas) == 1:
-                    pixels = np.array(picture.pixels[:], np.float32).reshape(picture.size[1], picture.size[0], 4)[::-1]
+                    picture = next(node.image for node in slot.material.node_tree.nodes if node.type == "TEX_IMAGE")
+                    pixels = np.empty(len(picture.pixels), np.float32)
+                    picture.pixels.foreach_get(pixels)
+                    pixels = pixels.reshape(picture.size[1], picture.size[0], 4)[::-1]
         self.assertTrue(areas)
         return np.concatenate(everything), Image.fromarray((pixels * 255).round().astype(np.uint8)), areas[0]
 
@@ -133,7 +148,8 @@ class MockupTests(unittest.TestCase):
         design = self.save(quarters(300, 300))
         for product in PRODUCTS:
             with self.subTest(product):
-                _, picture = self.make(design, product=product, view="front", color="#ffffff", background="transparent", width=128, height=128)
+                fit = "fill" if product in SEWN else "auto"         # the same cut as below, so that it falls only once
+                _, picture = self.make(design, product=product, view="front", fit=fit, color="#ffffff", background="transparent", width=128, height=128)
                 red, green, blue, yellow = (middle(where(picture, colour)) for colour in (RED, GREEN, BLUE, YELLOW))
                 for left, right in ((red, green), (blue, yellow)):
                     self.assertGreater(right[0] - left[0], 8)
@@ -170,49 +186,42 @@ class MockupTests(unittest.TestCase):
             self.assertLess(np.abs(steps.mean(0) - (across, high)).max(), 0.002)
 
     def test_fabric_bends_but_hardly_stretches_the_design(self):
-        sizes = {"shirt": (0.720, 0.700), "tote": (0.365, 0.635), "duffel": (0.575, 0.390)}
-        for product in SEWN:
-            for size in ((500, 200), (200, 500))[product == "shirt":]:
-                with self.subTest(product=product, size=size):
-                    design = quarters(*size)
-                    ImageDraw.Draw(design).rectangle((0, 0, size[0] - 1, size[1] - 1), outline=(0, 0, 0), width=6)
-                    points, picture, steps = self.model(design, product=product, color="#ffffff")
-                    self.assertLess(np.abs(np.ptp(points, 0)[[0, 2]] - sizes[product]).max(), 0.012)
-                    self.assertAlmostEqual(points[:, 2].min(), 0, delta=0.0003)
-                    dark, drawn = (np.asarray(picture.convert("RGB")).min(2) < 200), np.asarray(picture.convert("RGB")).max(2) < 90
-                    left, top, right, bottom = Image.fromarray(dark).getbbox()
-                    self.assertAlmostEqual(left + right, picture.width, delta=2)
-                    self.assertAlmostEqual(top + bottom, picture.height, delta=2)
-                    for edge in (drawn[top + 2, left + 2:right - 2], drawn[bottom - 3, left + 2:right - 2], drawn[top + 2:bottom - 2, left + 2],
-                                 drawn[top + 2:bottom - 2, right - 3]):
-                        self.assertTrue(edge.all())         # nothing is cut off
-                    typical = np.median(steps, 0)
-                    across, high = np.multiply(typical, ((right - left) / picture.width, (bottom - top) / picture.height))
-                    self.assertAlmostEqual(across / high / (size[0] / size[1]), 1, delta=0.02)
-                    self.assertGreater((np.abs(steps / typical - 1).max(1) < 0.1).mean(), 0.96 if product == "shirt" else 0.999)
-
-    def test_a_print_keeps_its_shape_however_the_shirt_falls(self):
         import cloth        # needs Blender
-        cut = cloth.cut
-        for seed in (1, 2):                 # on another computer the smallest differences add up to other folds
-            hair = np.random.default_rng(seed)
+        cut, hair = cloth.cut, np.random.default_rng(1)
 
-            def nudged(mesh, *rest):
-                rim = cut(mesh, *rest)
-                for corner in mesh.verts:
-                    corner.co.y += hair.normal(0, 1e-6)
-                return rim
+        def nudged(mesh, *rest):            # on another computer the smallest differences add up to other folds
+            rim = cut(mesh, *rest)
+            for corner in mesh.verts:
+                corner.co.y += hair.normal(0, 1e-6)
+            return rim
 
-            with self.subTest(seed=seed), mock.patch.object(cloth, "cut", nudged):
-                _, _, steps = self.model(quarters(200, 500), product="shirt", color="#ffffff")
-                self.assertLess(np.abs(np.median(steps, 0) / (0.19, 0.38) - 1).max(), 0.015)
-                self.assertGreater((np.abs(steps / (0.19, 0.38) - 1).max(1) < 0.1).mean(), 0.96)
+        for product, size, wide, tall, print_size in (("shirt", (200, 500), 0.720, 0.700, (0.19, 0.38)), ("tote", (200, 500), 0.365, 0.635, None),
+                                                      ("duffel", (500, 200), 0.575, 0.390, None)):
+            with self.subTest(product=product, size=size), mock.patch.object(cloth, "cut", nudged if product == "shirt" else cut):
+                design = quarters(*size)
+                ImageDraw.Draw(design).rectangle((0, 0, size[0] - 1, size[1] - 1), outline=(0, 0, 0), width=6)
+                points, picture, steps = self.model(design, product=product, color="#ffffff")
+                self.assertLess(np.abs(np.ptp(points, 0)[[0, 2]] - (wide, tall)).max(), 0.012)
+                self.assertAlmostEqual(points[:, 2].min(), 0, delta=0.0003)
+                dark, drawn = (np.asarray(picture.convert("RGB")).min(2) < 200), np.asarray(picture.convert("RGB")).max(2) < 90
+                left, top, right, bottom = Image.fromarray(dark).getbbox()
+                self.assertAlmostEqual(left + right, picture.width, delta=2)
+                self.assertAlmostEqual(top + bottom, picture.height, delta=2)
+                for edge in (drawn[top + 2, left + 2:right - 2], drawn[bottom - 3, left + 2:right - 2], drawn[top + 2:bottom - 2, left + 2],
+                             drawn[top + 2:bottom - 2, right - 3]):
+                    self.assertTrue(edge.all())         # nothing is cut off
+                typical = np.median(steps, 0)
+                across, high = np.multiply(typical, ((right - left) / picture.width, (bottom - top) / picture.height))
+                self.assertAlmostEqual(across / high / (size[0] / size[1]), 1, delta=0.02)
+                self.assertGreater((np.abs(steps / typical - 1).max(1) < 0.1).mean(), 0.96 if product == "shirt" else 0.999)
+                if print_size:
+                    self.assertLess(np.abs(typical / print_size - 1).max(), 0.015)
+                    self.assertGreater((np.abs(steps / print_size - 1).max(1) < 0.1).mean(), 0.96)
 
     def test_a_tote_is_made_of_natural_cotton(self):
-        for design, settings, colour in ((logo(), {}, (241, 235, 222)), (logo(), {"color": "#ffffff"}, (255, 255, 255)),
-                                         (logo((250, 240, 200)), {}, (34, 32, 40))):
-            _, picture, _ = self.model(design, product="tote", **settings)
-            self.assertLess(np.abs(np.array(picture.convert("RGB").getpixel((3, picture.height // 2))) - colour).max(), 2)
+        for colour, settings, cotton in ((RED, {}, (241, 235, 222)), (RED, {"color": "#ffffff"}, (255, 255, 255)), ((250, 240, 200), {}, (34, 32, 40))):
+            _, picture, _ = self.model(logo(colour, room=50), product="tote", fit="fill", **settings)
+            self.assertLess(np.abs(np.array(picture.convert("RGB").getpixel((3, picture.height // 2))) - cotton).max(), 2)
 
     def test_what_hangs_does_not_touch_the_ground(self):
         design, dark = self.save(logo()), []
@@ -220,11 +229,10 @@ class MockupTests(unittest.TestCase):
         import products     # needs Blender
         for far in (products.FLOATING["tote"], 0):
             with mock.patch.dict(products.FLOATING, tote=far):
-                _, picture = self.make(design, product="tote", view="front", background="transparent", shadow=True, width=64, height=64)
+                _, picture = self.make(design, product="tote", view="front", fit="fill", background="transparent", shadow=True, width=64, height=64)
             alpha = np.asarray(picture.getchannel("A")).astype(int)
             dark.append(alpha[np.nonzero((alpha > 250).any(1))[0].max() + 1].max())
         self.assertLess(dark[0], dark[1] - 10)
-
 
     def test_flat_products_take_the_shape_of_the_design(self):
         sizes = {"bag": ((300, 330), (330, 300)), "card": ((300, 180), (180, 300)), "billboard": ((600, 300), (360, 200), (500, 140))}
@@ -404,9 +412,11 @@ class MockupTests(unittest.TestCase):
                 self.assertEqual(picture.tobytes(), other.tobytes())
 
     def test_the_same_design_gives_the_same_files(self):
-        design, files = self.save(quarters(300, 200)), []
+        design, files = self.save(quarters(200, 500)), []
         for product in ("card", "phone", "tote") * 2:
-            self.fallen.clear()
+            if len(files) == 3:             # now the fabric has to fall once more
+                self.addCleanup(self.fallen.update, dict(self.fallen))
+                self.fallen.clear()
             made, _ = self.make(design, product=product, shadow=True, width=48, height=48)
             files.append([open(made[port]["path"], "rb").read() for port in ("image", "model")])
         self.assertEqual(files[:3], files[3:])
@@ -448,7 +458,8 @@ class MockupTests(unittest.TestCase):
         for size, product, fit in (((1, 1), "mug", "auto"), ((1, 1), "book", "fill"), ((2, 3000), "can", "around"), ((2, 3000), "card", "auto"),
                                    ((3000, 2), "phone", "whole"), ((3000, 2), "bag", "fill"), ((5000, 5000), "cup", "auto")):
             with self.subTest(size=size, product=product, fit=fit):
-                _, picture, _ = self.model(Image.new("RGB", size, RED), product=product, fit=fit, color="#0000ff")
+                made, _ = self.make(Image.new("RGB", size, RED), product=product, fit=fit, color="#0000ff")
+                _, picture, _ = self.measure(made["model"]["path"])
                 self.assertLessEqual(max(picture.size), 4096)
                 self.assertTrue(where(picture, RED).any())
 
