@@ -75,10 +75,23 @@ class MockupTests(unittest.TestCase):
             return made, picture.copy()
 
     def model(self, design, **settings):
-        """The finished 3D model: its points, the picture on it, and the measured width and height of that picture in metres."""
-        made, _ = self.make(design, **settings)
+        """The finished 3D model: its points, the picture on it, and the measured width and height of that picture in metres.
+        It is looked at as soon as it is there, without waiting for a photo of it."""
+        class Seen(Exception):
+            pass
+
+        def look(path, *_):
+            seen.append(self.measure(path))
+            raise Seen
+
+        seen = []
+        with mock.patch.object(adapter, "_stage", look), self.assertRaises(Seen):
+            self.make(design, **settings)
+        return seen[0]
+
+    def measure(self, path):
         adapter.bpy.ops.wm.read_factory_settings(use_empty=True)
-        adapter._open(made["model"]["path"], "y")
+        adapter._open(path, "y")
         everything, areas = [], []
         for thing, points in adapter._surfaces():
             everything.append(points)
@@ -86,17 +99,19 @@ class MockupTests(unittest.TestCase):
             for number, slot in enumerate(thing.material_slots):
                 if slot.material.name != "artwork" or thing.name == "card.027":
                     continue
-                faces = [face for face in mesh.polygons if face.material_index == number]
-                flat = np.array([[mesh.uv_layers[0].uv[spot].vector for spot in face.loop_indices[:3]] for face in faces])
-                solid = np.array([[points[mesh.loops[spot].vertex_index] for spot in face.loop_indices[:3]] for face in faces])
+                spots = np.array([face.loop_indices[:3] for face in mesh.polygons if face.material_index == number])
+                flat = adapter._read(mesh.uv_layers[0].uv, "vector", np.float32, 2)[spots].astype(float)
+                solid = points[adapter._read(mesh.loops, "vertex_index", np.int32)[spots]]
                 # How far one steps on the product for a whole step across and up the picture, from every triangle.
                 steps = np.linalg.solve(flat[:, 1:] - flat[:, :1], solid[:, 1:] - solid[:, :1])
                 self.assertLess(np.abs(flat.reshape(-1, 2).min(0)).max() + np.abs(flat.reshape(-1, 2).max(0) - 1).max(), 1e-4)          # from edge to edge
                 size = np.linalg.norm(np.cross(solid[:, 1] - solid[:, 0], solid[:, 2] - solid[:, 0]), axis=1)
                 areas.append(np.linalg.norm(steps, axis=2)[size > size.max() / 3])      # not the narrow strips of a fold
-                picture = next(node.image for node in slot.material.node_tree.nodes if node.type == "TEX_IMAGE")
                 if len(areas) == 1:
-                    pixels = np.array(picture.pixels[:], np.float32).reshape(picture.size[1], picture.size[0], 4)[::-1]
+                    picture = next(node.image for node in slot.material.node_tree.nodes if node.type == "TEX_IMAGE")
+                    pixels = np.empty(len(picture.pixels), np.float32)
+                    picture.pixels.foreach_get(pixels)
+                    pixels = pixels.reshape(picture.size[1], picture.size[0], 4)[::-1]
         self.assertTrue(areas)
         return np.concatenate(everything), Image.fromarray((pixels * 255).round().astype(np.uint8)), areas[0]
 
@@ -359,7 +374,8 @@ class MockupTests(unittest.TestCase):
         for size, product, fit in (((1, 1), "mug", "auto"), ((1, 1), "book", "fill"), ((2, 3000), "can", "around"), ((2, 3000), "card", "auto"),
                                    ((3000, 2), "phone", "whole"), ((3000, 2), "bag", "fill"), ((5000, 5000), "cup", "auto")):
             with self.subTest(size=size, product=product, fit=fit):
-                _, picture, _ = self.model(Image.new("RGB", size, RED), product=product, fit=fit, color="#0000ff")
+                made, _ = self.make(Image.new("RGB", size, RED), product=product, fit=fit, color="#0000ff")
+                _, picture, _ = self.measure(made["model"]["path"])
                 self.assertLessEqual(max(picture.size), 4096)
                 self.assertTrue(where(picture, RED).any())
 
